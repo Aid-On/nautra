@@ -67,7 +67,7 @@ Linux binaries need glibc 2.39 (Ubuntu 24.04, Debian 13). The same binary is
 in a container image for linux/amd64 and linux/arm64:
 
 ```bash
-docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.1.0 run /w/hello.wasm
+docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.2.0 run /w/hello.wasm
 ```
 
 Releases are prereleases for now: each was built and run through the
