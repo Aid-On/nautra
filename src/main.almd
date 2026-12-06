@@ -690,7 +690,14 @@ local effect fn cmd_push(args: List[String]) -> Int = {
 
 local effect fn dispatch(args: List[String]) -> Int = {
   let rest = list.drop(args, 1)
-  match list.get(args, 0) ?? "help" {
+  let command = list.get(args, 0) ?? "help"
+  // `--help` after a command shows the usage, as it does on its own. On a
+  // `run` line it is looked for among the options only: after the image it
+  // is the workload's.
+  let first = list.get(rest, 0) ?? ""
+  let asked = not string.starts_with(command, "__")
+    and (if command == "run" then grants.asks_for_help(rest) else first == "--help" or first == "-h")
+  match (if asked then "help" else command) {
     "run" => cmd_run(rest)!,
     "build" => cmd_build(rest)!,
     "images" | "image" | "ls" => cmd_images()!,

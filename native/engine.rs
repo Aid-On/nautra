@@ -7,9 +7,10 @@
 //! no arguments beyond its own, an empty environment, a closed stdin, no
 //! directory and no network; each field of the request opens one thing.
 
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use wasmtime::component::{Component, Linker as ComponentLinker, ResourceTable};
@@ -214,9 +215,9 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     }
     let deadline = Deadline::arm(&engine, limits.timeout_ms);
     let ended = if component {
-        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits)
+        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        run_module(&engine, &bytes, wasi, &limits)
+        run_module(&engine, &bytes, wasi, &limits, &deadline)
     };
     drop(deadline);
     let mut report = match ended {
@@ -254,30 +255,49 @@ fn engine_config(limits: &Limits) -> Config {
     config
 }
 
-/// The deadline of a run: a thread that advances the engine's epoch once the
-/// time is up, which traps the guest at its next loop or call. Dropping it
-/// after the run lets the thread end without touching anything.
-struct Deadline(Option<std::sync::mpsc::Sender<()>>);
+/// The deadline of a run, kept two ways. A guest that is computing is stopped
+/// by the engine's epoch: a thread advances it once the time is up, which
+/// traps the guest at its next loop or call. A guest that is waiting — on a
+/// connection that is never answered, on a response that never comes — runs
+/// no code for a trap to reach, so `hold` ends the wait itself by dropping
+/// the run. Dropping the deadline after the run lets the thread end without
+/// touching anything.
+struct Deadline {
+    finished: Option<std::sync::mpsc::Sender<()>>,
+    due: Option<Instant>,
+}
 
 impl Deadline {
     fn arm(engine: &Engine, timeout_ms: u64) -> Deadline {
         if timeout_ms == 0 {
-            return Deadline(None);
+            return Deadline { finished: None, due: None };
         }
+        let limit = Duration::from_millis(timeout_ms);
+        let due = Instant::now() + limit;
         let (finished, wait) = std::sync::mpsc::channel::<()>();
         let engine = engine.clone();
         std::thread::spawn(move || {
-            if wait.recv_timeout(Duration::from_millis(timeout_ms)).is_err() {
+            if wait.recv_timeout(limit).is_err() {
                 engine.increment_epoch();
             }
         });
-        Deadline(Some(finished))
+        Deadline { finished: Some(finished), due: Some(due) }
+    }
+
+    /// Awaits a run until the deadline. Past it the run is dropped where it
+    /// waits, and ends as the same interrupt the epoch raises.
+    async fn hold<T>(&self, run: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        let Some(due) = self.due else { return run.await };
+        match tokio::time::timeout_at(due.into(), run).await {
+            Ok(ended) => ended,
+            Err(_) => Err(Error::new(Trap::Interrupt)),
+        }
     }
 }
 
 impl Drop for Deadline {
     fn drop(&mut self) {
-        if let Some(finished) = self.0.take() {
+        if let Some(finished) = self.finished.take() {
             let _ = finished.send(());
         }
     }
@@ -391,7 +411,7 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits) {
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
-fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &Limits) -> Ended {
+fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     let module = Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}"))?;
     let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
@@ -403,13 +423,13 @@ fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
-        Ok(start.call_async(&mut store, ()).await)
+        Ok(deadline.hold(start.call_async(&mut store, ())).await)
     })
 }
 
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
 /// imports them and the 0.2 ones otherwise.
-fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits) -> Ended {
+fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
     let component = Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}"))?;
     let p3 = component.component_type().imports(engine).any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.3"));
     let mut store = Store::new(engine, ctx);
@@ -422,10 +442,13 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
         wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
-            Ok(match store.run_concurrent(async |accessor| command.wasi_cli_run().call_run(accessor).await).await {
-                Ok(inner) => inner,
-                Err(error) => Err(error),
-            })
+            let run = async {
+                match store.run_concurrent(async |accessor| command.wasi_cli_run().call_run(accessor).await).await {
+                    Ok(inner) => inner,
+                    Err(error) => Err(error),
+                }
+            };
+            Ok(deadline.hold(run).await)
         })
     } else {
         use wasmtime_wasi::p2::bindings::Command;
@@ -433,7 +456,7 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
-            Ok(command.wasi_cli_run().call_run(&mut store).await)
+            Ok(deadline.hold(command.wasi_cli_run().call_run(&mut store)).await)
         })
     };
     // `run` returning its own error is the component's exit 1, not a trap.
