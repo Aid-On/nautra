@@ -53,8 +53,11 @@ jobs:
           tag="${GITHUB_REF_NAME#v}"
           grep -q "^version = \"$tag\"$" almide.toml || { echo "almide.toml does not say version $tag"; exit 1; }
           grep -q "^let VERSION = \"$tag\"$" src/help.almd || { echo "src/help.almd does not say version $tag"; exit 1; }
+      # --release optimizes the program as a whole: the binary is a third
+      # smaller and runs a guest sooner. It also assumes a CPU with AVX2
+      # unless told otherwise; `portable` is for any x86-64 CPU.
       - name: Build
-        run: .tools/almide/almide build src/main.almd -o target/nautra
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable -o target/nautra
       - name: Example guests
         run: bash scripts/build-examples.sh
       # A binary nobody ran is not released: the suite that gates a commit
