@@ -1,0 +1,92 @@
+name: Measure
+
+# Not for merging. Builds nautra four ways on Linux x86-64 and prints what
+# each costs: how long the build takes, the size of the binary, what it is
+# linked against, whether the integration suite passes, and how long a run
+# takes to start.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/measure.yml
+
+concurrency:
+  group: measure-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: as-released
+            flags: ""
+          - name: release
+            flags: "--release --target-cpu portable"
+          - name: musl
+            flags: "--target linux-musl"
+          - name: musl-release
+            flags: "--release --target-cpu portable --target linux-musl"
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.97 or newer
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - name: The musl target and its C compiler
+        if: contains(matrix.flags, 'linux-musl')
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Almide
+        run: bash scripts/install-almide.sh
+      - name: Build
+        run: |
+          start=$(date +%s)
+          .tools/almide/almide build src/main.almd ${{ matrix.flags }} -o target/nautra
+          echo "MEASURE ${{ matrix.name }} build_seconds $(( $(date +%s) - start ))"
+      - name: What was built
+        run: |
+          file target/nautra
+          ldd target/nautra || true
+          cp target/nautra target/nautra-as-built
+          strip target/nautra
+          echo "MEASURE ${{ matrix.name }} bytes_as_built $(wc -c < target/nautra-as-built)"
+          echo "MEASURE ${{ matrix.name }} bytes_stripped $(wc -c < target/nautra)"
+          echo "MEASURE ${{ matrix.name }} bytes_compressed $(gzip -c target/nautra | wc -c)"
+          ./target/nautra version
+      - name: Example guests
+        run: bash scripts/build-examples.sh
+      # Each run starts nautra, compiles the guest and runs it to its end:
+      # hello is 4 KB of Wasm, upper 51 KB.
+      - name: Time to run a guest
+        run: |
+          python3 - <<'PY'
+          import statistics, subprocess, time
+          def timed(label, command, stdin=b""):
+              took = []
+              for _ in range(40):
+                  start = time.perf_counter()
+                  done = subprocess.run(command, input=stdin, capture_output=True)
+                  took.append((time.perf_counter() - start) * 1000)
+                  assert done.returncode == 0, done.stderr.decode()
+              took.sort()
+              print(f"MEASURE ${{ matrix.name }} {label}_ms_median {statistics.median(took):.1f}")
+              print(f"MEASURE ${{ matrix.name }} {label}_ms_fastest {took[0]:.1f}")
+          timed("version", ["target/nautra", "version"])
+          timed("hello", ["target/nautra", "run", "target/wasm/hello.wasm", "there"])
+          timed("upper", ["target/nautra", "run", "-i", "target/wasm/upper.wasm"], b'{"text": "measure"}')
+          PY
+      - name: Integration
+        run: |
+          start=$(date +%s)
+          python3 scripts/integration.py target/nautra
+          echo "MEASURE ${{ matrix.name }} integration_seconds $(( $(date +%s) - start ))"
