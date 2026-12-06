@@ -5,8 +5,47 @@
 
 type Mount = { host: String, guest: String, readonly: Bool }
 
-// `host` is a name, an address or `*`; `port` 0 is any port.
+// `host` is a name, an address, `*` or `public`; `port` 0 is any port.
 type NetRule = { host: String, port: Int }
+
+// The word for every address on the public internet: `--allow-net public:443`.
+// It is `*` with the ranges below left out, and it opens sockets only. A
+// socket is held to it at each connection, by the address itself; an HTTP
+// request is connected by its name, by code that is not nautra's, and cannot
+// be held to the address that was checked — for HTTP a host is granted by
+// name.
+let PUBLIC = "public"
+
+// What `public` leaves out: this machine, the networks around it, and every
+// range set aside for something other than a host on the internet (the IANA
+// special-purpose address registries). For IPv6 that is everything outside
+// global unicast, `2000::/3`, and the ranges set aside inside it; addresses
+// that carry an IPv4 address through a translator or a tunnel (NAT64, 6to4,
+// Teredo) are left out whole, since where they end is not theirs to say.
+let NOT_PUBLIC = [
+  "0.0.0.0/8",        // "this network"
+  "10.0.0.0/8",       // private
+  "100.64.0.0/10",    // shared by carriers
+  "127.0.0.0/8",      // this machine
+  "169.254.0.0/16",   // link-local, where cloud metadata lives
+  "172.16.0.0/12",    // private
+  "192.0.0.0/24",     // protocol assignments
+  "192.0.2.0/24",     // documentation
+  "192.88.99.0/24",   // 6to4 relays
+  "192.168.0.0/16",   // private
+  "198.18.0.0/15",    // benchmarking
+  "198.51.100.0/24",  // documentation
+  "203.0.113.0/24",   // documentation
+  "224.0.0.0/4",      // multicast
+  "240.0.0.0/4",      // reserved, and broadcast
+  "::/3",             // below global unicast: unspecified, this machine, NAT64, discard
+  "4000::/2",         // above global unicast
+  "8000::/1",         // above global unicast: unique local, link-local, multicast
+  "2001::/23",        // protocol assignments, Teredo among them
+  "2001:db8::/32",    // documentation
+  "2002::/16",        // 6to4
+  "3fff::/20",        // documentation
+]
 
 // An environment variable to set, or (value none) one to copy from the host.
 type EnvGrant = { name: String, value: String? }
@@ -144,7 +183,7 @@ fn parse_secret(text: String) -> SecretGrant! = {
   guard name != "" and places != "" else err("'${text}' binds a secret to no host: write NAME@HOST, for example API_KEY@api.example.com")
   let hosts = string.split(places, ",") |> list.map((place) => {
     let rule = parse_net(place)!
-    guard rule.host != "*" else err("a secret is bound to named hosts, not to '*'")
+    guard rule.host != "*" and rule.host != PUBLIC else err("a secret is bound to named hosts, not to '${rule.host}'")
     { ...rule, port: if rule.port == 0 then 443 else rule.port }
   })!
   SecretGrant { name: name, hosts: hosts }
@@ -159,7 +198,7 @@ fn parse_auth(text: String) -> AuthGrant! = {
   guard scheme != "" and rest != "" else err("'${text}' names no scheme or no host: ${how}")
   let parts = string.split(rest, ",")
   let rule = parse_net(list.first(parts) ?? "")!
-  guard rule.host != "*" else err("requests are authenticated to a named host, not to '*'")
+  guard rule.host != "*" and rule.host != PUBLIC else err("requests are authenticated to a named host, not to '${rule.host}'")
   let params = list.drop(parts, 1) |> list.map((part) => {
     let (key, written) = string.split_once(part, "=") |> option.to_result("'${part}' in '${text}' is not KEY=VALUE; for another host, give the option again")!
     guard key != "" and written != "" else err("'${part}' in '${text}' is not KEY=VALUE")
@@ -350,6 +389,8 @@ test "environment is set or copied by name" {
 test "network grants name a destination" {
   assert_eq(parse_net("api.example.com:443"), ok(NetRule { host: "api.example.com", port: 443 }))
   assert_eq(parse_net("*:443"), ok(NetRule { host: "*", port: 443 }))
+  assert_eq(parse_net("public:443"), ok(NetRule { host: PUBLIC, port: 443 }))
+  assert_eq(parse_net("public"), ok(NetRule { host: PUBLIC, port: 0 }))
   assert_eq(parse_net("10.0.0.1"), ok(NetRule { host: "10.0.0.1", port: 0 }))
   assert_eq(parse_net("[::1]:8080"), ok(NetRule { host: "::1", port: 8080 }))
   assert_eq(parse_net("::1"), ok(NetRule { host: "::1", port: 0 }))
@@ -405,6 +446,7 @@ test "a secret is bound to named hosts, on 443 unless said" {
   assert(result.is_err(parse_secret("API_KEY")))
   assert(result.is_err(parse_secret("@host")))
   assert(result.is_err(parse_secret("K@*")))
+  assert(result.is_err(parse_secret("K@public")))
   assert_eq(list.len(parse_run(["--secret", "K@a.example", "--audit", "run.jsonl", "app"])!.grants.secrets), 1)
 }
 
@@ -430,6 +472,7 @@ test "an authenticated destination names a scheme, a host, and the scheme's own 
   assert(result.is_err(parse_auth("@h.example")))
   assert(result.is_err(parse_auth("sigv4@")))
   assert(result.is_err(parse_auth("sigv4@*")))
+  assert(result.is_err(parse_auth("sigv4@public")))
   assert(result.is_err(parse_auth("sigv4@a.example,b.example")))
   assert(result.is_err(parse_auth("sigv4@a.example,region=")))
   assert(result.is_err(parse_auth("sigv4@a.example,region=a,region=b")))

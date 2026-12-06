@@ -73,6 +73,10 @@ local fn mount(base: String, text: String) -> String! = {
 // proxy (the only way a process is held to a name), or a port rule.
 local fn net_rule(text: String) -> (String, String)! = {
   let rule = grants.parse_net(text)!
+  // `public` is held by checking each connection's address, which nautra
+  // does for Wasm; the sandbox has no word for it, so it is not passed on as
+  // something wider.
+  guard rule.host != grants.PUBLIC else err("'${text}': a native command is held to host names or to ports; 'public' is a grant for Wasm workloads")
   if rule.host == "*" then ("", "*:${rule.port}")
   else {
     guard not is_address(rule.host) else err("'${text}': a native command is held to host names (over HTTPS) or to ports, not to an address; write a name, or *:PORT")
@@ -243,6 +247,7 @@ test "what the sandbox cannot hold a native command to is refused" {
   assert(result.is_err(plan(entry(["x"], ["/private/tmp:ro"], [], [], [], "", "strict", []))))
   assert(result.is_ok(plan(entry(["x"], ["/tmp/a", "/tmpfiles:ro"], [], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["10.0.0.1:443"], [], [], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["public:443"], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["example.com:8080"], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["example.com", "*:8080"], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["*"], [], ["K@example.com"], "", "strict", []))))

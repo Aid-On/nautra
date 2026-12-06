@@ -53,6 +53,16 @@ impl Audit {
             "port": addr.port(),
         }));
     }
+
+    /// One name the guest asked to have looked up and how it was decided.
+    /// The name is the guest's text, so only so much of it is kept.
+    pub(super) fn lookup(&self, name: &str, admitted: bool) {
+        self.record(json!({
+            "kind": "lookup",
+            "decision": if admitted { "allow" } else { "deny" },
+            "name": name.chars().take(255).collect::<String>(),
+        }));
+    }
 }
 
 /// The current time as `YYYY-MM-DDTHH:MM:SSZ`.
@@ -207,6 +217,11 @@ struct Verdict {
 impl Outbound {
     pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>, journal: Option<Arc<Journal>>) -> Outbound {
         let net = &request["net"];
+        // The request's `ranges` are not read here. A range is held at the
+        // socket, where the address of each connection is seen; an HTTP
+        // request is connected by its name, by wasmtime, and the address
+        // that would be checked here is not the one that connection is
+        // bound to use. So a range opens no HTTP: the host is granted by name.
         let rules = match net["mode"].as_str().unwrap_or("none") {
             "all" => vec![("*".to_owned(), None)],
             "list" => net["allow"]

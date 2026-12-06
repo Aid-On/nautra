@@ -24,7 +24,7 @@ use wasmtime_wasi_http::{WasiBody, WasiHttpCtxView, WasiHttpView};
 
 use super::outbound::Audit;
 use super::tools::Tools;
-use super::{engine_config, inspect, refused, wasi_builder, ComponentCtx, Limits};
+use super::{engine_config, inspect, lookup, refused, wasi_builder, ComponentCtx, Limits};
 
 /// How often a guest that is computing yields to the host, so that a request
 /// past its deadline can be abandoned even when the guest never waits.
@@ -90,6 +90,7 @@ fn handler_of(engine: &Engine, component: &Component) -> Result<ProxyPre<Compone
     wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(setup)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(setup)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(setup)?;
+    lookup::guard(&mut linker, true, true).map_err(setup)?;
     let exports: Vec<String> = component.component_type().exports(engine).map(|(name, _)| name.to_owned()).collect();
     let exported = |prefix: &str| exports.iter().any(|name| name.starts_with(prefix));
     let p3 = exported("wasi:http/handler@0.3");

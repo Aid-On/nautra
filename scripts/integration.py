@@ -118,6 +118,12 @@ def expect(name, condition, detail=""):
         print(f"FAIL  {name}: {detail}")
 
 
+def decided(audit, kind, decision, **fields):
+    """Whether an audit file holds a record of this kind and decision with these fields."""
+    records = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+    return any(r.get("kind") == kind and r.get("decision") == decision and all(r.get(k) == v for k, v in fields.items()) for r in records)
+
+
 def service_checks(n, wasm):
     """An HTTP component published with -p, requested, and stopped."""
     port = free_port()
@@ -960,12 +966,36 @@ def run_checks(n, work):
     check("a name is granted by what it resolves to", n("run", "--allow-net", f"localhost:{port}", wasm("dial"), "localhost", port), 0, out="connected")
     check("* opens every destination", dial("--allow-net", "*"), 0, out="connected")
 
+    # `public` is every address but this machine, the networks around it and
+    # the ranges set aside. It is held at each connection, by the address.
+    check("public does not reach this machine", dial("--allow-net", "public"), 1, err="permission denied")
+    check("public does not reach a private network", n("run", "--allow-net", "public", wasm("dial"), "10.255.255.1", 9), 1, err="permission denied")
+    check("public does not reach the link-local range", n("run", "--allow-net", "public", wasm("dial"), "169.254.169.254", 80), 1, err="permission denied")
+    # Whether an address on the internet then answers is the network's
+    # business; what is checked is that the connection was let through.
+    reached = work / "public.jsonl"
+    n("run", "--allow-net", "public:9", "--audit", reached, "--timeout", "300ms", wasm("dial"), "1.1.1.1", 9)
+    expect("public reaches an address on the internet", decided(reached, "socket", "allow", address="1.1.1.1", port=9), reached.read_text() if reached.exists() else "no record")
+    n("run", "--allow-net", "public:9", "--audit", reached, "--timeout", "300ms", wasm("dial"), "1.1.1.1", 10)
+    expect("public:PORT is that port only", decided(reached, "socket", "deny", address="1.1.1.1", port=10), reached.read_text() if reached.exists() else "no record")
+    check("a secret is not bound to public", n("run", "--secret", "K@public", wasm("hello"), env={"K": "x"}), 125, err="named hosts")
+
+    # Looking a name up is itself a message to the outside: only a name that
+    # was granted is looked up, and every decision is in the audit record.
+    asked = work / "lookup.jsonl"
+    check("a name that was not granted is not looked up", n("run", "--allow-net", f"127.0.0.1:{port}", "--audit", asked, wasm("dial"), "elsewhere.example", port), 1, err="elsewhere.example")
+    expect("the refused lookup is recorded", decided(asked, "lookup", "deny", name="elsewhere.example"), asked.read_text() if asked.exists() else "no record")
+    check("a granted name is looked up, however it is written", n("run", "--allow-net", f"localhost:{port}", "--audit", asked, wasm("dial"), "LOCALHOST.", port), 0, out="connected")
+    expect("the lookup that was let through is recorded", decided(asked, "lookup", "allow", name="LOCALHOST."), asked.read_text())
+    check("a grant by port lets any name be looked up", n("run", "--allow-net", f"*:{port}", wasm("dial"), "localhost", port), 0, out="connected")
+
     # HTTP out: `wasi:http` requests are held to the same grants, by host name.
     get = lambda url, *grants: n("run", *grants, wasm("fetch"), url)
     check("no outbound http by default", get(f"http://127.0.0.1:{port}/"), 1, err="denied")
     check("a granted host is fetched", get(f"http://127.0.0.1:{port}/", "--allow-net", f"127.0.0.1:{port}"), 0, out="characters")
     check("outbound http on another port is refused", get(f"http://127.0.0.1:{port}/", "--allow-net", "127.0.0.1:9"), 1, err="denied")
     check("outbound http is granted by the name in the URL", get(f"http://127.0.0.1:{port}/", "--allow-net", f"localhost:{port}"), 1, err="denied")
+    check("public opens sockets, and no outbound http", get("http://example.com/", "--allow-net", "public"), 1, err="denied")
 
     # HTTP in: a service is published where -p says, and nowhere otherwise.
     check("a service needs -p", n("run", wasm("web")), 125, err="publish it with -p")

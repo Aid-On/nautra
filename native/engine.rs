@@ -22,6 +22,7 @@ use wasmtime_wasi::{FsPerms, I32Exit, WasiCtx, WasiCtxBuilder, WasiCtxView, Wasi
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
 use journal::Journal;
+use lookup::Lookups;
 use outbound::{Audit, Outbound};
 use tools::Tools;
 
@@ -31,6 +32,8 @@ mod auth;
 mod inspect;
 #[path = "engine/journal.rs"]
 mod journal;
+#[path = "engine/lookup.rs"]
+mod lookup;
 #[path = "engine/native.rs"]
 mod native;
 #[path = "engine/outbound.rs"]
@@ -85,16 +88,51 @@ fn refused(reason: String) -> Value {
     json!({ "exit_code": EXIT_REFUSED, "error": reason })
 }
 
-/// One address a guest may connect to. `None` is "any".
+/// One address a guest may connect to. `None` is "any"; `except` are ranges
+/// taken back out of it.
 #[derive(Clone)]
 struct NetRule {
     ip: Option<IpAddr>,
     port: Option<u16>,
+    except: Vec<Range>,
 }
 
 impl NetRule {
     fn admits(&self, addr: &SocketAddr) -> bool {
-        self.ip.is_none_or(|ip| ip == addr.ip()) && self.port.is_none_or(|port| port == addr.port())
+        // An IPv4 address written as IPv6 (`::ffff:10.0.0.1`) is judged as
+        // the address it reaches.
+        let reached = addr.ip().to_canonical();
+        self.ip.is_none_or(|ip| ip == addr.ip())
+            && self.port.is_none_or(|port| port == addr.port())
+            && !self.except.iter().any(|range| range.holds(reached))
+    }
+}
+
+/// A range of addresses as a request writes it: `10.0.0.0/8`, `fc00::/7`.
+#[derive(Clone)]
+struct Range {
+    base: IpAddr,
+    bits: u32,
+}
+
+impl Range {
+    fn of(text: &str) -> Result<Range, String> {
+        let malformed = || format!("'{text}' is not an address range");
+        let (base, bits) = text.split_once('/').ok_or_else(malformed)?;
+        let base: IpAddr = base.parse().map_err(|_| malformed())?;
+        let bits: u32 = bits.parse().map_err(|_| malformed())?;
+        if bits > if base.is_ipv4() { 32 } else { 128 } {
+            return Err(malformed());
+        }
+        Ok(Range { base, bits })
+    }
+
+    fn holds(&self, ip: IpAddr) -> bool {
+        match (self.base, ip) {
+            (IpAddr::V4(base), IpAddr::V4(ip)) => self.bits == 0 || (u32::from(base) ^ u32::from(ip)) >> (32 - self.bits) == 0,
+            (IpAddr::V6(base), IpAddr::V6(ip)) => self.bits == 0 || (u128::from(base) ^ u128::from(ip)) >> (128 - self.bits) == 0,
+            _ => false,
+        }
     }
 }
 
@@ -120,6 +158,7 @@ struct ComponentCtx {
     limits: StoreLimits,
     http: WasiHttpCtx,
     outbound: Outbound,
+    lookups: Arc<Lookups>,
 }
 
 impl ComponentCtx {
@@ -129,6 +168,7 @@ impl ComponentCtx {
             table: ResourceTable::new(),
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
+            lookups: Lookups::of(request, audit.clone()),
             outbound: Outbound::of(request, audit, tools, journal),
         }
     }
@@ -346,15 +386,20 @@ fn strings(value: &Value) -> Vec<String> {
 /// opens outbound connections anywhere. A list opens exactly the listed
 /// destinations; a host name in it is resolved once, here, before the guest
 /// runs, so the guest cannot steer where a granted name points afterwards.
-/// Listening is never opened by a network grant.
+/// Its `ranges` open every address but the ones each takes out, checked at
+/// each connection against the address itself. Which names may be looked up
+/// is held by `lookup.rs`. Listening is never opened by a network grant.
 fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>) -> Result<(), String> {
     let rules: Vec<NetRule> = match net["mode"].as_str().unwrap_or("none") {
         "none" => return Ok(()),
-        "all" => vec![NetRule { ip: None, port: None }],
+        "all" => vec![NetRule { ip: None, port: None, except: Vec::new() }],
         "list" => {
             let mut rules = Vec::new();
             for entry in net["allow"].as_array().into_iter().flatten() {
                 rules.extend(net_rules(entry)?);
+            }
+            for entry in net["ranges"].as_array().into_iter().flatten() {
+                rules.push(range_rule(entry)?);
             }
             rules
         }
@@ -384,13 +429,26 @@ fn net_rules(entry: &Value) -> Result<Vec<NetRule>, String> {
         Some(port) => Some(u16::try_from(port).map_err(|_| format!("port {port} is out of range"))?),
     };
     if host == "*" {
-        return Ok(vec![NetRule { ip: None, port }]);
+        return Ok(vec![NetRule { ip: None, port, except: Vec::new() }]);
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(vec![NetRule { ip: Some(ip), port }]);
+        return Ok(vec![NetRule { ip: Some(ip), port, except: Vec::new() }]);
     }
     let resolved = (host, port.unwrap_or(0)).to_socket_addrs().map_err(|error| format!("cannot resolve {host}: {error}"))?;
-    Ok(resolved.map(|addr| NetRule { ip: Some(addr.ip()), port }).collect())
+    Ok(resolved.map(|addr| NetRule { ip: Some(addr.ip()), port, except: Vec::new() }).collect())
+}
+
+/// Every address on `port` (0 is any) outside the ranges `except` lists.
+fn range_rule(entry: &Value) -> Result<NetRule, String> {
+    let port = match entry["port"].as_u64() {
+        Some(0) | None => None,
+        Some(port) => Some(u16::try_from(port).map_err(|_| format!("port {port} is out of range"))?),
+    };
+    let mut except = Vec::new();
+    for range in entry["except"].as_array().into_iter().flatten() {
+        except.push(Range::of(range.as_str().unwrap_or(""))?);
+    }
+    Ok(NetRule { ip: None, port, except })
 }
 
 fn store_limits(limits: &Limits) -> StoreLimits {
@@ -440,6 +498,7 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
         use wasmtime_wasi::p3::bindings::Command;
         wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+        lookup::guard(&mut linker, false, true).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
             let run = async {
@@ -454,6 +513,7 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
         use wasmtime_wasi::p2::bindings::Command;
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+        lookup::guard(&mut linker, true, false).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
             Ok(deadline.hold(command.wasi_cli_run().call_run(&mut store)).await)
