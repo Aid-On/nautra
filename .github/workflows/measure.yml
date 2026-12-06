@@ -1,9 +1,15 @@
 name: Measure
 
-# Not for merging. Builds nautra four ways on Linux x86-64 and prints what
-# each costs: how long the build takes, the size of the binary, what it is
-# linked against, whether the integration suite passes, and how long a run
-# takes to start.
+# Not for merging. The first run of this workflow built nautra four ways on
+# four machines: --release made the binary 31% smaller and faster, and musl
+# made it static and 60 to 90% slower to run a guest. This run asks whether a
+# different allocator gives a static build its speed back. Three --release
+# binaries are built on one machine and timed in turn, so the machine is not
+# part of the difference:
+#
+#   glibc         linked as today, against glibc
+#   musl          static, musl's own allocator (this branch without mimalloc)
+#   musl-mimalloc static, mimalloc (this branch)
 on:
   pull_request:
     paths:
@@ -17,76 +23,76 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: as-released
-            flags: ""
-          - name: release
-            flags: "--release --target-cpu portable"
-          - name: musl
-            flags: "--target linux-musl"
-          - name: musl-release
-            flags: "--release --target-cpu portable --target linux-musl"
-    name: ${{ matrix.name }}
+  compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
-      - name: Rust 1.97 or newer
+      - name: Rust 1.97 or newer, with the musl target and its C compiler
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustc --version
-      - name: The musl target and its C compiler
-        if: contains(matrix.flags, 'linux-musl')
-        run: |
           rustup target add x86_64-unknown-linux-musl
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools
+          rustc --version
       - name: Almide
         run: bash scripts/install-almide.sh
-      - name: Build
+      - name: Build glibc and musl-mimalloc
         run: |
-          start=$(date +%s)
-          .tools/almide/almide build src/main.almd ${{ matrix.flags }} -o target/nautra
-          echo "MEASURE ${{ matrix.name }} build_seconds $(( $(date +%s) - start ))"
+          mkdir -p out
+          .tools/almide/almide build src/main.almd --release --target-cpu portable -o target/nautra
+          cp target/nautra out/glibc
+          .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
+          cp target/nautra out/musl-mimalloc
+      # The same source without the allocator: the two lines taken back out.
+      - name: Build musl
+        run: |
+          sed -i '/^mimalloc = /d' almide.toml
+          python3 - <<'PY'
+          import pathlib, re
+          path = pathlib.Path("native/engine.rs")
+          text = path.read_text()
+          cut = re.sub(r'/// A statically linked build.*?mimalloc::MiMalloc;\n\n', '', text, flags=re.S)
+          assert cut != text and "mimalloc" not in cut
+          path.write_text(cut)
+          PY
+          .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
+          cp target/nautra out/musl
+          git checkout almide.toml native/engine.rs
       - name: What was built
         run: |
-          file target/nautra
-          ldd target/nautra || true
-          cp target/nautra target/nautra-as-built
-          strip target/nautra
-          echo "MEASURE ${{ matrix.name }} bytes_as_built $(wc -c < target/nautra-as-built)"
-          echo "MEASURE ${{ matrix.name }} bytes_stripped $(wc -c < target/nautra)"
-          echo "MEASURE ${{ matrix.name }} bytes_compressed $(gzip -c target/nautra | wc -c)"
-          ./target/nautra version
+          for name in glibc musl musl-mimalloc; do
+            strip "out/$name"
+            file "out/$name"
+            "out/$name" version
+            echo "MEASURE $name bytes_stripped $(wc -c < "out/$name")"
+            echo "MEASURE $name bytes_compressed $(gzip -c "out/$name" | wc -c)"
+          done
       - name: Example guests
         run: bash scripts/build-examples.sh
       # Each run starts nautra, compiles the guest and runs it to its end:
-      # hello is 4 KB of Wasm, upper 51 KB.
+      # hello is 4 KB of Wasm, upper 51 KB. The binaries take turns, 60 times.
       - name: Time to run a guest
         run: |
           python3 - <<'PY'
           import statistics, subprocess, time
-          def timed(label, command, stdin=b""):
-              took = []
-              for _ in range(40):
-                  start = time.perf_counter()
-                  done = subprocess.run(command, input=stdin, capture_output=True)
-                  took.append((time.perf_counter() - start) * 1000)
-                  assert done.returncode == 0, done.stderr.decode()
-              took.sort()
-              print(f"MEASURE ${{ matrix.name }} {label}_ms_median {statistics.median(took):.1f}")
-              print(f"MEASURE ${{ matrix.name }} {label}_ms_fastest {took[0]:.1f}")
-          timed("version", ["target/nautra", "version"])
-          timed("hello", ["target/nautra", "run", "target/wasm/hello.wasm", "there"])
-          timed("upper", ["target/nautra", "run", "-i", "target/wasm/upper.wasm"], b'{"text": "measure"}')
+          names = ["glibc", "musl", "musl-mimalloc"]
+          cases = {
+              "hello": (["run", "target/wasm/hello.wasm", "there"], b""),
+              "upper": (["run", "-i", "target/wasm/upper.wasm"], b'{"text": "measure"}'),
+          }
+          for label, (arguments, stdin) in cases.items():
+              took = {name: [] for name in names}
+              for _ in range(60):
+                  for name in names:
+                      start = time.perf_counter()
+                      done = subprocess.run([f"out/{name}"] + arguments, input=stdin, capture_output=True)
+                      took[name].append((time.perf_counter() - start) * 1000)
+                      assert done.returncode == 0, done.stderr.decode()
+              for name in names:
+                  print(f"MEASURE {name} {label}_ms_median {statistics.median(took[name]):.1f}")
+                  print(f"MEASURE {name} {label}_ms_fastest {min(took[name]):.1f}")
           PY
-      - name: Integration
-        run: |
-          start=$(date +%s)
-          python3 scripts/integration.py target/nautra
-          echo "MEASURE ${{ matrix.name }} integration_seconds $(( $(date +%s) - start ))"
+      - name: Integration, on the static build with mimalloc
+        run: python3 scripts/integration.py out/musl-mimalloc
