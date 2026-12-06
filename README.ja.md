@@ -53,13 +53,13 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 
 リリースを使うか、ソースからビルドします。
 
-**リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。Linux のバイナリには glibc 2.39（Ubuntu 24.04、Debian 13）が必要です。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
+**リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
 
 ```bash
 docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.2.0 run /w/hello.wasm
 ```
 
-イメージに入っているのは、バイナリ、バイナリがリンクしているライブラリ、証明書です。シェルは入っていないので、このイメージから始める Dockerfile は `COPY` でファイルを足します。それ以上のものが要る場合は、自分のベースイメージから始めて、このイメージの `/usr/local/bin/nautra` をコピーしてください。
+イメージに入っているのは、バイナリと証明書です。シェルは入っていないので、このイメージから始める Dockerfile は `COPY` でファイルを足します。それ以上のものが要る場合は、自分のベースイメージから始めて、このイメージの `/usr/local/bin/nautra` をコピーしてください。
 
 リリースは当面プレリリースです。それぞれの環境でビルドし、統合テストを通したところまでが保証の範囲です。
 

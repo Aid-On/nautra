@@ -29,12 +29,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The Linux binaries are linked statically, against musl, so they
+          # need nothing of the system they are run on.
           - os: ubuntu-24.04
             target: linux-x86_64
+            link: --target linux-musl
           - os: ubuntu-24.04-arm
             target: linux-aarch64
+            link: --target linux-musl
           - os: macos-latest
             target: macos-aarch64
+            link: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -44,6 +49,12 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
+      - name: The musl target and its C compiler
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - name: Almide
         run: bash scripts/install-almide.sh
       # The tag, the binary and the manifest say one version, or nothing ships.
@@ -57,7 +68,14 @@ jobs:
       # smaller and runs a guest sooner. It also assumes a CPU with AVX2
       # unless told otherwise; `portable` is for any x86-64 CPU.
       - name: Build
-        run: .tools/almide/almide build src/main.almd --release --target-cpu portable -o target/nautra
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable ${{ matrix.link }} -o target/nautra
+      - name: The Linux binary is linked against nothing
+        if: runner.os == 'Linux'
+        run: |
+          file target/nautra
+          needed=$(readelf -d target/nautra | grep NEEDED || true)
+          echo "needs: ${needed:-nothing}"
+          test -z "$needed"
       - name: Example guests
         run: bash scripts/build-examples.sh
       # A binary nobody ran is not released: the suite that gates a commit

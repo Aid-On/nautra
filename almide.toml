@@ -35,7 +35,8 @@ owners = ["github.com/o6lvl4"]
 # wasm binary format for `inspect`, TOML for the Nautrafile), and JSON Schema
 # for checking a tool call's arguments. ureq is a
 # stopgap for sending a binary request body, which Almide 0.70's http client
-# cannot do yet; see native/engine/upload.rs.
+# cannot do yet; see native/engine/upload.rs. mimalloc is the allocator of a
+# statically linked build and of no other (native/engine.rs).
 [native-deps]
 wasmtime = "49.0.4"
 wasmtime-wasi = "49.0.4"
@@ -51,4 +52,5 @@ sha2 = "0.10"
 base64 = "0.22"
 jsonschema = { version = "=0.56.0", default-features = false }
 toml = "0.8"
-ureq = { version = "2.12", default-features = false, features = ["tls"] }
+mimalloc = { version = "0.1", default-features = false }
+ureq ={ version = "2.12", default-features = false, features = ["tls"] }
