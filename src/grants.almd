@@ -238,6 +238,28 @@ fn is_run_name(text: String) -> Bool =
     and string.is_alphanumeric(string.take(text, 1))
     and string.to_list(text) |> list.all((c) => (string.is_alphanumeric(c) and string.byte_len(c) == 1) or string.contains("_.-", c))
 
+// Whether a `run` line asks for the usage: `--help` or `-h` among its
+// options. After the image the word is the workload's own argument.
+fn asks_for_help(args: List[String]) -> Bool = {
+  var i = 0
+  var asked = false
+  var reading = true
+  while reading and i < list.len(args) {
+    let arg = list.get(args, i) ?? ""
+    i = i + 1
+    if arg == "--help" or arg == "-h" then {
+      asked = true
+      reading = false
+    } else if not string.starts_with(arg, "-") then {
+      reading = false
+    } else if takes_value(arg) or arg == "--name" or arg == "--run-id" then {
+      // The next word is this option's value, whatever it looks like.
+      i = i + 1
+    }
+  }
+  asked
+}
+
 fn parse_run(args: List[String]) -> RunLine! = {
   var grants = nothing()
   var detach = false
@@ -294,6 +316,16 @@ fn parse_run(args: List[String]) -> RunLine! = {
   guard not (detach and grants.stdin) else err("-d runs without a terminal, so -i has nothing to read from")
   guard name == "" or detach else err("--name names a background run; add -d")
   RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id }
+}
+
+test "--help among the options asks for the usage" {
+  assert(asks_for_help(["--help"]))
+  assert(asks_for_help(["--timeout", "3s", "-h", "app"]))
+  assert(asks_for_help(["--allow-net=*:443", "--help"]))
+  // After the image, and as an option's value, it is not nautra's word.
+  assert(not asks_for_help(["app", "--help"]))
+  assert(not asks_for_help(["-e", "--help", "app"]))
+  assert(not asks_for_help([]))
 }
 
 test "a workload is given nothing by default" {

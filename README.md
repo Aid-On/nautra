@@ -110,7 +110,7 @@ it belongs to the workload.
 | `-p [ADDRESS:]PORT` | where an HTTP service listens; this machine only unless an address is named |
 | `-i` | this terminal's stdin |
 | `-m 64m` | a memory ceiling |
-| `--timeout 30s` | a deadline (exit 124) |
+| `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |
 | `--fuel N` | a ceiling on executed instructions (exit 137) |
 
 ```text

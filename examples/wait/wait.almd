@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Connects and waits a minute for the other side to speak first: for trying
+// --timeout against a wait, where spin tries it against a loop.
+import env
+import io
+import net
+
+effect fn main() -> Unit = {
+  let args = env.args()
+  let host = list.get(args, 0) ?? "127.0.0.1"
+  let port = int.parse(list.get(args, 1) ?? "80") ?? 80
+  let stream = net.tcp_connect(host, port)!
+  let heard = net.tcp_read_timeout(stream, 1, 60000)!
+  io.close(stream)!
+  println("heard ${bytes.len(heard)} byte from ${host}:${port}")
+}

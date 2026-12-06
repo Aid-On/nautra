@@ -78,6 +78,21 @@ def listener():
     return server.server_address[1]
 
 
+def silent():
+    """A TCP port on loopback that accepts connections and never says a word."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    held = []
+
+    def accept():
+        while True:
+            held.append(server.accept()[0])
+
+    threading.Thread(target=accept, daemon=True).start()
+    return server.getsockname()[1]
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -891,10 +906,13 @@ def run_checks(n, work):
     check("version", n("version"), 0, out="nautra ")
     check("help lists run", n("help"), 0, out="run [grants]")
     check("unknown command is refused", n("frob"), 125, err="unknown command")
+    check("--help after a command shows the usage", n("build", "--help"), 0, out="run [grants]")
+    check("--help among run's options shows the usage", n("run", "--timeout", "3s", "--help"), 0, out="run [grants]")
 
     # A file runs as it is, with the guest's own arguments and exit code.
     check("run a module file", n("run", wasm("hello"), "tide"), 0, out="hello, tide")
     check("run a WASI 0.2 component", n("run", WASM / "motd.component.wasm"), 0, out="the tide is in")
+    check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
     check("unknown option is refused", n("run", "--privileged", wasm("hello")), 125, err="unknown option")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")
 
@@ -922,6 +940,15 @@ def run_checks(n, work):
     check("deadline stops a loop", n("run", "--timeout", "300ms", wasm("spin")), 124, err="deadline")
     check("fuel stops a loop", n("run", "--fuel", "1000000", wasm("spin")), 137, err="fuel")
     check("memory ceiling stops growth", n("run", "-m", "8m", wasm("grow")), 1, err="out of memory")
+    # A deadline also ends a run that executes nothing because it is waiting:
+    # on a peer that never speaks, on a response that never comes.
+    quiet = silent()
+    waiting = lambda guest, *args: n("run", "--allow-net", f"127.0.0.1:{quiet}", "--timeout", "500ms", wasm(guest), *args)
+    started = time.monotonic()
+    check("deadline ends a wait on a socket", waiting("wait", "127.0.0.1", quiet), 124, err="deadline")
+    check("deadline ends a wait for a response", waiting("fetch", f"http://127.0.0.1:{quiet}/"), 124, err="deadline")
+    took = time.monotonic() - started
+    expect("a waiting run ends at its deadline, not long after", took < 20, f"two 500 ms deadlines took {took:.0f} s")
 
     # Network: closed unless the destination is granted.
     port = listener()
