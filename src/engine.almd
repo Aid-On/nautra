@@ -58,13 +58,29 @@ effect fn toml(text: String) -> Value = {
 local fn mount_value(m: grants.Mount) -> Value =
   value.object([("host", value.string(m.host)), ("guest", value.string(m.guest)), ("readonly", value.bool(m.readonly))])
 
+// What the engine is told about the network. `allow` are destinations by name
+// or by address, for sockets and outbound HTTP alike. `ranges` are the grants
+// that open a range of addresses — `public` — and are for sockets only (see
+// grants.PUBLIC). `lookup` is which names may be looked up: any, when a grant
+// reaches hosts it does not name; otherwise the hosts that are named, and no
+// other — a lookup is itself a message to the outside.
 local fn net_value(g: grants.Grants) -> Value =
   if g.net_all then value.object([("mode", value.string("all"))])
   else if list.is_empty(g.net) then value.object([("mode", value.string("none"))])
-  else value.object([
-    ("mode", value.string("list")),
-    ("allow", value.array(g.net |> list.map((rule) => value.object([("host", value.string(rule.host)), ("port", value.int(rule.port))])))),
-  ])
+  else {
+    let named = g.net |> list.filter((rule) => rule.host != grants.PUBLIC)
+    let ranged = g.net |> list.filter((rule) => rule.host == grants.PUBLIC)
+    let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
+    value.object([
+      ("mode", value.string("list")),
+      ("allow", value.array(named |> list.map((rule) => value.object([("host", value.string(rule.host)), ("port", value.int(rule.port))])))),
+      ("ranges", value.array(ranged |> list.map((rule) => value.object([("port", value.int(rule.port)), ("except", except)])))),
+      ("lookup", value.object([
+        ("any", value.bool(list.any(g.net, (rule) => rule.host == "*" or rule.host == grants.PUBLIC))),
+        ("names", value.array(named |> list.filter((rule) => rule.host != "*") |> list.map((rule) => value.string(rule.host)))),
+      ])),
+    ])
+  }
 
 // A secret as the engine needs it: the placeholder the guest holds, the real
 // value, and where the real value may go.
@@ -162,4 +178,31 @@ test "network grants become a list, and * becomes all" {
   assert_eq(value.get_string(net_value(listed), "mode"), some("list"))
   let everything = { ...grants.nothing(), net_all: true, net: [grants.NetRule { host: "example.com", port: 443 }] }
   assert_eq(value.get_string(net_value(everything), "mode"), some("all"))
+}
+
+test "public is a range for sockets, never a host for HTTP" {
+  let g = { ...grants.nothing(), net: [grants.NetRule { host: grants.PUBLIC, port: 443 }, grants.NetRule { host: "api.example.com", port: 443 }] }
+  let net = net_value(g)
+  // The engine reads HTTP's hosts from `allow` alone: `public` must not be in it.
+  assert_eq(value.get_array(net, "allow"), some([value.object([("host", value.string("api.example.com")), ("port", value.int(443))])]))
+  let ranges = value.get_array(net, "ranges") ?? []
+  assert_eq(list.len(ranges), 1)
+  let range = list.first(ranges) ?? value.object([])
+  assert_eq(value.get_int(range, "port"), some(443))
+  assert_eq(list.len(value.get_array(range, "except") ?? []), list.len(grants.NOT_PUBLIC))
+}
+
+test "only the names that were granted may be looked up" {
+  let by_name = { ...grants.nothing(), net: [grants.NetRule { host: "api.example.com", port: 443 }, grants.NetRule { host: "10.0.0.1", port: 0 }] }
+  let named = value.get(net_value(by_name), "lookup") ?? value.object([])
+  assert_eq(value.get_bool(named, "any"), some(false))
+  assert_eq(value.get_array(named, "names"), some([value.string("api.example.com"), value.string("10.0.0.1")]))
+  // A grant that reaches hosts it does not name has to let any name be looked up.
+  let by_port = { ...grants.nothing(), net: [grants.NetRule { host: "*", port: 443 }] }
+  let ported = value.get(net_value(by_port), "lookup") ?? value.object([])
+  assert_eq(value.get_bool(ported, "any"), some(true))
+  let by_range = { ...grants.nothing(), net: [grants.NetRule { host: grants.PUBLIC, port: 443 }] }
+  let ranged = value.get(net_value(by_range), "lookup") ?? value.object([])
+  assert_eq(value.get_bool(ranged, "any"), some(true))
+  assert_eq(value.get_array(ranged, "names"), some([]))
 }

@@ -130,7 +130,7 @@ fn printable(s: String) -> String = string.filter(s, (c) => {
 local fn admits(g: grants.Grants, destination: String) -> Bool = match grants.parse_net(destination) {
   err(_) => true,
   ok(want) => g.net_all or list.any(g.net, (rule) =>
-    (rule.host == "*" or rule.host == want.host) and (rule.port == 0 or rule.port == want.port)),
+    (rule.host == "*" or rule.host == grants.PUBLIC or rule.host == want.host) and (rule.port == 0 or rule.port == want.port)),
 }
 
 // The grants an image asks for that this run does not give, each spelled as

@@ -104,6 +104,7 @@ it belongs to the workload.
 | `-v HOST:GUEST[:ro]` | one directory, where the guest sees it; `:ro` for reads only |
 | `-e NAME=VALUE`, `-e NAME` | one variable; a bare name copies the host's value |
 | `--allow-net HOST:PORT` | one destination; also `HOST`, `*:PORT`, or `*` for all |
+| `--allow-net public:443` | sockets to any address on the public internet on that port, and to no other: not this machine, not a private network |
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
@@ -127,6 +128,17 @@ workload cannot steer where a granted name points. For HTTP, the host named in
 the URL is matched against the grant, and a request anywhere else is refused
 before a connection is made. A mount cannot be climbed out of with `..` or a
 symlink.
+
+`public` is `*` with this machine, private and link-local networks and every
+reserved range left out. It is checked against the address of each
+connection, so a name that resolves inward is refused like the address
+itself. It opens sockets only: an HTTP request is connected by its name, by
+wasmtime, and cannot be held to the address that was checked — for HTTP a
+host is granted by name.
+
+A name is looked up only if it was granted: a lookup is itself a message to
+the outside. A grant that reaches hosts it does not name (`*:PORT`, `public`)
+lets any name be looked up.
 
 ### Secrets
 
@@ -174,7 +186,7 @@ file; see [ADR-0004](docs/adr/0004-signed-requests.md) for what one is.
 
 `--audit FILE` appends one line of JSON per network decision — each HTTP
 request with its destination, path, status, the names of the secrets it
-carried and the scheme it was authenticated with, each refusal with its reason, each socket connection. It never
+carried and the scheme it was authenticated with, each refusal with its reason, each socket connection, each name lookup. It never
 records a header value, a query string or a secret.
 
 The workload's own exit code is passed through. `125` means nautra refused

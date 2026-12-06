@@ -31,7 +31,9 @@ fn usage() -> String = """
 
     -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it
     -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's
-        --allow-net HOST:PORT      one destination; HOST, *:PORT, or * for all
+        --allow-net HOST:PORT      one destination; HOST, *:PORT, or * for all;
+                                   public[:PORT] for sockets to any address on the
+                                   public internet, and to no other
         --secret NAME@HOST         a host variable, put on HTTP requests to HOST only; the
                                    workload holds a placeholder, never the value
         --auth SCHEME@HOST[,KEY=VALUE]
