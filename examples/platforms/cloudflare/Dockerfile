@@ -10,7 +10,7 @@
 #     -f examples/platforms/cloudflare/Dockerfile -t my-tools .
 #
 # The base image is a released nautra; name the version you mean.
-FROM ghcr.io/aid-on/nautra:0.1.0
+FROM ghcr.io/aid-on/nautra:0.2.0
 
 COPY --chown=nautra examples/platforms/cloudflare/nautra.toml /home/nautra/tools/nautra.toml
 COPY --chown=nautra target/wasm/read_file.wasm target/wasm/upper.wasm /home/nautra/tools/
