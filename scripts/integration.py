@@ -156,6 +156,25 @@ def service_checks(n, wasm):
         expect("a service says where it listens", f"serving on http://127.0.0.1:{port}" in server.stderr.read())
 
 
+def idle_memory_checks(n, wasm):
+    """A run that waits holds little memory of its own (Linux, where it can be read)."""
+    if not sys.platform.startswith("linux"):
+        print("skip  memory of a waiting run (not Linux)")
+        return
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    waiting = subprocess.Popen([n.binary, "run", "-i", str(wasm("upper"))], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        time.sleep(1)
+        status = pathlib.Path(f"/proc/{waiting.pid}/status").read_text()
+        own = int(next(line.split()[1] for line in status.splitlines() if line.startswith("RssAnon:"))) // 1024
+        # About 7 MiB; 45 to 65 MiB where the kernel hands out transparent
+        # huge pages unasked and they are left on.
+        expect("a run that waits holds under 30 MiB of its own", own < 30, f"{own} MiB")
+    finally:
+        out, _ = waiting.communicate(b'{"text": "tide"}', timeout=30)
+    expect("the waiting run then reads its input", b"TIDE" in out, repr(out))
+
+
 def secret_checks(n, wasm, work):
     """--secret: the guest holds a placeholder; the value reaches only the bound host."""
     seen = []
@@ -1002,6 +1021,7 @@ def run_checks(n, work):
     check("-p needs a service", n("run", "-p", free_port(), wasm("hello")), 125, err="no HTTP handler")
     check("-p takes one port, not a mapping", n("run", "-p", "8080:80", wasm("web")), 125, err="no port of its own")
     service_checks(n, wasm)
+    idle_memory_checks(n, wasm)
     secret_checks(n, wasm, work)
     compose_checks(n, wasm, work)
     background_checks(n, wasm)

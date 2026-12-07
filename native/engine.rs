@@ -61,6 +61,33 @@ pub use upload::nt_http_upload;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// Where the kernel backs memory with transparent huge pages unasked (THP
+/// `always`, the default of Debian and others), each thread's first small
+/// allocations from mimalloc fault in a whole 2 MiB page, so a nautra that
+/// only waits held 45 to 65 MiB of its own memory. With huge pages off for
+/// the process it holds about 7 MiB, and starts and computes as fast. This
+/// runs before `main`, before anything allocates. `MIMALLOC_ALLOW_THP`, when
+/// set, still decides, as mimalloc itself reads it. The setting is inherited
+/// by the native commands nautra starts.
+#[cfg(target_env = "musl")]
+#[used]
+#[unsafe(link_section = ".init_array")]
+static NO_HUGE_PAGES: extern "C" fn() = {
+    extern "C" fn small_pages_only() {
+        const PR_SET_THP_DISABLE: std::ffi::c_int = 41;
+        unsafe extern "C" {
+            fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
+            fn getenv(name: *const std::ffi::c_char) -> *mut std::ffi::c_char;
+        }
+        unsafe {
+            if getenv(c"MIMALLOC_ALLOW_THP".as_ptr()).is_null() {
+                prctl(PR_SET_THP_DISABLE, 1 as std::ffi::c_ulong, 0 as std::ffi::c_ulong, 0 as std::ffi::c_ulong, 0 as std::ffi::c_ulong);
+            }
+        }
+    }
+    small_pages_only
+};
+
 /// Exit codes for runs that did not end by the guest's own choice, after the
 /// conventions container users already know: 124 for a deadline, 125 for a
 /// run the engine refused or could not start, 137 for a resource ceiling.
