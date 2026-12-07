@@ -7,14 +7,16 @@
 //! no arguments beyond its own, an empty environment, a closed stdin, no
 //! directory and no network; each field of the request opens one thing.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use wasmtime::component::{Component, Linker as ComponentLinker, ResourceTable};
-use wasmtime::{Config, Engine, Error, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{Config, Engine, Error, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, UpdateDeadline};
 use wasmtime_wasi::p1::WasiP1Ctx;
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::sockets::SocketAddrUse;
@@ -244,9 +246,9 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Err(error) => return refused(format!("cannot read {path}: {error}")),
     };
     let limits = Limits::of(request);
-    let engine = match Engine::new(&engine_config(&limits)) {
+    let engine = match shared_engine(&limits) {
         Ok(engine) => engine,
-        Err(error) => return refused(format!("engine setup failed: {error}")),
+        Err(reason) => return refused(reason),
     };
     let prepared = Audit::of(request).and_then(|audit| {
         let journal = Journal::of(request)?;
@@ -262,13 +264,12 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     if tools.is_some() && !component {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }
-    let deadline = Deadline::arm(&engine, limits.timeout_ms);
+    let deadline = Deadline::arm(limits.timeout_ms);
     let ended = if component {
         run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
         run_module(&engine, &bytes, wasi, &limits, &deadline)
     };
-    drop(deadline);
     let mut report = match ended {
         Ok(result) => exit_report(result, &limits),
         Err(reason) => return refused(reason),
@@ -304,33 +305,74 @@ fn engine_config(limits: &Limits) -> Config {
     config
 }
 
+/// How often the epoch of an engine whose runs have deadlines advances. A
+/// computing guest is stopped at most this much after its deadline.
+const TICK: Duration = Duration::from_millis(10);
+
+/// Engines live as long as the process, one for each setting of the two
+/// ceilings that change what is compiled. The runs of one process — a
+/// published workload's requests, a composition's tool calls — share that
+/// engine, and a guest compiled once is kept (`compiled`). A run still starts
+/// from nothing: its store, its instance and everything the guest is given
+/// are its own. An engine whose runs have deadlines gets one thread that
+/// advances its epoch every `TICK`; each run decides for itself, in its
+/// store, whether its own time is up (`prepare`).
+fn shared_engine(limits: &Limits) -> Result<Engine, String> {
+    static ENGINES: LazyLock<Mutex<HashMap<(bool, bool), Engine>>> = LazyLock::new(Default::default);
+    let key = (limits.fuel > 0, limits.timeout_ms > 0);
+    let mut engines = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(engine) = engines.get(&key) {
+        return Ok(engine.clone());
+    }
+    let engine = Engine::new(&engine_config(limits)).map_err(|error| format!("engine setup failed: {error}"))?;
+    if key.1 {
+        let ticking = engine.weak();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(TICK);
+            match ticking.upgrade() {
+                Some(engine) => engine.increment_epoch(),
+                None => return,
+            }
+        });
+    }
+    engines.insert(key, engine.clone());
+    Ok(engine)
+}
+
+/// A guest compiled once for an engine, found again by the SHA-256 of its
+/// bytes: the bytes read for this run, so a file that changed is compiled
+/// anew. A few kinds of guest at most are run by one process; the cache is
+/// emptied before it holds more than `KEPT`.
+const KEPT: usize = 32;
+
+fn compiled<C: Clone>(cache: &Mutex<HashMap<(bool, bool, [u8; 32]), C>>, limits: &Limits, bytes: &[u8], compile: impl FnOnce() -> Result<C, String>) -> Result<C, String> {
+    let key = (limits.fuel > 0, limits.timeout_ms > 0, Sha256::digest(bytes).into());
+    if let Some(code) = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&key) {
+        return Ok(code.clone());
+    }
+    // Compiled outside the lock: two runs that start together may both
+    // compile, and the second keeps its own.
+    let code = compile()?;
+    let mut cache = cache.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= KEPT {
+        cache.clear();
+    }
+    cache.insert(key, code.clone());
+    Ok(code)
+}
+
 /// The deadline of a run, kept two ways. A guest that is computing is stopped
-/// by the engine's epoch: a thread advances it once the time is up, which
-/// traps the guest at its next loop or call. A guest that is waiting — on a
-/// connection that is never answered, on a response that never comes — runs
-/// no code for a trap to reach, so `hold` ends the wait itself by dropping
-/// the run. Dropping the deadline after the run lets the thread end without
-/// touching anything.
+/// at its next loop or call once the engine's epoch has advanced past the due
+/// time (`prepare`). A guest that is waiting — on a connection that is never
+/// answered, on a response that never comes — runs no code for a trap to
+/// reach, so `hold` ends the wait itself by dropping the run.
 struct Deadline {
-    finished: Option<std::sync::mpsc::Sender<()>>,
     due: Option<Instant>,
 }
 
 impl Deadline {
-    fn arm(engine: &Engine, timeout_ms: u64) -> Deadline {
-        if timeout_ms == 0 {
-            return Deadline { finished: None, due: None };
-        }
-        let limit = Duration::from_millis(timeout_ms);
-        let due = Instant::now() + limit;
-        let (finished, wait) = std::sync::mpsc::channel::<()>();
-        let engine = engine.clone();
-        std::thread::spawn(move || {
-            if wait.recv_timeout(limit).is_err() {
-                engine.increment_epoch();
-            }
-        });
-        Deadline { finished: Some(finished), due: Some(due) }
+    fn arm(timeout_ms: u64) -> Deadline {
+        Deadline { due: (timeout_ms > 0).then(|| Instant::now() + Duration::from_millis(timeout_ms)) }
     }
 
     /// Awaits a run until the deadline. Past it the run is dropped where it
@@ -340,14 +382,6 @@ impl Deadline {
         match tokio::time::timeout_at(due.into(), run).await {
             Ok(ended) => ended,
             Err(_) => Err(Error::new(Trap::Interrupt)),
-        }
-    }
-}
-
-impl Drop for Deadline {
-    fn drop(&mut self) {
-        if let Some(finished) = self.finished.take() {
-            let _ = finished.send(());
         }
     }
 }
@@ -468,21 +502,26 @@ fn store_limits(limits: &Limits) -> StoreLimits {
 /// How a run that reached its entry point ended.
 type Ended = Result<Result<(), Error>, String>;
 
-fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits) {
+/// Fuel, and the deadline as this store sees it: the engine's epoch advances
+/// every `TICK` for every run on it, and at each advance this run alone is
+/// stopped if its own time is up.
+fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadline) {
     if limits.fuel > 0 {
         let _ = store.set_fuel(limits.fuel);
     }
-    if limits.timeout_ms > 0 {
+    if let Some(due) = deadline.due {
         store.set_epoch_deadline(1);
+        store.epoch_deadline_callback(move |_| Ok(if Instant::now() >= due { UpdateDeadline::Interrupt } else { UpdateDeadline::Continue(1) }));
     }
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
 fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
-    let module = Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}"))?;
+    static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
+    let module = compiled(&MODULES, limits, bytes, || Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
     let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
-    prepare(&mut store, limits);
+    prepare(&mut store, limits, deadline);
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
     wasmtime_wasi::runtime::in_tokio(async {
@@ -497,11 +536,12 @@ fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
 /// imports them and the 0.2 ones otherwise.
 fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
-    let component = Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}"))?;
+    static COMPONENTS: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Component>>> = LazyLock::new(Default::default);
+    let component = compiled(&COMPONENTS, limits, bytes, || Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
     let p3 = component.component_type().imports(engine).any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.3"));
     let mut store = Store::new(engine, ctx);
     store.limiter(|ctx| &mut ctx.limits);
-    prepare(&mut store, limits);
+    prepare(&mut store, limits, deadline);
     let mut linker: ComponentLinker<ComponentCtx> = ComponentLinker::new(engine);
     let ran: Result<Result<Result<(), ()>, Error>, String> = if p3 {
         use wasmtime_wasi::p3::bindings::Command;
