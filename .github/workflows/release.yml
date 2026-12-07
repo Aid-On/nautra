@@ -125,7 +125,19 @@ jobs:
             said=$(docker run --rm --platform "linux/$arch" -v "$PWD/artifacts/hello-guest:/w:ro" "nautra:check-$arch" run /w/hello.wasm image)
             echo "$arch: $said"
             test "$said" = "hello, image"
-            test "$(docker run --rm --platform "linux/$arch" --entrypoint id "nautra:check-$arch" -u)" = 10001
+            # It runs as user 10001: what it writes outside is that user's.
+            # `images` makes the store, here in a mounted directory.
+            mkdir -p -m 777 "written-$arch"
+            docker run --rm --platform "linux/$arch" -e NAUTRA_HOME=/written -v "$PWD/written-$arch:/written" "nautra:check-$arch" images
+            test "$(stat -c %u "written-$arch/store")" = 10001
+            # Its home is its own to write: the store is made there by default.
+            docker run --rm --platform "linux/$arch" "nautra:check-$arch" images
+            # Nothing else runs in it: there is no shell to start.
+            if docker run --rm --platform "linux/$arch" --entrypoint sh "nautra:check-$arch" -c true 2>/dev/null; then
+              echo "$arch: the image has a shell"; exit 1
+            fi
+            # What a pull transfers, near enough: the image's layers, compressed.
+            echo "$arch: $(docker save "nautra:check-$arch" | gzip | wc -c) bytes compressed"
           done
       - uses: docker/login-action@v3
         if: env.PUBLISH == 'true'

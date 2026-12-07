@@ -70,6 +70,11 @@ in a container image for linux/amd64 and linux/arm64:
 docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.2.0 run /w/hello.wasm
 ```
 
+The image holds the binary, the libraries it is linked against and
+certificates. There is no shell in it, so a Dockerfile that starts from it
+adds files with `COPY`; one that needs more starts from its own base and
+copies `/usr/local/bin/nautra` out of this image.
+
 Releases are prereleases for now: each was built and run through the
 integration suite on its own platform, and nothing more is claimed.
 
