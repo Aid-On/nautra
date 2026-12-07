@@ -1,0 +1,1 @@
+Docker 29.9.3, Docker Desktop, kernel 7.0.14-linuxkit, 14 CPUs, 8318910464 bytes, aarch64

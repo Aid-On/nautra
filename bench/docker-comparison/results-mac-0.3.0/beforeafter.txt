@@ -1,0 +1,36 @@
+-- rel-base echo (round 1)
+   c=1      636 req/s   p50   1.51 ms   p95   1.82 ms   p99   2.18 ms
+   c=14    1544 req/s   p50   8.93 ms   p95  15.19 ms   p99  19.50 ms
+   c=28    1469 req/s   p50  18.91 ms   p95  33.38 ms   p99  50.02 ms
+-- rel-base probe (round 1)
+   c=1       73 req/s   p50  13.80 ms   p95  15.45 ms   p99  21.82 ms
+   c=14      93 req/s   p50 157.75 ms   p95 231.10 ms   p99 255.42 ms
+   c=28      79 req/s   p50 370.38 ms   p95 514.20 ms   p99 600.82 ms
+-- rel-new echo (round 1)
+   c=1     3082 req/s   p50   0.27 ms   p95   0.38 ms   p99   0.50 ms
+   c=14    7491 req/s   p50   1.71 ms   p95   3.00 ms   p99   4.34 ms
+   c=28    8101 req/s   p50   3.20 ms   p95   5.53 ms   p99   7.55 ms
+-- rel-new probe (round 1)
+   c=1     1549 req/s   p50   0.52 ms   p95   0.66 ms   p99   0.78 ms
+   c=14    6557 req/s   p50   1.96 ms   p95   3.34 ms   p99   7.32 ms
+   c=28    6598 req/s   p50   3.92 ms   p95   7.15 ms   p99   9.53 ms
+-- rel-base echo (round 2)
+   c=1      489 req/s   p50   1.88 ms   p95   2.90 ms   p99   6.87 ms
+   c=14    1421 req/s   p50   9.08 ms   p95  16.35 ms   p99  32.08 ms
+   c=28    1441 req/s   p50  19.32 ms   p95  35.06 ms   p99  51.70 ms
+-- rel-base probe (round 2)
+   c=1       72 req/s   p50  13.87 ms   p95  16.46 ms   p99  21.17 ms
+   c=14      89 req/s   p50 163.60 ms   p95 242.39 ms   p99 266.77 ms
+   c=28      83 req/s   p50 360.21 ms   p95 498.93 ms   p99 569.53 ms
+-- rel-new echo (round 2)
+   c=1     2375 req/s   p50   0.31 ms   p95   0.45 ms   p99   0.55 ms
+   c=14    7246 req/s   p50   1.81 ms   p95   3.02 ms   p99   3.96 ms
+   c=28    7261 req/s   p50   3.55 ms   p95   6.50 ms   p99   8.34 ms
+-- rel-new probe (round 2)
+   c=1     1542 req/s   p50   0.50 ms   p95   0.66 ms   p99   0.81 ms
+   c=14    6869 req/s   p50   1.91 ms   p95   2.98 ms   p99   4.23 ms
+   c=28    6775 req/s   p50   3.79 ms   p95   6.93 ms   p99   9.57 ms
+rel-base echo: idle 9 MiB, peak during 28 at a time 107 MiB
+rel-base probe: idle 9 MiB, peak during 28 at a time 583 MiB
+rel-new echo: idle 9 MiB, peak during 28 at a time 38 MiB
+rel-new probe: idle 9 MiB, peak during 28 at a time 242 MiB

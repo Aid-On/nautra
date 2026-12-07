@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+# echo.wasm published with [invoke]: each POST is one fresh run.
+[agent]
+image = "/w/echo.wasm"
+memory = "32m"
+timeout = "25s"
+
+[invoke]
+listen = "127.0.0.1:8080"
+open = true
