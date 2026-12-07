@@ -72,8 +72,11 @@ built it, and publishes the three archives with their checksums as a
 prerelease, plus `ghcr.io/aid-on/nautra:X.Y.Z` for linux/amd64 and
 linux/arm64 (`Dockerfile`, made from the tested binaries, each run before the
 push). A pull request that touches the workflow or the Dockerfile runs all of
-it and publishes nothing. The Linux binaries are linked on Ubuntu 24.04 and
-need glibc 2.39; the image carries its own.
+it and publishes nothing. The released binaries are built with `--release
+--target-cpu portable`, and the Linux ones with `--target linux-musl` besides:
+they are linked statically, need nothing of the system, and allocate with
+mimalloc (`native/engine.rs`), without which a static build runs a guest
+about twice as slowly. CI builds the same way.
 
 ## Invariants
 

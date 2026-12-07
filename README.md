@@ -63,17 +63,17 @@ Take a release, or build from source.
 **A release.** [Releases](https://github.com/Aid-On/nautra/releases) carry
 `nautra-linux-x86_64`, `nautra-linux-aarch64` and `nautra-macos-aarch64`
 archives with a checksum list; the binary inside is the whole install. The
-Linux binaries need glibc 2.39 (Ubuntu 24.04, Debian 13). The same binary is
-in a container image for linux/amd64 and linux/arm64:
+Linux binaries are linked statically and need nothing of the system they run
+on. The same binary is in a container image for linux/amd64 and linux/arm64:
 
 ```bash
 docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.2.0 run /w/hello.wasm
 ```
 
-The image holds the binary, the libraries it is linked against and
-certificates. There is no shell in it, so a Dockerfile that starts from it
-adds files with `COPY`; one that needs more starts from its own base and
-copies `/usr/local/bin/nautra` out of this image.
+The image holds the binary and certificates. There is no shell in it, so a
+Dockerfile that starts from it adds files with `COPY`; one that needs more
+starts from its own base and copies `/usr/local/bin/nautra` out of this
+image.
 
 Releases are prereleases for now: each was built and run through the
 integration suite on its own platform, and nothing more is claimed.

@@ -14,7 +14,7 @@
 # There is no shell in it and no package manager, so a Dockerfile that starts
 # here adds files with COPY and has nothing to RUN. One that needs more (the
 # native programs its tools and checks name) starts from its own base and
-# takes the binary, which needs glibc 2.39 and libgcc:
+# takes the binary, which is linked statically and runs on any:
 #
 #   COPY --from=ghcr.io/aid-on/nautra:X.Y.Z /usr/local/bin/nautra /usr/local/bin/nautra
 
@@ -24,10 +24,11 @@ FROM debian:trixie-slim AS user
 RUN useradd --uid 10001 --no-create-home --home-dir /home/nautra --shell /usr/sbin/nologin nautra \
  && install -d -o nautra -g nautra /home/nautra
 
-# What the binary is linked against (glibc, libgcc), and certificates for
-# outbound HTTPS and for pulling from a registry. Distroless publishes no
-# versions: the tag is whatever is current when a release is built.
-FROM gcr.io/distroless/cc-debian13
+# Certificates for outbound HTTPS and for pulling from a registry, and the
+# few files a program expects of a system (/tmp, time zones). No library: the
+# binary is linked statically. Distroless publishes no versions: the tag is
+# whatever is current when a release is built.
+FROM gcr.io/distroless/static-debian13
 
 # Not root: nothing nautra does needs it, and the sandbox for native commands
 # refuses to run as root.

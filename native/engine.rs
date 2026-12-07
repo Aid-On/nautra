@@ -52,6 +52,15 @@ pub use serve::nt_serve;
 pub use spawn::nt_spawn_self;
 pub use upload::nt_http_upload;
 
+/// A statically linked build (the Linux releases, against musl) allocates
+/// with mimalloc. Compiling a guest is many small allocations from several
+/// threads at once, and with musl's own allocator a run of a 51 KB guest
+/// took 48 ms where it takes 27 ms with this one and 23 ms linked against
+/// glibc.
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 /// Exit codes for runs that did not end by the guest's own choice, after the
 /// conventions container users already know: 124 for a deadline, 125 for a
 /// run the engine refused or could not start, 137 for a resource ceiling.

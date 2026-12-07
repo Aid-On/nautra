@@ -35,6 +35,11 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustc --version
+      - name: The musl target and its C compiler
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - uses: actions/cache@v4
         with:
           path: |
@@ -47,8 +52,10 @@ jobs:
         run: .tools/almide/almide check src/main.almd
       - name: Unit tests
         run: .tools/almide/almide test
+      # Built as a release is (release.yml: optimized, and linked statically
+      # against musl), so what is run here is what a tag would ship.
       - name: Build
-        run: .tools/almide/almide build src/main.almd -o target/nautra
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
       - name: Example guests
         run: bash scripts/build-examples.sh
       - name: Integration
