@@ -1,0 +1,1 @@
+Docker 29.1.3, Ubuntu 24.04.5 LTS, kernel 7.0.0-1021-gcp, 8 CPUs, 33573670912 bytes, aarch64

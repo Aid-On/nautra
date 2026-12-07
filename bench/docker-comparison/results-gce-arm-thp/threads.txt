@@ -1,0 +1,14 @@
+nautra-lean: RssAnon: 5116 kB Threads: 18 
+RAYON_NUM_THREADS=1 nautra-lean: RssAnon: 2500 kB Threads: 11 
+RAYON_NUM_THREADS=1 TOKIO_WORKER_THREADS=1 nautra-lean: RssAnon: 2312 kB Threads: 4 
+Benchmark 1: lean
+  Time (mean ± σ):      47.6 ms ±   2.8 ms    [User: 168.8 ms, System: 21.6 ms]
+Benchmark 2: lean-rayon1
+  Time (mean ± σ):     171.1 ms ±   2.2 ms    [User: 155.7 ms, System: 12.5 ms]
+Benchmark 3: hello-rayon1
+  Time (mean ± σ):      19.6 ms ±   2.8 ms    [User: 7.9 ms, System: 4.1 ms]
+Benchmark 4: hello
+  Time (mean ± σ):      13.2 ms ±   2.7 ms    [User: 10.3 ms, System: 6.3 ms]
+rayon1 nautra: 50 up in 0.07 s; VM memory used +86 MiB; process RSS total 649 MiB (13.0 MiB each)
+lean nautra: 50 up in 0.09 s; VM memory used +199 MiB; process RSS total 749 MiB (15.0 MiB each)
+docker: 50 up in 11.29 s; VM memory used +244 MiB (includes containerd-shim and runc state per container)

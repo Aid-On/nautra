@@ -1,0 +1,66 @@
+nautra 0.3.0
+== 1. start, print one line, exit
+Benchmark 1: native
+ 
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+  Time (mean ± σ):     220.7 µs ± 218.6 µs    [User: 133.5 µs, System: 17.6 µs]
+  Range (min … max):   104.1 µs … 3009.5 µs    200 runs
+ 
+Benchmark 2: nautra
+  Time (mean ± σ):      11.8 ms ±   7.1 ms    [User: 6.6 ms, System: 17.4 ms]
+  Range (min … max):     7.8 ms … 108.3 ms    200 runs
+ 
+ 
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Summary
+  native ran
+   53.53 ± 62.08 times faster than nautra
+Benchmark 1: docker
+  Time (mean ± σ):     261.8 ms ±  15.4 ms    [User: 8.5 ms, System: 12.2 ms]
+  Range (min … max):   242.0 ms … 332.7 ms    60 runs
+ 
+Benchmark 1: nautra (pqc-litmus probe)
+  Time (mean ± σ):      23.1 ms ±   5.8 ms    [User: 86.4 ms, System: 20.2 ms]
+  Range (min … max):    17.7 ms …  62.3 ms    100 runs
+ 
+ 
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+== 2. CPU: 300 million rounds of xorshift64
+Benchmark 1: native
+  Time (mean ± σ):     459.8 ms ±   3.3 ms    [User: 459.3 ms, System: 0.3 ms]
+  Range (min … max):   455.0 ms … 466.7 ms    15 runs
+ 
+Benchmark 2: nautra
+  Time (mean ± σ):     550.1 ms ±   2.1 ms    [User: 546.1 ms, System: 11.5 ms]
+  Range (min … max):   547.2 ms … 554.4 ms    15 runs
+ 
+Summary
+  native ran
+    1.20 ± 0.01 times faster than nautra
+Benchmark 1: docker
+  Time (mean ± σ):     727.4 ms ±  10.4 ms    [User: 7.2 ms, System: 13.4 ms]
+  Range (min … max):   704.8 ms … 746.4 ms    15 runs
+ 
+== 3. one request, one fresh isolated run
+Benchmark 1: nautra-invoke
+  Time (mean ± σ):       3.3 ms ±   0.3 ms    [User: 0.7 ms, System: 0.9 ms]
+  Range (min … max):     2.8 ms …   5.5 ms    300 runs
+ 
+ 
+  Warning: Command took less than 5 ms to complete. Note that the results might be inaccurate because hyperfine can not calibrate the shell startup time much more precise than this limit. You can try to use the `-N`/`--shell=none` option to disable the shell completely.
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Benchmark 1: docker-run
+  Time (mean ± σ):     263.6 ms ±  23.1 ms    [User: 8.3 ms, System: 14.5 ms]
+  Range (min … max):   240.5 ms … 366.6 ms    60 runs
+ 
+== 4. throughput, each request a fresh isolated run
+invoke server idle: RSS 161 MiB
+nautra: 100 requests, 1 at a time: 0.28 s, 352.4 req/s, p50 2.4 ms, p95 4.5 ms, p99 23.1 ms
+nautra: 1400 requests, 14 at a time: 1.37 s, 1023.2 req/s, p50 12.9 ms, p95 24.6 ms, p99 31.4 ms
+nautra: 2800 requests, 28 at a time: 2.32 s, 1207.5 req/s, p50 22.5 ms, p95 42.8 ms, p99 50.9 ms
+invoke server peak RSS: 454 MiB
+docker: 56 requests, 1 at a time: 14.71 s, 3.8 req/s, p50 257.0 ms, p95 313.3 ms, p99 428.1 ms
+docker: 280 requests, 14 at a time: 21.71 s, 12.9 req/s, p50 1062.5 ms, p95 1217.3 ms, p99 1345.8 ms
+== 5. 50 idle instances held open at once
+nautra: 50 up in 0.41 s; VM memory used +549 MiB; process RSS total 1155 MiB (23.1 MiB each)
+docker: 50 up in 8.21 s; VM memory used +513 MiB (includes containerd-shim and runc state per container)
