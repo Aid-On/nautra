@@ -459,9 +459,15 @@ fn strings(value: &Value) -> Vec<String> {
 /// Its `ranges` open every address but the ones each takes out, checked at
 /// each connection against the address itself. Which names may be looked up
 /// is held by `lookup.rs`. Listening is never opened by a network grant.
+///
+/// With no grant but an audit file, sockets are opened with no rule at all,
+/// so each attempt reaches the check, is refused there and is recorded: a run
+/// that was given nothing still says what it tried. Name lookup stays closed.
 fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>) -> Result<(), String> {
-    let rules: Vec<NetRule> = match net["mode"].as_str().unwrap_or("none") {
-        "none" => return Ok(()),
+    let mode = net["mode"].as_str().unwrap_or("none");
+    let rules: Vec<NetRule> = match mode {
+        "none" if audit.is_none() => return Ok(()),
+        "none" => Vec::new(),
         "all" => vec![NetRule { ip: None, port: None, except: Vec::new() }],
         "list" => {
             let mut rules = Vec::new();
@@ -475,7 +481,7 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
         }
         other => return Err(format!("unknown network mode '{other}'")),
     };
-    wasi.allow_tcp(true).allow_udp(true).allow_ip_name_lookup(true);
+    wasi.allow_tcp(true).allow_udp(true).allow_ip_name_lookup(mode != "none");
     wasi.socket_addr_check(move |addr, usage| {
         let outbound = matches!(usage, SocketAddrUse::TcpConnect | SocketAddrUse::UdpSend | SocketAddrUse::UdpReceive);
         // The implicit bind before a connect arrives as a bind to the
