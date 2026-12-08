@@ -38,8 +38,8 @@ sweep = lines("sweep.jsonl")
 points = defaultdict(list)
 for p in sweep:
     points[(p["wl"], p["runner"], p["c"])].append(p)
-order = ["nautra-invoke", "wasmtime-serve-fresh-timeout", "wasmtime-serve-fresh-keep-timeout",
-         "nautra-invoke-notimeout", "wasmtime-serve-fresh", "wasmtime-serve-fresh-keep",
+order = ["nautra-invoke", "nautra-invoke-p3", "nautra-invoke-p2", "wasmtime-serve-fresh-timeout", "wasmtime-serve-fresh-keep-timeout",
+         "nautra-invoke-notimeout", "nautra-invoke-p3-notimeout", "nautra-invoke-p2-notimeout", "wasmtime-serve-fresh", "wasmtime-serve-fresh-keep",
          "nautra-p", "wasmtime-serve-reuse", "crun", "runc", "docker-exec", "docker-run"]
 for wl in ("echo", "hash"):
     print(f"\n## Throughput, {wl}: requests a second by concurrency\n")

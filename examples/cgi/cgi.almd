@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Answers as CGI: a header block that sets the status and a header from what
+// the request said about itself, then the request read back. With the query
+// `broken` it answers with no header block at all.
+import env
+import io
+
+effect fn main() -> Unit = {
+  let input = io.read_all()
+  let query = env.get("QUERY_STRING") ?? ""
+  if query == "broken" then println("no header block here")
+  else {
+    println("Status: 201 Created")
+    println("Content-Type: text/plain; charset=utf-8")
+    println("X-Method: ${env.get("REQUEST_METHOD") ?? "-"}")
+    println("")
+    println("path=${env.get("PATH_INFO") ?? "-"} query=${query} length=${env.get("CONTENT_LENGTH") ?? "-"} type=${env.get("CONTENT_TYPE") ?? "-"}")
+    println("thing=${env.get("HTTP_X_THING") ?? "-"} authorization=${env.get("HTTP_AUTHORIZATION") ?? "-"}")
+    println("body=${input}")
+  }
+}

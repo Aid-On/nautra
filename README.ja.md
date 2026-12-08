@@ -269,7 +269,17 @@ $ curl -H "Authorization: Bearer $DOOR_TOKEN" -d '{"prompt": "What does the note
 The note says: THE TIDE IS IN
 ```
 
-リクエストをまたいで残るものはありません。パスは何でも受け付け、`GET /ping` には `{"status": "Healthy"}` を返します。これは Amazon Bedrock AgentCore Runtime がコンテナに求める形です。コンテナに入れるものは [examples/platforms](examples/platforms/) にあります。詳しくは [ADR-0003](docs/adr/0003-platforms.md) を参照してください。
+リクエストをまたいで残るものはありません。パスは何でも受け付け、`GET /ping` には `{"status": "Healthy"}` を返します。ワークロードは WASI 0.1 のモジュールでも、WASI 0.2 か 0.3 のコマンドコンポーネントでもかまいません。どちらもサービスの起動時に一度だけコンパイルし、リクエストごとに新しいインスタンスを作ります。権限、ツール、期限はほかの実行と同じです。
+
+`cgi = true` を書くと、リクエストの中身を CGI（RFC 3875）と同じ形で実行に渡し、POST 以外のメソッドも受け付けます。`REQUEST_METHOD`、`PATH_INFO`、`QUERY_STRING`、`CONTENT_TYPE`、`CONTENT_LENGTH`、それ以外のヘッダーは `HTTP_*` です（`Authorization` は渡しません）。実行は応答の先頭にヘッダーを書きます。ヘッダーの行、空行、本文の順です。`Status: 404 Not Found` でステータスを決めます（書かなければ 200、`Location` があれば 302）。ほかのヘッダーは書いたとおりに返します。ヘッダーのない応答は、そう書いた 502 になります。`cgi` を書かなければ、これまでと何も変わりません。
+
+```toml
+[invoke]
+listen = "8080"
+cgi = true
+```
+
+これは Amazon Bedrock AgentCore Runtime がコンテナに求める形です。コンテナに入れるものは [examples/platforms](examples/platforms/) にあります。詳しくは [ADR-0003](docs/adr/0003-platforms.md) を参照してください。
 
 ### 別の場所で動くエージェントにツールを公開する
 

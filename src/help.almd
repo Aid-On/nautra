@@ -49,6 +49,10 @@ fn usage() -> String = """
         --fuel N                   a ceiling on executed instructions
 
   Grants come before the image; everything after it is the workload's own.
+  In nautra.toml, [invoke] listen = "PORT" publishes the workload: each POST is
+  one fresh run, the body on stdin and stdout the answer. With cgi = true, the
+  request's method, path, query and headers are CGI variables (RFC 3875) and
+  the answer starts with a CGI header block (Status:, headers, an empty line).
   A RUN is a background run's name, its id, or the start of its id.
 
   An image is named [REGISTRY/]NAME[:TAG][@DIGEST]. A name with no registry is

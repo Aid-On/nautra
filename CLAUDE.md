@@ -20,7 +20,7 @@ what a scheme is.
 | `src/store.almd` | the local store, an OCI image layout |
 | `src/image.almd` | Nautrafile, building an image, what an image asks for |
 | `src/registry.almd` | OCI Distribution: pull, push, authentication |
-| `src/compose.almd` | `nautra.toml`: a workload and its tools, read into `run` options; or, with `[mcp]`, tools published with no workload; `[invoke]`, a workload run once per request |
+| `src/compose.almd` | `nautra.toml`: a workload and its tools, read into `run` options; or, with `[mcp]`, tools published with no workload; `[invoke]`, a workload run once per request, as CGI with `cgi = true` |
 | `src/native.almd` | a native tool or check: nautra's grants turned into one request to Porta's sandbox (`porta_sandbox`, a dependency), and the hidden `__native` entry that applies it |
 | `src/auth.almd` | `--auth`: what a scheme is — the question it is asked about a request and the answer it gives |
 | `src/authenticator.almd` | the schemes there are, a grant resolved by its scheme, and the hidden `__auth` entry that answers the engine |
@@ -33,7 +33,7 @@ what a scheme is.
 | `native/engine/journal.rs` | `--record`: the exchanges of a run, replayed or resumed |
 | `native/engine/native.rs` | starts nautra once more for a native tool or check and collects its output |
 | `native/engine/tools.rs` | the MCP endpoint at `tools.nautra`; a tool call is a captured run |
-| `native/engine/invoke.rs` | `[invoke]` with a core module: the guest compiled and linked once at start, a fresh instance from wasmtime's pooling allocator for each request |
+| `native/engine/invoke.rs` | `[invoke]` with a core module or a command component: the guest compiled and linked once at start, a fresh instance from wasmtime's pooling allocator for each request; the threads for runs with no deadline |
 | `native/engine/serve.rs` | an HTTP component served on a published address (`-p`); a composition's tools served as MCP (`[mcp]`); a workload run once per request (`[invoke]`) |
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |

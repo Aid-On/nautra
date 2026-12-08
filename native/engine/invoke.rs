@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `[invoke]` with a core module: the same run for every request, so what does
-//! not change from one request to the next is done once, when the service
-//! starts. The guest is read, compiled and linked against WASI preview 1 then;
-//! a request makes only its own store and instance from that, with its own
-//! view of the host built from the request as in any run, and nothing of one
-//! request is seen by the next.
+//! `[invoke]`: the same run for every request, so what does not change from
+//! one request to the next is done once, when the service starts. The guest,
+//! a core module (WASI 0.1) or a command component (WASI 0.2 or 0.3), is
+//! read, compiled and linked then; a request makes only its own store and
+//! instance from that, with its own view of the host built from the request
+//! as in any run (its grants, its tools, its outbound `wasi:http`), and
+//! nothing of one request is seen by the next.
 //!
 //! The instances come from wasmtime's pooling allocator: their memories,
 //! tables and stacks are slots reserved once and reset after each run, rather
@@ -15,9 +16,10 @@
 //! runs.
 //!
 //! Whatever this cannot take is run the way every other run is
-//! (`run_captured`): a component, a run with tools, checks or a record, a
-//! guest the pool cannot hold, a file that changed since the service started,
-//! or a request that arrives when every slot is in use.
+//! (`run_captured`): a run with a record, a core module with tools (which it
+//! cannot reach, and is told so there), a guest the pool cannot hold, a file
+//! that changed since the service started, or a request that arrives when
+//! every slot is in use.
 
 use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -25,23 +27,36 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use wasmtime::{Enabled, Engine, InstanceAllocationStrategy, InstancePre, Module, PoolConcurrencyLimitError, PoolingAllocationConfig, Store};
+use serde_json::{json, Value};
+use wasmtime::component::Component;
+use wasmtime::{Enabled, Engine, Error, InstanceAllocationStrategy, InstancePre, Module, PoolConcurrencyLimitError, PoolingAllocationConfig, Store};
+use wasmtime_wasi::I32Exit;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmparser::{Parser, Payload};
 
 use super::outbound::Audit;
+use super::tools::Tools;
 use super::{
-    captured, exit_report, inspect, module_linker, native, prepare, refused, store_limits, tick, tools, wasi_builder, Capture, Captured, Deadline,
-    Limits, ModuleCtx,
+    captured, component_linker, exit_report, imports_p3, inspect, module_linker, native, not_a_command, prepare, refused, store_limits, tick, tools,
+    wasi_builder, Capture, Captured, ComponentCtx, Deadline, Limits, ModuleCtx, EXIT_NOT_ACCEPTED,
 };
 
-/// A core module ready to be instantiated once per request.
+/// A guest ready to be instantiated once per request.
 pub(super) struct Prepared {
-    pre: InstancePre<ModuleCtx>,
+    pre: Pre,
+    engine: Engine,
     limits: Limits,
     path: String,
     stamp: Stamp,
+}
+
+enum Pre {
+    /// A core module, WASI 0.1, entered at `_start`.
+    Module(InstancePre<ModuleCtx>),
+    /// A command component, `wasi:cli/run` over WASI 0.2.
+    P2(wasmtime_wasi::p2::bindings::CommandPre<ComponentCtx>),
+    /// A command component, `wasi:cli/run` over WASI 0.3.
+    P3(wasmtime_wasi::p3::bindings::CommandPre<ComponentCtx>),
 }
 
 /// What says the file on disk is still the one that was compiled. A run
@@ -71,30 +86,44 @@ impl Stamp {
 
 /// Prepares the run `request` describes, or `None` when it is one this path
 /// does not take.
-pub(super) fn prepare_module(request: &Value) -> Option<Prepared> {
+pub(super) fn prepare_invoke(request: &Value) -> Option<Prepared> {
     let named = |field: &str| request[field].as_array().is_some_and(|items| !items.is_empty());
-    if native::is_native(request) || named("tools") || named("checks") || request["journal"]["path"].as_str().is_some_and(|path| !path.is_empty()) {
+    if native::is_native(request) || request["journal"]["path"].as_str().is_some_and(|path| !path.is_empty()) {
         return None;
     }
     let path = request["path"].as_str()?.to_owned();
     let stamp = Stamp::of(&path)?;
     let bytes = std::fs::read(&path).ok()?;
-    if inspect::is_component(&bytes) || !fits_the_pool(&bytes) {
+    let component = inspect::is_component(&bytes);
+    if (!component && (named("tools") || named("checks"))) || !fits_the_pool(&bytes) {
         return None;
     }
     let limits = Limits::of(request);
     let engine = pooled_engine(&limits)?;
-    // A module the pool cannot hold (more memories or a larger table than
-    // a slot has) is refused here, and runs the ordinary way.
-    let module = Module::from_binary(&engine, &bytes).ok()?;
-    let pre = module_linker(&engine).ok()?.instantiate_pre(&module).ok()?;
+    // A guest the pool cannot hold (more memories or a larger table than a
+    // slot has, more instances than a component may have) is refused here,
+    // and runs the ordinary way.
+    let pre = if component {
+        let compiled = Component::from_binary(&engine, &bytes).ok()?;
+        let p3 = imports_p3(&engine, &compiled);
+        let linked = component_linker(&engine, p3).ok()?.instantiate_pre(&compiled).ok()?;
+        if p3 {
+            Pre::P3(wasmtime_wasi::p3::bindings::CommandPre::new(linked).ok()?)
+        } else {
+            Pre::P2(wasmtime_wasi::p2::bindings::CommandPre::new(linked).ok()?)
+        }
+    } else {
+        let module = Module::from_binary(&engine, &bytes).ok()?;
+        Pre::Module(module_linker(&engine).ok()?.instantiate_pre(&module).ok()?)
+    };
     // Read once more: a file written while it was being compiled is not
     // taken for the one that was.
-    (Stamp::of(&path)? == stamp).then_some(Prepared { pre, limits, path, stamp })
+    (Stamp::of(&path)? == stamp).then_some(Prepared { pre, engine, limits, path, stamp })
 }
 
-/// A slot's memory is at most 4 GiB, all a 32-bit memory can be. A guest
-/// with a 64-bit memory is not held to that, and runs the ordinary way.
+/// Every memory of the guest, a component's included, fits a slot: at most
+/// 4 GiB, all a 32-bit memory can be. A guest with a 64-bit or a shared
+/// memory is not held to that, and runs the ordinary way.
 fn fits_the_pool(bytes: &[u8]) -> bool {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload {
@@ -160,14 +189,17 @@ fn pooled_engine(limits: &Limits) -> Option<Engine> {
 /// compiled into it (they cost the SHA-256 guest a quarter of its speed or
 /// more) and so cannot yield: it is given one of the threads kept for such
 /// runs (`Runners`), and holds up no other request.
-pub(super) async fn invoke(prepared: Arc<Prepared>, request: Arc<Value>, stdin: Vec<u8>) -> Captured {
+///
+/// `env` is added to the guest's environment: what the request says about
+/// itself, when the service passes that on (`[invoke] cgi`).
+pub(super) async fn invoke(prepared: Arc<Prepared>, request: Arc<Value>, stdin: Vec<u8>, env: Arc<Vec<(String, String)>>) -> Captured {
     let ran = if prepared.limits.timeout_ms > 0 {
-        run(&prepared, &request, stdin).await
+        run(&prepared, &request, stdin, &env).await
     } else {
-        let (prepared, request) = (prepared.clone(), request.clone());
+        let (prepared, request, env) = (prepared.clone(), request.clone(), env.clone());
         let (answer, ran) = tokio::sync::oneshot::channel();
         Runners::give(Box::new(move |runtime: &tokio::runtime::Runtime| {
-            let ran = runtime.block_on(run(&prepared, &request, stdin));
+            let ran = runtime.block_on(run(&prepared, &request, stdin, &env));
             Box::new(move || {
                 let _ = answer.send(ran);
             }) as Box<dyn FnOnce() + Send>
@@ -179,8 +211,19 @@ pub(super) async fn invoke(prepared: Arc<Prepared>, request: Arc<Value>, stdin: 
     };
     match ran {
         Ran::Captured(outcome) => outcome,
-        Ran::Elsewhere(stdin) => tools::run_tool((*request).clone(), stdin).await,
+        Ran::Elsewhere(stdin) => tools::run_tool(with_env(&request, &env), stdin).await,
     }
+}
+
+/// The request with `env` added to the environment it grants.
+pub(super) fn with_env(request: &Value, env: &[(String, String)]) -> Value {
+    let mut request = request.clone();
+    if !env.is_empty() {
+        let mut all = request["env"].as_array().cloned().unwrap_or_default();
+        all.extend(env.iter().map(|(name, value)| json!([name, value])));
+        request["env"] = Value::Array(all);
+    }
+    request
 }
 
 /// A run with no deadline, given to a runner thread. It returns what is left
@@ -316,33 +359,39 @@ enum Ran {
     Elsewhere(Vec<u8>),
 }
 
-/// The same steps as `run_with` for a core module, in the same order and
-/// with the same reports, from the prepared module.
-async fn run(prepared: &Prepared, request: &Value, stdin: Vec<u8>) -> Ran {
+/// The same steps as `run_with`, in the same order and with the same
+/// reports, from the prepared guest.
+async fn run(prepared: &Prepared, request: &Value, stdin: Vec<u8>, env: &[(String, String)]) -> Ran {
     if Stamp::of(&prepared.path).as_ref() != Some(&prepared.stamp) {
         return Ran::Elsewhere(stdin);
     }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
-    let report = match report(prepared, request, &capture).await {
-        Some(report) => report,
-        None => return Ran::Elsewhere(capture.stdin),
+    let report = match &prepared.pre {
+        Pre::Module(pre) => run_module(prepared, pre, request, &capture, env).await,
+        Pre::P2(_) | Pre::P3(_) => run_component(prepared, request, &capture, env).await,
     };
-    Ran::Captured(captured(&report, &capture))
+    match report {
+        Some(report) => Ran::Captured(captured(&report, &capture)),
+        None => Ran::Elsewhere(capture.stdin),
+    }
 }
 
 /// `None` when every slot of the pool is in use: nothing of the guest has run.
-async fn report(prepared: &Prepared, request: &Value, capture: &Capture) -> Option<Value> {
+async fn run_module(prepared: &Prepared, pre: &InstancePre<ModuleCtx>, request: &Value, capture: &Capture, env: &[(String, String)]) -> Option<Value> {
     let limits = &prepared.limits;
     let prepared_view = Audit::of(request).and_then(|audit| wasi_builder(request, audit, Some(capture)));
     let mut wasi = match prepared_view {
         Ok(wasi) => wasi,
         Err(reason) => return Some(refused(reason)),
     };
+    for (name, value) in env {
+        wasi.env(name, value);
+    }
     let deadline = Deadline::arm(limits.timeout_ms);
-    let mut store = Store::new(prepared.pre.module().engine(), ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
+    let mut store = Store::new(&prepared.engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, &deadline, true);
-    let instance = match prepared.pre.instantiate_async(&mut store).await {
+    let instance = match pre.instantiate_async(&mut store).await {
         Ok(instance) => instance,
         Err(error) if error.downcast_ref::<PoolConcurrencyLimitError>().is_some() => return None,
         Err(error) => return Some(refused(format!("cannot instantiate: {error}"))),
@@ -352,4 +401,73 @@ async fn report(prepared: &Prepared, request: &Value, capture: &Capture) -> Opti
     };
     let ended = deadline.hold(start.call_async(&mut store, ())).await;
     Some(exit_report(ended, limits))
+}
+
+/// A command component, as `run_component` runs one, with the tools and the
+/// outbound `wasi:http` the request grants, and its finish checks after.
+/// `None` when every slot of the pool is in use.
+async fn run_component(prepared: &Prepared, request: &Value, capture: &Capture, env: &[(String, String)]) -> Option<Value> {
+    let limits = &prepared.limits;
+    let built = Audit::of(request).and_then(|audit| {
+        let tools = Tools::of(request, audit.clone(), None)?;
+        let wasi = wasi_builder(request, audit.clone(), Some(capture))?;
+        Ok((audit, tools, wasi))
+    });
+    let (audit, tools, mut wasi) = match built {
+        Ok(built) => built,
+        Err(reason) => return Some(refused(reason)),
+    };
+    for (name, value) in env {
+        wasi.env(name, value);
+    }
+    let deadline = Deadline::arm(limits.timeout_ms);
+    let mut store = Store::new(&prepared.engine, ComponentCtx::new(wasi, request, limits, audit, tools.clone(), None));
+    store.limiter(|ctx| &mut ctx.limits);
+    prepare(&mut store, limits, &deadline, true);
+    let busy = |error: &Error| error.downcast_ref::<PoolConcurrencyLimitError>().is_some();
+    let ran = match &prepared.pre {
+        Pre::P3(pre) => {
+            let command = match pre.instantiate_async(&mut store).await {
+                Ok(command) => command,
+                Err(error) if busy(&error) => return None,
+                Err(error) => return Some(refused(not_a_command(&error))),
+            };
+            let run = async {
+                match store.run_concurrent(async |accessor| command.wasi_cli_run().call_run(accessor).await).await {
+                    Ok(inner) => inner,
+                    Err(error) => Err(error),
+                }
+            };
+            deadline.hold(run).await
+        }
+        Pre::P2(pre) => {
+            let command = match pre.instantiate_async(&mut store).await {
+                Ok(command) => command,
+                Err(error) if busy(&error) => return None,
+                Err(error) => return Some(refused(not_a_command(&error))),
+            };
+            deadline.hold(command.wasi_cli_run().call_run(&mut store)).await
+        }
+        Pre::Module(_) => return None,
+    };
+    // `run` returning its own error is the component's exit 1, not a trap.
+    let ended = match ran {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(())) => Err(Error::new(I32Exit(1))),
+        Err(error) => Err(error),
+    };
+    let report = exit_report(ended, limits);
+    // A guest saying it is done is a claim; the finish checks are what
+    // accept it. They run other workloads, each the ordinary way, so on a
+    // thread of their own.
+    if let Some(tools) = tools.filter(|tools| report["exit_code"] == json!(0) && tools.has_finish_checks()) {
+        let (verdict, accepted) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = verdict.send(tools.accept_finish());
+        });
+        if let Err(objection) = accepted.await.unwrap_or_else(|_| Err("the checks were lost".into())) {
+            return Some(json!({ "exit_code": EXIT_NOT_ACCEPTED, "error": format!("the run ended, but its work is not accepted: {objection}") }));
+        }
+    }
+    Some(report)
 }

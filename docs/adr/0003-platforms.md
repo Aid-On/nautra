@@ -103,6 +103,14 @@ open = true                # the platform in front authenticates
 - **Who may call** is said the same way as for `[mcp]`, and for the same
   reason.
 - **No record**, as for any published service.
+- **CGI, when asked for** (`cgi = true`). The method, path, query and
+  headers reach the run as CGI variables (RFC 3875: `REQUEST_METHOD`,
+  `PATH_INFO`, `QUERY_STRING`, `CONTENT_TYPE`, `CONTENT_LENGTH`, `HTTP_*`;
+  never `Authorization`), any method is taken, and the run's answer starts
+  with a CGI header block that sets the status and headers; an answer
+  without one is a 502. It is a switch so that a workload written for the
+  plain shape, whose output may begin with a line that looks like a header,
+  keeps answering as it did.
 
 An agent written to read its task from stdin when it has no arguments runs
 the same from a shell, as a tool of another agent, and behind `[invoke]`.

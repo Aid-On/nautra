@@ -263,7 +263,7 @@ local effect fn invoked(composed: compose.Composition?) -> Value? = match compos
       guard held != "" else err("[invoke] token names ${c.invoke_token}, which is not set on the host")!
       held
     }
-    some(value.object([("listen", value.string(c.invoke)), ("invoke", value.bool(true)), ("token", value.string(token))]))
+    some(value.object([("listen", value.string(c.invoke)), ("invoke", value.bool(true)), ("token", value.string(token)), ("cgi", value.bool(c.invoke_cgi))]))
   },
   _ => none,
 }

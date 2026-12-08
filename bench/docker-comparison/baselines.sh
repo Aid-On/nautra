@@ -10,7 +10,7 @@
 #   REPS (default 5) repetitions of every point; SECS (default 5) per wrk run.
 #   SECTIONS (default "1 2 3 4") which of the four parts below to run.
 #   CONTAINERS=0 leaves crun, runc and Docker out of part 3, which then needs
-#   none of them.
+#   none of them. RUNNERS (default all) names the wasm runners part 3 measures.
 set -euo pipefail
 R="$(realpath -m "${1:-results}")"
 REPS="${REPS:-5}"
@@ -97,6 +97,16 @@ for wl in echo hash; do
   sed '/^timeout/d; s|8080|8082|' "/tmp/invoke-$wl.toml" > "/tmp/invoke-nt-$wl.toml"
   nautra run -f "/tmp/invoke-$wl.toml" > "$R/nautra-invoke-$wl.log" 2>&1 & P_INVOKE=$!
   nautra run -f "/tmp/invoke-nt-$wl.toml" > "$R/nautra-invoke-notimeout-$wl.log" 2>&1 & P_INT=$!
+  # The same program built as a command component, WASI 0.3 and 0.2
+  # (build.sh): the body on stdin, the answer on stdout, as the module.
+  for v in p3 p2; do
+    sed "s|$W/$wl.wasm|$W/${wl}_$v.wasm|; s|8080|$([ $v = p3 ] && echo 8095 || echo 8097)|" "/tmp/invoke-$wl.toml" > "/tmp/invoke-$v-$wl.toml"
+    sed "s|$W/$wl.wasm|$W/${wl}_$v.wasm|; s|8082|$([ $v = p3 ] && echo 8096 || echo 8098)|" "/tmp/invoke-nt-$wl.toml" > "/tmp/invoke-nt-$v-$wl.toml"
+  done
+  nautra run -f "/tmp/invoke-p3-$wl.toml" > "$R/nautra-invoke-p3-$wl.log" 2>&1 & P_IP3=$!
+  nautra run -f "/tmp/invoke-nt-p3-$wl.toml" > "$R/nautra-invoke-p3-notimeout-$wl.log" 2>&1 & P_IP3N=$!
+  nautra run -f "/tmp/invoke-p2-$wl.toml" > "$R/nautra-invoke-p2-$wl.log" 2>&1 & P_IP2=$!
+  nautra run -f "/tmp/invoke-nt-p2-$wl.toml" > "$R/nautra-invoke-p2-notimeout-$wl.log" 2>&1 & P_IP2N=$!
   nautra run -p 127.0.0.1:8081 "$W/web_$wl.wasm" > "$R/nautra-p-$wl.log" 2>&1 & P_NP=$!
   # A fresh instance for every request, as [invoke] does.
   wasmtime serve -Scli --addr 127.0.0.1:8090 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-$wl.log" 2>&1 & P_WF=$!
@@ -114,10 +124,14 @@ for wl in echo hash; do
   # requests, 16 at once.
   wasmtime serve -Scli --addr 127.0.0.1:8091 "$W/web_$wl.wasm" > "$R/wasmtime-reuse-$wl.log" 2>&1 & P_WR=$!
   if [ "$CONTAINERS" = 1 ]; then docker run -d -i --network none --name "nb-warm-$wl" "nb-$wl:native" > /dev/null; fi
-  SERVERS=("nautra-invoke $P_INVOKE 8080" "nautra-invoke-notimeout $P_INT 8082" "nautra-p $P_NP 8081"
+  ALL=("nautra-invoke $P_INVOKE 8080" "nautra-invoke-notimeout $P_INT 8082"
+       "nautra-invoke-p3 $P_IP3 8095" "nautra-invoke-p3-notimeout $P_IP3N 8096"
+       "nautra-invoke-p2 $P_IP2 8097" "nautra-invoke-p2-notimeout $P_IP2N 8098" "nautra-p $P_NP 8081"
            "wasmtime-serve-fresh $P_WF 8090" "wasmtime-serve-fresh-timeout $P_WFT 8092"
            "wasmtime-serve-fresh-keep $P_WFK 8093" "wasmtime-serve-fresh-keep-timeout $P_WFKT 8094"
            "wasmtime-serve-reuse $P_WR 8091")
+  SERVERS=()
+  for s in "${ALL[@]}"; do set -- $s; if [ -z "${RUNNERS:-}" ] || [[ " $RUNNERS " == *" $1 "* ]]; then SERVERS+=("$s"); fi; done
   for s in "${SERVERS[@]}"; do set -- $s; wait_up "http://127.0.0.1:$3/"; done
   for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"idle_rss_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
@@ -152,7 +166,8 @@ for wl in echo hash; do
   for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"rss_after_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
   done
-  kill $P_INVOKE $P_INT $P_NP $P_WF $P_WFT $P_WFK $P_WFKT $P_WR; wait $P_INVOKE $P_INT $P_NP $P_WF $P_WFT $P_WFK $P_WFKT $P_WR 2>/dev/null || true
+  PIDS=(); for s in "${ALL[@]}"; do set -- $s; PIDS+=("$2"); done
+  kill "${PIDS[@]}"; wait "${PIDS[@]}" 2>/dev/null || true
   if [ "$CONTAINERS" = 1 ]; then docker rm -f "nb-warm-$wl" > /dev/null; fi
 done
 fi
