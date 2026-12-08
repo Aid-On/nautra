@@ -718,6 +718,64 @@ def shared_engine_checks(n, wasm, work):
             server.kill()
 
 
+def invoke_without_deadline_checks(n, wasm, work):
+    """[invoke] of a core module with no deadline: a run that computes for a
+    while holds up no other request, and the pool's slots come back."""
+    port = free_port()
+    file = work / "endless.toml"
+    file.write_text(f'[agent]\nimage = "{wasm("count")}"\n\n[invoke]\nlisten = "{port}"\n')
+    url = f"http://127.0.0.1:{port}/invocations"
+
+    def ask(body):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body.encode()), timeout=60) as reply:
+                return reply.status, reply.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode()
+        except OSError as error:
+            return 0, str(error)
+
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    server = subprocess.Popen([n.binary, "run", "-f", str(file)], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):
+            if fetch(f"http://127.0.0.1:{port}/ping")[0]:
+                break
+            time.sleep(0.05)
+        probe = 100_000_000
+        began = time.time()
+        ask(str(probe))
+        # A count of about three seconds on this machine, one for every core.
+        long = max(probe, int(probe * 3.0 / max(time.time() - began, 0.01)))
+        replies = []
+        busy = [threading.Thread(target=lambda: replies.append(ask(str(long)))) for _ in range(os.cpu_count() or 2)]
+        for thread in busy:
+            thread.start()
+        time.sleep(0.5)
+        began = time.time()
+        quick = ask("5")
+        took = time.time() - began
+        for thread in busy:
+            thread.join()
+        expect("a run with no deadline holds up no other request", quick == (200, "counted to 5\n") and took < 1.5, f"{quick} after {took:.1f} s")
+        expect("runs with no deadline end well", len(replies) == len(busy) and all(reply == (200, f"counted to {long}\n") for reply in replies), replies[:2])
+        answers = [None] * 64
+        def one(i):
+            answers[i] = ask(str(i))
+        many = [threading.Thread(target=one, args=(i,)) for i in range(64)]
+        for thread in many:
+            thread.start()
+        for thread in many:
+            thread.join()
+        expect("each of many requests at once is its own run", all(answers[i] == (200, f"counted to {i}\n") for i in range(64)), [a for a in answers if a and a[0] != 200][:2])
+    finally:
+        server.send_signal(signal.SIGTERM)
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
 def platform_example_checks(n, wasm, work):
     """examples/platforms: the files a container for a hosted platform holds, laid out as the Dockerfiles lay them out."""
     repo = pathlib.Path(__file__).resolve().parent.parent
@@ -1083,6 +1141,7 @@ def run_checks(n, work):
     check("-p takes one port, not a mapping", n("run", "-p", "8080:80", wasm("web")), 125, err="no port of its own")
     service_checks(n, wasm)
     shared_engine_checks(n, wasm, work)
+    invoke_without_deadline_checks(n, wasm, work)
     idle_memory_checks(n, wasm)
     secret_checks(n, wasm, work)
     compose_checks(n, wasm, work)
