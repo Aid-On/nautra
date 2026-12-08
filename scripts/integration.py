@@ -202,6 +202,12 @@ def secret_checks(n, wasm, work):
     expect("a socket connection is recorded", any(r["kind"] == "socket" and r["decision"] == "allow" and r["port"] == bound for r in records), text)
     expect("the record holds no secret and no query string", token not in text and "key=q" not in text, text)
 
+    bare = work / "bare.jsonl"
+    check("a run given no network is refused a socket", n("run", "--audit", bare, wasm("dial"), "127.0.0.1", bound), 1, err="permission denied")
+    expect("a socket refused with no grant is recorded", decided(bare, "socket", "deny", address="127.0.0.1", port=bound), bare.read_text() if bare.exists() else "no audit file")
+    check("a run given no network looks up no name", n("run", "--audit", bare, wasm("dial"), "localhost", bound), 1)
+    expect("no name is looked up with no grant", not decided(bare, "lookup", "allow"), bare.read_text())
+
 
 def aws_signature(secret, method, host, path, query, headers, body, signed_names, stamp, region, service):
     """AWS Signature Version 4 of one request, worked out here with hashlib and
