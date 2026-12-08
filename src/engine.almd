@@ -62,7 +62,9 @@ local fn mount_value(m: grants.Mount) -> Value =
 // that open a range of addresses — `public` — and are for sockets only (see
 // grants.PUBLIC). `lookup` is which names may be looked up: any, when a grant
 // reaches hosts it does not name; otherwise the hosts that are named, and no
-// other — a lookup is itself a message to the outside.
+// other — a lookup is itself a message to the outside. `refused` are the
+// ranges a granted name may not lead into (grants.NOT_PUBLIC): an address a
+// name resolves to there is reached only when it is granted as itself.
 local fn net_value(g: grants.Grants) -> Value =
   if g.net_all then value.object([("mode", value.string("all"))])
   else if list.is_empty(g.net) then value.object([("mode", value.string("none"))])
@@ -74,6 +76,7 @@ local fn net_value(g: grants.Grants) -> Value =
       ("mode", value.string("list")),
       ("allow", value.array(named |> list.map((rule) => value.object([("host", value.string(rule.host)), ("port", value.int(rule.port))])))),
       ("ranges", value.array(ranged |> list.map((rule) => value.object([("port", value.int(rule.port)), ("except", except)])))),
+      ("refused", except),
       ("lookup", value.object([
         ("any", value.bool(list.any(g.net, (rule) => rule.host == "*" or rule.host == grants.PUBLIC))),
         ("names", value.array(named |> list.filter((rule) => rule.host != "*") |> list.map((rule) => value.string(rule.host)))),
@@ -181,6 +184,17 @@ test "public is a range for sockets, never a host for HTTP" {
   let range = list.first(ranges) ?? value.object([])
   assert_eq(value.get_int(range, "port"), some(443))
   assert_eq(list.len(value.get_array(range, "except") ?? []), list.len(grants.NOT_PUBLIC))
+}
+
+test "a granted name may not lead where public does not reach" {
+  let g = { ...grants.nothing(), net: [grants.NetRule { host: "api.example.com", port: 443 }] }
+  let refused = value.get_array(net_value(g), "refused") ?? []
+  assert_eq(refused, grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
+  // Every network the name could be pointed at is in it: this machine, the
+  // private ranges, cloud metadata, and their IPv6 counterparts.
+  for range in ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "0.0.0.0/8", "::/3", "8000::/1"] {
+    assert(list.contains(grants.NOT_PUBLIC, range))
+  }
 }
 
 test "only the names that were granted may be looked up" {

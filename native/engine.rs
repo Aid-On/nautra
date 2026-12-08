@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,6 +44,8 @@ mod lookup;
 mod native;
 #[path = "engine/outbound.rs"]
 mod outbound;
+#[path = "engine/resolve.rs"]
+mod resolve;
 #[path = "engine/serve.rs"]
 mod serve;
 #[path = "engine/spawn.rs"]
@@ -128,22 +130,27 @@ fn refused(reason: String) -> Value {
     json!({ "exit_code": EXIT_REFUSED, "error": reason })
 }
 
-/// One address a guest may connect to. `None` is "any"; `except` are ranges
-/// taken back out of it.
+/// Addresses a guest may connect to: one address, a range of them, or (`to`
+/// `None`) any; `except` are ranges taken back out of it.
 #[derive(Clone)]
 struct NetRule {
-    ip: Option<IpAddr>,
+    to: Option<Range>,
     port: Option<u16>,
     except: Vec<Range>,
 }
 
 impl NetRule {
     fn admits(&self, addr: &SocketAddr) -> bool {
-        // An IPv4 address written as IPv6 (`::ffff:10.0.0.1`) is judged as
-        // the address it reaches.
-        let reached = addr.ip().to_canonical();
-        self.ip.is_none_or(|ip| ip == addr.ip())
-            && self.port.is_none_or(|port| port == addr.port())
+        self.covers(addr.ip(), Some(addr.port()))
+    }
+
+    /// Whether `ip` is among the rule's addresses, on `port` (`None`: on any
+    /// port the rule opens). An IPv4 address written as IPv6
+    /// (`::ffff:10.0.0.1`) is judged as the address it reaches.
+    fn covers(&self, ip: IpAddr, port: Option<u16>) -> bool {
+        let reached = ip.to_canonical();
+        self.to.as_ref().is_none_or(|range| range.holds(reached))
+            && port.is_none_or(|port| self.port.is_none_or(|granted| granted == port))
             && !self.except.iter().any(|range| range.holds(reached))
     }
 }
@@ -167,12 +174,24 @@ impl Range {
         Ok(Range { base, bits })
     }
 
+    /// One address, as a range that holds it alone.
+    fn single(ip: IpAddr) -> Range {
+        let ip = ip.to_canonical();
+        Range { base: ip, bits: if ip.is_ipv4() { 32 } else { 128 } }
+    }
+
     fn holds(&self, ip: IpAddr) -> bool {
         match (self.base, ip) {
             (IpAddr::V4(base), IpAddr::V4(ip)) => self.bits == 0 || (u32::from(base) ^ u32::from(ip)) >> (32 - self.bits) == 0,
             (IpAddr::V6(base), IpAddr::V6(ip)) => self.bits == 0 || (u128::from(base) ^ u128::from(ip)) >> (128 - self.bits) == 0,
             _ => false,
         }
+    }
+}
+
+impl std::fmt::Display for Range {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.base, self.bits)
     }
 }
 
@@ -208,7 +227,7 @@ impl ComponentCtx {
             table: ResourceTable::new(),
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
-            lookups: Lookups::of(request, audit.clone()),
+            lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone()),
             outbound: Outbound::of(request, audit, tools, journal),
         }
     }
@@ -468,10 +487,13 @@ fn strings(value: &Value) -> Vec<String> {
 /// `"none"` (the default) leaves sockets and name lookup closed. `"all"`
 /// opens outbound connections anywhere. A list opens exactly the listed
 /// destinations; a host name in it is resolved once, here, before the guest
-/// runs, so the guest cannot steer where a granted name points afterwards.
-/// Its `ranges` open every address but the ones each takes out, checked at
-/// each connection against the address itself. Which names may be looked up
-/// is held by `lookup.rs`. Listening is never opened by a network grant.
+/// runs, so the guest cannot steer where a granted name points afterwards,
+/// and an address it resolves to in a range the request refuses (`refused`,
+/// see `resolve.rs`) is left out: only an address or a range granted as
+/// itself reaches those. Its `ranges` open every address but the ones each
+/// takes out, checked at each connection against the address itself. Which
+/// names may be looked up is held by `lookup.rs`. Listening is never opened
+/// by a network grant.
 ///
 /// With no grant but an audit file, sockets are opened with no rule at all,
 /// so each attempt reaches the check, is refused there and is recorded: a run
@@ -481,11 +503,12 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
     let rules: Vec<NetRule> = match mode {
         "none" if audit.is_none() => return Ok(()),
         "none" => Vec::new(),
-        "all" => vec![NetRule { ip: None, port: None, except: Vec::new() }],
+        "all" => vec![NetRule { to: None, port: None, except: Vec::new() }],
         "list" => {
+            let reach = resolve::Reach::of(net);
             let mut rules = Vec::new();
             for entry in net["allow"].as_array().into_iter().flatten() {
-                rules.extend(net_rules(entry)?);
+                rules.extend(net_rules(entry, &reach, audit.as_deref())?);
             }
             for entry in net["ranges"].as_array().into_iter().flatten() {
                 rules.push(range_rule(entry)?);
@@ -511,33 +534,61 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
     Ok(())
 }
 
-fn net_rules(entry: &Value) -> Result<Vec<NetRule>, String> {
+/// The addresses one `allow` entry opens. A name is resolved, and each address
+/// it resolves to that `reach` refuses is left out and recorded.
+fn net_rules(entry: &Value, reach: &resolve::Reach, audit: Option<&Audit>) -> Result<Vec<NetRule>, String> {
+    if let Some(rule) = address_rule(entry)? {
+        return Ok(vec![rule]);
+    }
     let host = entry["host"].as_str().unwrap_or("*");
-    let port = match entry["port"].as_u64() {
-        Some(0) | None => None,
-        Some(port) => Some(u16::try_from(port).map_err(|_| format!("port {port} is out of range"))?),
+    let port = rule_port(entry)?;
+    let resolved = resolve::resolve_now(host).map_err(|error| format!("cannot resolve {host}: {error}"))?;
+    let mut rules = Vec::new();
+    for ip in resolved {
+        match reach.refusing(ip) {
+            Some(range) => {
+                if let Some(audit) = audit {
+                    audit.refused_address(host, ip, range);
+                }
+            }
+            None => rules.push(NetRule { to: Some(Range::single(ip)), port, except: Vec::new() }),
+        }
+    }
+    Ok(rules)
+}
+
+/// An `allow` entry that is written as addresses — `*`, one address, or a
+/// range such as `10.0.0.0/8` — as its rule; `None` for a name.
+fn address_rule(entry: &Value) -> Result<Option<NetRule>, String> {
+    let host = entry["host"].as_str().unwrap_or("*");
+    let port = rule_port(entry)?;
+    let to = if host == "*" {
+        None
+    } else if let Ok(ip) = host.parse::<IpAddr>() {
+        Some(Range::single(ip))
+    } else if host.contains('/') {
+        Some(Range::of(host)?)
+    } else {
+        return Ok(None);
     };
-    if host == "*" {
-        return Ok(vec![NetRule { ip: None, port, except: Vec::new() }]);
+    Ok(Some(NetRule { to, port, except: Vec::new() }))
+}
+
+fn rule_port(entry: &Value) -> Result<Option<u16>, String> {
+    match entry["port"].as_u64() {
+        Some(0) | None => Ok(None),
+        Some(port) => Ok(Some(u16::try_from(port).map_err(|_| format!("port {port} is out of range"))?)),
     }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Ok(vec![NetRule { ip: Some(ip), port, except: Vec::new() }]);
-    }
-    let resolved = (host, port.unwrap_or(0)).to_socket_addrs().map_err(|error| format!("cannot resolve {host}: {error}"))?;
-    Ok(resolved.map(|addr| NetRule { ip: Some(addr.ip()), port, except: Vec::new() }).collect())
 }
 
 /// Every address on `port` (0 is any) outside the ranges `except` lists.
 fn range_rule(entry: &Value) -> Result<NetRule, String> {
-    let port = match entry["port"].as_u64() {
-        Some(0) | None => None,
-        Some(port) => Some(u16::try_from(port).map_err(|_| format!("port {port} is out of range"))?),
-    };
+    let port = rule_port(entry)?;
     let mut except = Vec::new();
     for range in entry["except"].as_array().into_iter().flatten() {
         except.push(Range::of(range.as_str().unwrap_or(""))?);
     }
-    Ok(NetRule { ip: None, port, except })
+    Ok(NetRule { to: None, port, except })
 }
 
 fn store_limits(limits: &Limits) -> StoreLimits {
