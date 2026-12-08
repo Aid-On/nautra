@@ -12,7 +12,6 @@ also check push and pull.
 """
 import hashlib
 import http.server
-import ipaddress
 import json
 import os
 import pathlib
@@ -324,7 +323,7 @@ def resolution_checks(n, wasm, work):
     ]
     for i, (where, address) in enumerate(inward):
         hook = {"NAUTRA_TEST_RESOLVE": f"inward.test={address}"}
-        written = str(ipaddress.ip_address(address))
+        written = address  # as Rust writes it; Python before 3.13 writes ::ffff:7f00:1
         each = work / f"inward-{i}.jsonl"
         got = n("run", "--allow-net", "inward.test:80", "--audit", each, wasm("fetch"), "http://inward.test/", env=hook)
         check(f"outbound http to a name that resolves to {where} ({address}) is refused", got, 1, err="denied")
