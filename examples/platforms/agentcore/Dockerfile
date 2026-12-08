@@ -8,7 +8,7 @@
 #     -f examples/platforms/agentcore/Dockerfile -t my-agent .
 #
 # The base image is a released nautra; name the version you mean.
-FROM ghcr.io/aid-on/nautra:0.3.0
+FROM ghcr.io/aid-on/nautra:0.4.0
 
 COPY --chown=nautra examples/platforms/agentcore/nautra.toml /home/nautra/agent/nautra.toml
 COPY --chown=nautra target/wasm/agent.wasm target/wasm/read_file.wasm target/wasm/upper.wasm /home/nautra/agent/
