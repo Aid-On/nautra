@@ -10,10 +10,13 @@ address of a scratch OCI registry on this machine (for example
 `localhost:5057`, from `docker run -d -p 127.0.0.1:5057:5000 registry:2`) to
 also check push and pull.
 """
+import hashlib
 import http.server
 import json
 import os
 import pathlib
+import random
+import re
 import shutil
 import signal
 import socket
@@ -23,6 +26,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -1226,6 +1230,115 @@ def run_checks(n, work):
     check("a local name cannot be pushed", n("push", "upper:v1"), 125, err="names no registry")
 
 
+def binary_payloads():
+    """Bodies no text conversion survives: every byte value, then large noise."""
+    noise = random.Random(4744)
+    return {
+        "all-256-bytes": bytes(range(256)) + bytes(reversed(range(256))),
+        "noise-1m": noise.randbytes(1 << 20),
+        "noise-9m": noise.randbytes(9 * (1 << 20) + 7),
+    }
+
+
+def with_custom_section(module, payload):
+    """A Wasm module with `payload` appended as a custom section, which the
+    engine ignores: an image whose layer holds arbitrary bytes and still runs."""
+    def uleb(value):
+        out = bytearray()
+        while True:
+            byte, value = value & 0x7F, value >> 7
+            out.append(byte | (0x80 if value else 0))
+            if not value:
+                return bytes(out)
+    name = b"nautra-bytes"
+    content = uleb(len(name)) + name + payload
+    return module + b"\x00" + uleb(len(content)) + content
+
+
+def scratch_registry():
+    """An OCI registry in memory on loopback, enough for push and pull. It keeps
+    every blob exactly as it arrived and does not check it, so the test can."""
+    blobs, manifests = {}, {}
+
+    class Registry(http.server.BaseHTTPRequestHandler):
+        def body(self):
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                data = bytearray()
+                while True:
+                    size = int(self.rfile.readline().split(b";")[0], 16)
+                    if size == 0:
+                        while self.rfile.readline().strip():
+                            pass
+                        return bytes(data)
+                    data += self.rfile.read(size)
+                    self.rfile.readline()
+            return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+        def reply(self, status, data=b"", headers=()):
+            self.send_response(status)
+            for name, value in headers:
+                self.send_header(name, value)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
+        def route(self):
+            path, _, query = self.path.partition("?")
+            match = re.fullmatch(r"/v2/(.+)/(blobs|manifests)/(.*)", path)
+            if not match:
+                return self.reply(404)
+            repo, kind, rest = match.groups()
+            if kind == "blobs" and rest == "uploads/" and self.command == "POST":
+                self.body()
+                return self.reply(202, headers=[("Location", f"/v2/{repo}/blobs/uploads/{len(blobs)}")])
+            if kind == "blobs" and rest.startswith("uploads/") and self.command == "PUT":
+                digest = urllib.parse.parse_qs(query)["digest"][0]
+                blobs[digest] = self.body()
+                return self.reply(201)
+            if kind == "blobs":
+                return self.reply(200, blobs[rest]) if rest in blobs else self.reply(404)
+            if self.command == "PUT":
+                data = self.body()
+                media_type = self.headers.get("Content-Type", "")
+                manifests[(repo, rest)] = manifests[(repo, "sha256:" + hashlib.sha256(data).hexdigest())] = (media_type, data)
+                return self.reply(201)
+            if (repo, rest) in manifests:
+                media_type, data = manifests[(repo, rest)]
+                return self.reply(200, data, [("Content-Type", media_type)])
+            return self.reply(404)
+
+        do_GET = do_HEAD = do_POST = do_PUT = route
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Registry)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"127.0.0.1:{server.server_address[1]}", blobs
+
+
+def binary_push_pull_checks(n, registry, work, received=None):
+    """A layer of arbitrary bytes is pushed and pulled byte for byte. With
+    `received`, the blobs as the registry got them are also compared directly."""
+    module = (WASM / "hello.wasm").read_bytes()
+    for label, payload in binary_payloads().items():
+        layer = with_custom_section(module, payload)
+        source = work / f"{label}.wasm"
+        source.write_bytes(layer)
+        digest = "sha256:" + hashlib.sha256(layer).hexdigest()
+        name = f"{registry}/nautra-test/{label}:v1"
+        check(f"build the {label} image", n("build", "-t", name, source), 0, out=name)
+        check(f"push the {label} image", n("push", name), 0, out=name)
+        if received is not None:
+            got = received.get(digest, b"")
+            expect(f"the registry got the {label} layer byte for byte", got == layer,
+                   f"{len(got)} bytes arrived of {len(layer)}; first difference at {next((i for i, (a, b) in enumerate(zip(got, layer)) if a != b), min(len(got), len(layer)))}")
+        elsewhere = work / "pulled" / registry.replace(":", "-") / label
+        check(f"pull the {label} image back", n("pull", name, home=elsewhere), 0, out=name)
+        check(f"the pulled {label} image runs", n("run", name, "bytes", home=elsewhere), 0, out="hello, bytes")
+
+
 def registry_checks(n, registry, work):
     name = f"{registry}/nautra-test/hello:v1"
     check("build for a registry", n("build", "-t", name, WASM / "hello.wasm"), 0, out=name)
@@ -1235,6 +1348,7 @@ def registry_checks(n, registry, work):
     check("run pulls what is not stored", n("run", name, "registry", home=elsewhere), 0, out="hello, registry", err="pulling")
     check("pull lists it", n("images", home=elsewhere), 0, out=name)
     check("a missing image is not found", n("pull", f"{registry}/nautra-test/absent:v1", home=elsewhere), 125, err="not found")
+    binary_push_pull_checks(n, registry, work)
 
 
 def main():
@@ -1248,6 +1362,8 @@ def main():
         work.mkdir()
         n = Nautra(sys.argv[1], scratch / "home")
         run_checks(n, work)
+        registry, received = scratch_registry()
+        binary_push_pull_checks(n, registry, work, received)
         registry = os.environ.get("NAUTRA_TEST_REGISTRY")
         if registry:
             registry_checks(n, registry, work)

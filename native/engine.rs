@@ -50,14 +50,11 @@ mod serve;
 mod spawn;
 #[path = "engine/tools.rs"]
 mod tools;
-#[path = "engine/upload.rs"]
-mod upload;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
 pub use serve::nt_serve;
 pub use spawn::nt_spawn_self;
-pub use upload::nt_http_upload;
 
 /// A statically linked build (the Linux releases, against musl) allocates
 /// with mimalloc. Compiling a guest is many small allocations from several

@@ -1,7 +1,7 @@
 [package]
 name = "nautra"
 version = "0.3.0"
-almide = "0.70.0"
+almide = "0.70.2"
 description = "Build, ship and run WebAssembly workloads"
 license = "Apache-2.0"
 repository = "https://github.com/Aid-On/nautra"
@@ -33,9 +33,7 @@ owners = ["github.com/o6lvl4"]
 
 # The only native code is the engine: wasmtime, the two parsers it needs (the
 # wasm binary format for `inspect`, TOML for the Nautrafile), and JSON Schema
-# for checking a tool call's arguments. ureq is a
-# stopgap for sending a binary request body, which Almide 0.70's http client
-# cannot do yet; see native/engine/upload.rs. mimalloc is the allocator of a
+# for checking a tool call's arguments. mimalloc is the allocator of a
 # statically linked build and of no other (native/engine.rs).
 [native-deps]
 wasmtime = "49.0.4"
@@ -53,4 +51,3 @@ base64 = "0.22"
 jsonschema = { version = "=0.56.0", default-features = false }
 toml = "0.8"
 mimalloc = { version = "0.1", default-features = false }
-ureq ={ version = "2.12", default-features = false, features = ["tls"] }

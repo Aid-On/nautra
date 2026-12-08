@@ -38,7 +38,6 @@ what a scheme is.
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
 | `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
-| `native/engine/upload.rs` | stopgap: a byte-exact request body (see ADR-0001 §3) |
 | `examples/` | guest programs in Almide, built to `target/wasm` |
 
 ## Build and verify
@@ -115,9 +114,3 @@ about twice as slowly. CI builds the same way.
 
 - A local binding named after a module (`option`, `list`, `string`) shadows
   it silently; do not name one that way.
-- Passing a generic stdlib function by name (`list.map(rows, list.len)`) hits
-  a compiler bug in 0.70.0-rc1 (almide/almide#4745); wrap it in a lambda.
-- `http.set_body_bytes` on a request is lossy in 0.70.0-rc1 (the body crosses
-  as text, almide/almide#4744); binary uploads use `engine.upload`.
-- A call on a `String` parameter inside a `while` condition does not build in
-  0.70.0-rc1 (almide/almide#4752); hoist it into a `let` before the loop.

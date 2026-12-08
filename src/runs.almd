@@ -117,8 +117,6 @@ effect fn remove(r: Run) -> Unit = fs.remove_all(dir(r.id)!)!
 // Called by a background process: waits until the process that started it
 // has written the record, so that ending early cannot race the write.
 effect fn await_record(id: String) -> Unit = {
-  // Named outside the loop: a call on `id` inside a `while` condition does
-  // not build with Almide 0.70.0-rc1 (almide/almide#4752).
   let record = path.join(dir(id)!, "run.json")
   var waited = 0
   while waited < 2000 and not fs.exists(record) {
