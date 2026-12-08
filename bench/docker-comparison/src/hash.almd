@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// The request that does work: the SHA-256 of the body (64 KiB in the
+// benchmark), in Almide, compiled into the guest.
+import io
+import hash
+
+effect fn main() -> Unit = {
+  let input = io.read_all()
+  println("sha256 ${hash.sha256_hex(bytes.from_string(input))} of ${string.len(input)} chars")
+}

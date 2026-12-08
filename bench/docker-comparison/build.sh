@@ -19,13 +19,18 @@ NAUTRA_BINARY="${NAUTRA_BINARY:-}"
 PROBE="${PROBE:-}"
 export "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER=rust-lld"
 mkdir -p out
-for p in hello mix echo; do
+for p in hello mix echo hash; do
   almide build "src/$p.almd" --target wasm -o "out/$p.wasm" | tail -1
   almide build "src/$p.almd" --release --target "$TARGET" -o "out/$p.linux" | tail -1
   printf 'FROM scratch\nCOPY out/%s.linux /app\nENTRYPOINT ["/app"]\n' "$p" | docker build -q -f - -t "nb-$p:native" . >/dev/null
 done
+# The same two programs as wasi:http handlers (WASI 0.3 components), for
+# `wasmtime serve` and `nautra run -p`.
+for p in web_echo web_hash; do
+  almide build "src/$p.almd" --target wasm -o "out/$p.wasm" | tail -1
+done
 if [ -n "$PROBE" ]; then almide build "$PROBE" --target wasm -o out/probe.wasm | tail -1; fi
-cp invoke.toml bench.sh burst.py density.py out/
+cp invoke.toml bench.sh burst.py density.py baselines.sh sweep.py summarize.py post.lua out/
 docker build -q --build-arg NAUTRA_IMAGE="$NAUTRA_IMAGE" -t nb-bench . >/dev/null
 if [ -n "$NAUTRA_BINARY" ]; then
   cp "$NAUTRA_BINARY" out/nautra

@@ -1,52 +1,111 @@
-# Nautra and Docker, each request in a fresh isolated run
+# Nautra against containers and wasmtime, each request in a fresh isolated run
 
-How long it takes, and how much memory it holds, to run a program in a fresh sandbox per request: Nautra (wasm) against Docker (`docker run --rm` of a `FROM scratch` image). Both run the same Almide source. [日本語](README.ja.md)
+How many requests a second, how fast, and how much memory, when every request runs in a sandbox of its own: Nautra's `[invoke]` (a fresh wasm instance per request) against `wasmtime serve` (the same engine, a fresh instance per request), `crun` and `runc` called directly (a fresh container per request, no daemon), `docker run --rm`, and `docker exec` into one warm container. Every runner runs a program built from the same Almide source. [日本語](README.ja.md)
 
 ## Results
 
-On Google Cloud t2a-standard-8 (Ampere Altra, 8 Arm cores, 32 GB, Ubuntu 24.04, kernel 7.0, Docker 29.1.3), 2026-12-07. "Nautra now" is main with #21 (the engine and compiled guest kept for the life of the process) and #22 (transparent huge pages off).
+Measured on 2026-12-08 on two Google Cloud VMs: t2a-standard-8 (Ampere Altra, 8 Arm cores) and n2-standard-8 (Xeon 2.8 GHz, 8 vCPUs), both with 32 GB, Ubuntu 24.04 and kernel 7.0. Nautra is main at f9c050c, which runs `[invoke]` core modules from a guest prepared once, in a pooled instance (#27); it is built as the release is, static against musl, with Almide 0.70.0-rc1. The guests are built with Almide 0.71.0-rc1, which has the wasm compute fix (almide #5069). wasmtime 49.0.4 is the release that Nautra embeds; crun 1.14.1, runc 1.3.4 and Docker 29.1.3 are Ubuntu's packages.
 
-| | Nautra 0.3.0 | Nautra now | Docker |
-| --- | --- | --- | --- |
-| Start, print one line, exit | 15.0 ms | 14.3 ms | 317 ms |
-| Start the pqc-litmus probe (129 KB wasm) | 43.6 ms | 48.0 ms | |
-| One request, one fresh isolated run | 7.0 ms | 4.4 ms | 339 ms (`--network none`: 310 ms) |
-| Requests a second, 14 at a time | 531 | 2,103 | 2.0 (p50 7.1 s) |
-| Requests a second, 28 at a time | 549 | 2,105 | |
-| `[invoke]` server memory, idle / peak at 28 at a time | 99 / 366 MiB | 17 / 21 MiB | |
-| 50 instances waiting at once, memory used on the VM | +1,857 MiB | +227 MiB | +246 MiB |
-| xorshift64, 300 million rounds | 1.37 s | 1.37 s | 0.56 s (native 0.30 s plus start) |
+Every value is the median of 5 repetitions, with the lowest and highest in brackets. Throughput was measured at 1, 2, 4, 8, 16 and 32 requests at a time; the table gives each runner's best concurrency.
 
-Nautra is about 20 times faster to start and about 75 times faster per isolated request, and serves about 1,000 times as many isolated requests a second at 14 at a time. Memory is now level with Docker: in six rounds of 50 waiting instances Nautra took +128 to +280 MiB and Docker +240 to +264 MiB, so the honest claim is "the same or a little less".
+The numbers measured before #27, with the guests built by Almide 0.70.0, are in `results-gce-*-baselines-e5eff77/`. They no longer describe Nautra: there, `wasmtime serve` served 3.0 to 3.7 times as many echo requests as Nautra.
 
-Compute is where Nautra still loses: the wasm takes 4.5 times as long as the native build. The cause is in Almide's wasm output, not in Nautra or wasmtime: a logical shift was compiled as two nested function calls, and each call zeroes about 50 locals it never uses. With that one shift replaced by `i64.shr_u` in the wasm, the same program takes 0.41 s on this machine (native 0.30 s) and 0.54 s on Intel (native 0.53 s). The fix belongs in Almide and is in progress there.
+### Requests a second, each request a fresh isolated run
 
-`docker exec` into a container that is already running takes 46 ms, but every request then shares one container: it is the floor for Docker when isolation between requests is given up, not the same thing.
+`echo` answers a 3-byte body with one line. `hash` returns the SHA-256 of a 64 KiB body, computed in the guest.
 
-### Intel, Nautra 0.3.0
+| Runner | Arm, echo | Arm, hash | Intel, echo | Intel, hash |
+| --- | --- | --- | --- | --- |
+| Nautra `[invoke]`, 25 s deadline | **44,801** (44,563..45,645), c=32 | **4,371** (4,338..4,374), c=32 | **69,742** (65,958..70,376), c=32 | **2,920** (2,910..2,958), c=16 |
+| Nautra `[invoke]`, no deadline | 35,365 (34,839..35,421), c=32 | 4,064 (3,978..4,100), c=8 | 53,424 (51,192..55,134), c=32 | 3,279 (3,207..3,371), c=8 |
+| `wasmtime serve`, a fresh instance per request, no deadline | 12,735 (12,381..12,870), c=16 | 4,329 (4,293..4,363), c=32 | 20,840 (18,893..21,391), c=32 | 3,338 (3,307..3,381), c=8 |
+| `crun run`, a fresh container per request | 627 (618..652), c=16 | 573 (558..586), c=16 | 738 (718..758), c=16 | 671 (637..710), c=32 |
+| `runc run`, a fresh container per request | 228 (219..243), c=16 | 221 (216..226), c=16 | 256 (245..261), c=16 | 251 (248..269), c=16 |
+| `docker run --rm -i --network none` | 4 (3..4), c=2 | 4 (3..4), c=2 | 4 (4..5), c=2 | 3 (3..4), c=2 |
+| `docker exec` into one warm container (not isolated per request) | 121 (119..127), c=32 | 118 (107..121), c=32 | 103 (98..105), c=32 | 103 (103..110), c=32 |
 
-n2-standard-8 (Xeon 2.8 GHz, 8 vCPUs), same software. Not yet measured with #21 and #22.
+### Latency of one request at a time (p50 / p99, ms)
 
-| | Nautra 0.3.0 | Docker |
+| Runner | Arm, echo | Arm, hash | Intel, echo | Intel, hash |
+| --- | --- | --- | --- | --- |
+| Nautra `[invoke]`, 25 s deadline | 0.13 (0.13..0.14) / 0.19 (0.18..0.20) | 1.64 (1.62..1.65) / 1.78 (1.77..6.37) | 0.07 (0.07..0.09) / 0.16 (0.16..0.18) | 1.30 (1.29..1.30) / 1.50 (1.46..1.55) |
+| Nautra `[invoke]`, no deadline | 0.12 (0.11..0.12) / 0.16 (0.16..0.17) | 1.30 (1.29..1.33) / 1.43 (1.41..1.50) | 0.09 (0.08..0.10) / 0.21 (0.17..0.36) | 1.06 (1.06..1.10) / 1.28 (1.27..1.37) |
+| `wasmtime serve`, fresh | 0.34 (0.34..0.35) / 0.42 (0.41..0.44) | 1.49 (1.43..1.54) / 1.65 (1.63..1.75) | 0.24 (0.21..0.25) / 0.36 (0.35..0.38) | 1.30 (1.29..1.32) / 1.53 (1.46..1.55) |
+| `crun run` | 7.4 (7.1..7.6) / 8.4 (7.6..16.5) | 8.1 (8.0..8.6) / 9.0 (8.7..9.9) | 6.3 (5.9..6.9) / 7.2 (6.4..8.6) | 6.7 (6.0..6.8) / 7.2 (7.1..7.4) |
+| `runc run` | 25.8 (25.0..26.2) / 34.4 (32.4..35.7) | 27.0 (25.6..27.9) / 36.8 (32.4..38.4) | 20.0 (19.1..20.9) / 24.7 (21.6..27.1) | 20.2 (19.1..20.3) / 24.1 (23.2..28.0) |
+| `docker run` | 274 (248..279) / 330 (290..343) | 282 (274..293) / 368 (354..400) | 268 (263..285) / 355 (342..411) | 296 (289..305) / 409 (394..436) |
+| `docker exec` (not isolated) | 47.0 (46.2..47.9) / 58.5 (53.8..60.1) | 47.9 (46.9..48.8) / 59.0 (53.6..63.0) | 51.2 (50.9..52.6) / 57.6 (55.5..58.9) | 51.4 (50.4..51.9) / 58.2 (56.3..60.3) |
+
+The latency at each runner's best concurrency, and the requests a second at every concurrency, are in `summary.md` in each results folder.
+
+### Start, memory and compute
+
+| | Arm | Intel |
 | --- | --- | --- |
-| Start, print one line, exit | 11.7 ms | 299 ms |
-| One request, one fresh isolated run | 8.5 ms | 323 ms (`--network none`: 300 ms) |
-| Requests a second, 14 at a time | 379 | 1.9 |
-| 50 instances waiting at once | +2,017 MiB | +297 MiB |
-| xorshift64, 300 million rounds | 1.62 s | 0.82 s (native 0.54 s) |
+| **Start, print one line, exit (ms)** | | |
+| Nautra `run` | 12.9 (12.8..14.0) | 5.7 (5.6..5.8) |
+| `wasmtime run` | 15.0 (13.4..17.0) | 4.7 (4.6..4.9) |
+| `wasmtime run`, precompiled `.cwasm` | 13.1 (12.7..13.9) | 4.2 (4.2..4.3) |
+| `crun run` | 7.1 (7.0..7.4) | 6.0 (5.9..6.3) |
+| `runc run` | 25.5 (25.3..26.1) | 19.9 (19.7..20.2) |
+| `docker run --rm --network none` | 275 (270..279) | 252 (247..257) |
+| native binary, no sandbox | 0.4 (0.3..0.4) | 0.2 (0.2..0.2) |
+| **50 idle instances held open at once: VM memory used (MiB)** | | |
+| Nautra `run -i` | +178 (+146..+240) | +204 (+182..+263) |
+| `wasmtime run` | +111 (+73..+127) | +103 (+85..+114) |
+| `crun run` | +11 (+6..+16) | +1 (+0..+7) |
+| `runc run` | +161 (+154..+189) | +147 (+122..+176) |
+| `docker run -d` | +226 (+186..+263) | +153 (+146..+199) |
+| **Server memory, idle / peak after the whole sweep (MiB)** | | |
+| Nautra `[invoke]`, 25 s deadline, echo / hash | 17 / 21, 18 / 36 | 21 / 25, 23 / 41 |
+| Nautra `[invoke]`, no deadline, echo / hash | 16 / 31, 17 / 98 | 21 / 42, 22 / 102 |
+| `wasmtime serve`, fresh, echo / hash | 30 / 34, 31 / 51 | 34 / 37, 34 / 56 |
+| **Cores the server used at 32 requests at a time, echo / hash** | | |
+| Nautra `[invoke]`, 25 s deadline | 6.8 / 7.5 | 6.9 / 7.8 |
+| Nautra `[invoke]`, no deadline | 6.1 / 5.9 | 6.4 / 6.5 |
+| `wasmtime serve`, fresh | 6.9 / 7.7 | 7.4 / 7.8 |
+| **xorshift64, 300 million rounds (s)** | | |
+| Nautra `run` | 0.42 (0.42..0.43) | 0.60 (0.60..0.60) |
+| `wasmtime run` | 0.42 (0.42..0.42) | 0.60 (0.60..0.60) |
+| native binary | 0.30 (0.30..0.30) | 0.59 (0.59..0.59) |
+
+### What the numbers say
+
+- **Against containers, Nautra holds, by more than before.** With a fresh sandbox per request, Nautra serves 71 times as many echo requests a second as `crun` on Arm (44,801 against 627) and 95 times on Intel (69,742 against 738). With the 64 KiB hash it is 7.6 times on Arm (4,371 against 573) and 4.4 times on Intel (2,920 against 671). One request at a time answers in 0.13 ms on Arm and 0.07 ms on Intel, against crun's 7.4 and 6.3 ms. `docker run` manages 4 requests a second at any concurrency, more than 10,000 times fewer than Nautra.
+- **Against wasmtime serve, Nautra now serves more small requests, and is level when the guest computes.** With a fresh instance per request, Nautra serves 3.5 times as many echo requests as `wasmtime serve` on Arm (44,801 against 12,735) and 3.3 times on Intel (69,742 against 20,840); comparing Nautra's lowest repetition with wasmtime's highest, 3.5 and 3.1 times. One request at a time it answers in 0.13 ms against 0.34 ms on Arm, 0.07 ms against 0.24 ms on Intel. With the 64 KiB hash, where the guest's SHA-256 takes most of the time, the two are level on Arm (4,371 against 4,329) and Nautra is 13% behind on Intel (2,920 against 3,338). At 32 requests at a time both use about 7 of the 8 cores.
+- **The guests are not the same kind, so the echo lead is not all Nautra's.** `[invoke]` runs a WASI 0.1 core module (3.7 KB for echo) that reads the body on stdin; `wasmtime serve` takes only HTTP components, so it runs the same Almide program built as a WASI 0.3 `wasi:http` component (54 KB). Instantiating a component and passing the request through `wasi:http` costs more per request than a core module and a pipe, and echo does almost nothing else, so part of the 3.3 to 3.5 times comes from the lighter kind of guest that `[invoke]` runs. The two cannot be given the same guest: `wasmtime serve` does not run core modules, and `[invoke]` does not run HTTP components. The hash results, where the guest's own work dominates, are the closer comparison of the work done per request.
+- **The deadline does not explain the lead.** With no deadline, as `wasmtime serve` runs, Nautra serves 35,365 echo requests a second on Arm and 53,424 on Intel, still 2.8 and 2.6 times `wasmtime serve`; with hash it is 6% behind on Arm (4,064 against 4,329) and level on Intel (3,279 against 3,338). One request at a time, no deadline is faster: hash takes 1.30 ms instead of 1.64 ms on Arm, since no epoch checks are compiled into the guest. At many requests at a time it is slower, because a run with no deadline is given a thread of the blocking pool, so that it cannot hold up other requests, and that hand-over costs more than the checks; it also used fewer cores (6.1 against 6.8 on Arm for echo).
+- **Start is not a win over a direct container runtime.** `crun` starts a container in 7.1 ms on Arm, against Nautra's 12.9 ms. On Intel, Nautra (5.7 ms) is a little ahead of crun (6.0 ms) and behind `wasmtime run` (4.7 ms). Nautra starts 20 to 45 times faster than `docker run`, but that comparison is against the slowest way to start a container.
+- **Memory per idle instance is not a win either.** 50 waiting Nautra processes take +178 MiB on Arm and +204 MiB on Intel; 50 crun containers take +11 and +1 MiB, within the noise of the measurement. Nautra also takes more than `wasmtime run` (+111 and +103 MiB). It is level with `runc` and `docker run`, whose Go processes are what cost memory. As a server, `[invoke]` with a deadline stays small: 17 to 23 MiB idle and at most 41 MiB after the whole sweep, less than `wasmtime serve`.
+- **Compute is the engine's, and with Almide 0.71.0-rc1 close to native.** Nautra and `wasmtime run` take the same time for xorshift64: 0.42 s on Arm, 1.4 times the native binary's 0.30 s, and 0.60 s on Intel, level with the native 0.59 s. With the guests built by Almide 0.70.0 the same program took 1.37 s and 1.63 s (`results-gce-*-baselines-e5eff77/`). The native binary on Intel took 0.54 s then and 0.59 s now.
+
+### Instances kept for more than one request
+
+`wasmtime serve` keeps an instance of a WASI 0.3 component for up to 128 requests by default, and Nautra's `run -p` keeps one instance for every request. These do not give each request a fresh instance, so they are a different comparison. Both run the same component:
+
+| Runner | Arm, echo | Arm, hash | Intel, echo | Intel, hash |
+| --- | --- | --- | --- | --- |
+| Nautra `run -p` | 61,324 (59,777..63,536), c=32 | 7,014 (6,918..7,146), c=16 | 87,839 (82,730..89,463), c=32 | 4,086 (4,037..4,176), c=16 |
+| `wasmtime serve`, default reuse | 45,955 (45,412..46,900), c=32 | 6,890 (6,833..6,916), c=32 | 67,313 (66,501..68,150), c=32 | 4,100 (4,085..4,138), c=32 |
+
+Nautra's `[invoke]`, with a fresh instance per request, serves about as many echo requests as `wasmtime serve` keeping its instances (44,801 against 45,955 on Arm, 69,742 against 67,313 on Intel).
 
 ## What is compared
 
-- **The same source, built twice.** Each program in `src/` is built as wasm for Nautra and as a static Linux binary in a `FROM scratch` image for Docker (731 KB, as small as an image gets).
-- **Timed from the same place.** The benchmark runs in a container on the same machine, with the Docker socket mounted, so `docker run` goes the way it normally does.
-- **Programs.** `hello` prints a line (start-up). `mix` runs xorshift64 (compute; `fib(40)` was dropped because the native build folded it away). `echo` reads stdin and answers one line: one request per run, the way pqc-litmus's API uses Nautra.
-- **Tools.** hyperfine for times; Python threads with `http.client` for concurrency (`urllib` gave false 1 to 6 s spikes).
+- **The same source.** Each program in `src/` is built as wasm for Nautra and `wasmtime run`, and as a static Linux binary (musl) in a `FROM scratch` image for the containers, all with Almide 0.71.0-rc1. `web_echo.almd` and `web_hash.almd` are the same two programs as `wasi:http` handlers (WASI 0.3 components), because `wasmtime serve` takes only HTTP components. `hash` computes SHA-256 with Almide's `hash` module, compiled into the guest.
+- **The containers.** crun and runc are called directly on an OCI bundle unpacked from the same `FROM scratch` image that `docker run` uses, with a read-only root and the default namespaces of `crun spec` (its own network namespace with no network, as `--network none`). Each request is `crun run` or `runc run` with a new name, the body on stdin. `docker run` is given `--network none` as well, its faster setting. `docker exec` shares one container across every request: it is the floor for Docker when isolation between requests is given up, not the same thing.
+- **Nautra.** `[invoke]` (`invoke.toml`) runs `echo.wasm` or `hash.wasm` once per POST, with the body on stdin and a 32 MiB memory limit, once with a 25 s deadline and once with none. `wasmtime serve` runs with no limits.
+- **Load.** HTTP runners are driven by wrk with keep-alive connections, one connection per request in flight, 5 s per point. A Python client tops out below what these servers can do, so it would measure itself. Container runners are driven by Python, which starts one process per request from a pool of threads, as a server that starts a container per request would; at least 30 requests per point, and 8 per thread for crun and runc. The load generator runs on the same 8 cores as the runner.
+- **Cores used** are the CPU time of the server process over 4 s in the middle of an 8 s wrk run at 32 connections, 3 rounds; 1 is one core.
+- **Repetitions.** Every throughput point, start time, compute time and density round was run 5 times; the repetitions of one point are spread across the whole run, not taken back to back.
+- **Run on the VM itself, as root**, so that crun and runc can be called without a daemon.
 
 ## What it does not say
 
-- **The isolation differs.** Docker shares the Linux kernel and separates with namespaces and cgroups; Nautra is a wasm sandbox that reaches nothing it was not granted. Docker runs anything; Nautra runs only wasm.
-- **The memory numbers are noisy**, as the range above shows.
-- **The start of a large guest got 4 ms slower with #22**: compiling it touches more memory, now in 4 KiB pages. Fewer compiling threads would save more memory (+86 MiB for 50) but the probe would take 171 ms to start (`results-gce-arm-thp/`).
+- **The isolation differs.** The containers share the Linux kernel and are separated with namespaces and cgroups; Nautra is a wasm sandbox that reaches nothing it was not granted. A container runs anything; Nautra runs only wasm.
+- **The guest kinds differ between Nautra and `wasmtime serve`**, as above: a core module over stdin against an HTTP component.
+- **wrk ended some connections with a request in flight** at the end of a 5 s run; wasmtime serve logged these (up to 104 in the 30 runs of one sweep). wrk counted no errors and no responses other than 200.
+- **The Intel build of Nautra was cross-compiled** on Arm, with clang for its C parts, not built the way the release is.
 - **Not measured on a hosted platform.**
 
 ## Running it
@@ -54,17 +113,36 @@ n2-standard-8 (Xeon 2.8 GHz, 8 vCPUs), same software. Not yet measured with #21 
 ```
 $ rustup target add aarch64-unknown-linux-musl
 $ PROBE=<pqc-litmus>/api/src/main.almd ./build.sh   # PROBE is optional
-$ ./run.sh results                                  # log and JSON in results/
+$ ./run.sh results                                  # the earlier comparison with Docker
 ```
 
-On x86-64, set `TARGET=x86_64-unknown-linux-musl`. To measure a build of a branch, give its Linux binary as `NAUTRA_BINARY=path/to/nautra`.
+For the comparison with every runner, on the VM: install `crun runc hyperfine wrk` from Ubuntu and wasmtime from its release, put `out/` at `/w` and `nautra` and `wasmtime` on PATH, load the `nb-*:native` images, then run `sudo bash /w/baselines.sh results` (`REPS`, `SECS` and `CS` change the repetitions, the seconds per point and the concurrencies). `python3 summarize.py results` prints the tables. On x86-64, set `TARGET=x86_64-unknown-linux-musl` for `build.sh`. To measure a build of a branch, give its Linux binary as `NAUTRA_BINARY=path/to/nautra`.
 
 ## The recorded runs
 
 | Folder | Machine | Nautra |
 | --- | --- | --- |
-| `results-gce-arm-pr21-pr22/` | GCE t2a-standard-8 | main with #21 and #22 |
-| `results-gce-arm-0.3.0/` | GCE t2a-standard-8 | 0.3.0 |
-| `results-gce-intel-0.3.0/` | GCE n2-standard-8 | 0.3.0 |
+| `results-gce-arm-baselines/` | GCE t2a-standard-8 | main at f9c050c, guests by Almide 0.71.0-rc1, against wasmtime, crun, runc and Docker (the numbers above) |
+| `results-gce-intel-baselines/` | GCE n2-standard-8 | main at f9c050c, guests by Almide 0.71.0-rc1, against wasmtime, crun, runc and Docker (the numbers above) |
+| `results-gce-arm-baselines-e5eff77/` | GCE t2a-standard-8 | before #27: main at e5eff77, guests by Almide 0.70.0 |
+| `results-gce-intel-baselines-e5eff77/` | GCE n2-standard-8 | before #27: main at e5eff77, guests by Almide 0.70.0 |
+| `results-gce-arm-pr21-pr22/` | GCE t2a-standard-8 | main with #21 and #22, against Docker |
+| `results-gce-arm-0.3.0/` | GCE t2a-standard-8 | 0.3.0, against Docker |
+| `results-gce-intel-0.3.0/` | GCE n2-standard-8 | 0.3.0, against Docker |
 | `results-gce-arm-thp/` | GCE t2a-standard-8 | main against #22, and the settings tried for #22 |
 | `results-mac-0.3.0/` | Docker Desktop, M4 Pro | 0.3.0, and #21 before and after (`beforeafter.txt`) |
+
+## Earlier: Nautra against Docker only
+
+On t2a-standard-8, 2026-12-07, measured inside a container with the Docker socket mounted and a Python client, one run per point. "Nautra now" is main with #21 (the engine and compiled guest kept for the life of the process) and #22 (transparent huge pages off).
+
+| | Nautra 0.3.0 | Nautra now | Docker |
+| --- | --- | --- | --- |
+| Start, print one line, exit | 15.0 ms | 14.3 ms | 317 ms |
+| Start the pqc-litmus probe (129 KB wasm) | 43.6 ms | 48.0 ms | |
+| One request, one fresh isolated run | 7.0 ms | 4.4 ms | 339 ms (`--network none`: 310 ms) |
+| Requests a second, 14 at a time | 531 | 2,103 | 2.0 (p50 7.1 s) |
+| `[invoke]` server memory, idle / peak at 28 at a time | 99 / 366 MiB | 17 / 21 MiB | |
+| 50 instances waiting at once, memory used on the VM | +1,857 MiB | +227 MiB | +246 MiB |
+
+The start of a large guest got 4 ms slower with #22: compiling it touches more memory, now in 4 KiB pages. Fewer compiling threads would save more memory (+86 MiB for 50) but the probe would take 171 ms to start (`results-gce-arm-thp/`).

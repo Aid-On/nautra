@@ -1,0 +1,6 @@
+nautra-invoke:  218 35 (cpu% since start, threads); top 5s:
+1241149 root      20   0   41.8g  38420  16904 S 350.1   0.1   0:25.78 nautra
+Requests/sec:   3780.79
+wasmtime-serve-fresh:  161 10 (cpu% since start, threads); top 5s:
+1241150 root      20   0 4034.0g  27604  22684 S 713.0   0.1   0:51.07 wasmtime
+Requests/sec:  15425.68
