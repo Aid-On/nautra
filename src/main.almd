@@ -12,6 +12,7 @@ import random
 import secret
 import self.authenticator
 import self.compose
+import self.declaration
 import self.engine
 import self.grants
 import self.help
@@ -120,6 +121,41 @@ local effect fn bind_secrets(wanted: List[grants.SecretGrant], live: Bool) -> Li
   bound
 }
 
+// What the image's declaration says of this run's grants (ADR-0005): said on
+// stderr when they differ, recorded in the audit whenever there is one to
+// compare, and with --declared-only a wider run is refused. Nothing here
+// grants anything.
+local effect fn compare_declared(line: grants.RunLine, surface: engine.Surface, image_env: List[String]) -> Unit = {
+  let found = declaration.of(surface)
+  let comparison = match found {
+    ok(some(d)) => declaration.compare(d, line.grants, image_env),
+    _ => declaration.Comparison { wider: [], ungranted: [] },
+  }
+  match found {
+    err(why) => eprintln("nautra: the image's declaration is not used: ${why}"),
+    _ => (),
+  }
+  if not list.is_empty(comparison.wider) then {
+    eprintln("nautra: this run grants more than the image declares: ${list.join(comparison.wider, "  ")}")
+  }
+  if not list.is_empty(comparison.ungranted) then {
+    eprintln("nautra: the image declares what this run does not grant: ${list.join(comparison.ungranted, "  ")}")
+  }
+  if line.grants.audit != "" then {
+    match declaration.record(image.printable(line.image), found, comparison, datetime.to_iso(datetime.now())) {
+      some(entry) => fs.append_text(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
+      none => (),
+    }
+  }
+  if line.grants.declared_only then {
+    match found {
+      ok(some(_)) => if not list.is_empty(comparison.wider) then err("--declared-only: this run grants more than the image declares: ${list.join(comparison.wider, "  ")}")!,
+      ok(none) => err("--declared-only: the image declares nothing to hold the run to")!,
+      err(why) => err("--declared-only: the image's declaration is not used: ${why}")!,
+    }
+  }
+}
+
 // Everything a run needs, decided: the request document the engine applies.
 // The workload is found (and pulled if need be), its grants are checked, and
 // its secrets are bound.
@@ -137,9 +173,11 @@ local effect fn prepare(line: grants.RunLine, mode: String, written: List[String
   if not list.is_empty(missing) then {
     eprintln("nautra: this image asks for grants this run does not give: ${list.join(missing, "  ")}")
   }
+  let surface = engine.inspect(target.path)!
+  compare_declared(line, surface, target.config.env |> list.map((e) => e.name))!
   // An HTTP service exports a handler instead of a `run`; it has to be told
   // where to listen.
-  let service = engine.inspect(target.path)!.exports |> list.any((name) => string.starts_with(name, "wasi:http/handler") or string.starts_with(name, "wasi:http/incoming-handler"))
+  let service = surface.exports |> list.any((name) => string.starts_with(name, "wasi:http/handler") or string.starts_with(name, "wasi:http/incoming-handler"))
   guard not service or line.grants.publish != "" else err("this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 ${line.image}`")!
   // A replay sends nothing anywhere, so it needs no secret's value.
   let secrets = bind_secrets(line.grants.secrets, mode != "replay")!
@@ -177,9 +215,10 @@ let MAX_DEPTH = 4
 
 // An entry's own options as a run line, its decisions recorded in `audit`
 // with those of the workload it belongs to.
-local fn entry_line(options: List[String], image_text: String, audit: String, what: String) -> grants.RunLine! = {
+// A workload run with --declared-only holds its entries to theirs too.
+local fn entry_line(options: List[String], image_text: String, parent: grants.Grants, what: String) -> grants.RunLine! = {
   let parsed = grants.parse_run(options + [image_text]) |> result.map_err((e) => "${what}: ${e}")!
-  { ...parsed, grants: { ...parsed.grants, audit: audit } }
+  { ...parsed, grants: { ...parsed.grants, audit: parent.audit, declared_only: parsed.grants.declared_only or parent.declared_only } }
 }
 
 // The request of a native command: the arguments nautra is started with to
@@ -192,17 +231,17 @@ local fn native_request(args: List[String]) -> Value =
 // now, before anything starts. A tool that is an agent brings its own tools.
 // When `live` is false the run is a replay, which is given each tool's
 // recorded result, so nothing is prepared.
-local effect fn tool_entry(t: compose.Tool, audit: String, live: Bool, depth: Int) -> Value = {
+local effect fn tool_entry(t: compose.Tool, parent: grants.Grants, live: Bool, depth: Int) -> Value = {
   let what = "tool ${t.name}"
   let request = if not live then value.null() else if not list.is_empty(t.native) then {
     native_request(t.native)
   } else if t.agent == "" then {
-    prepare(entry_line(t.options, t.image, audit, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
+    prepare(entry_line(t.options, t.image, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
   } else {
     guard depth < MAX_DEPTH else err("${what}: agents hand work on more than ${MAX_DEPTH} deep; ${t.agent} may be naming itself")!
     let (expanded, inner) = compose.expand(["-f", t.agent]) |> result.map_err((e) => "${what}: ${e}")!
     let parsed = grants.parse_run(expanded) |> result.map_err((e) => "${what}: ${e}")!
-    let line = { ...parsed, grants: { ...parsed.grants, audit: audit } }
+    let line = { ...parsed, grants: { ...parsed.grants, audit: parent.audit, declared_only: parsed.grants.declared_only or parent.declared_only } }
     whole_request(line, inner, "", [], depth + 1) |> result.map_err((e) => "${what}: ${e}")!
   }
   value.object([
@@ -215,11 +254,11 @@ local effect fn tool_entry(t: compose.Tool, audit: String, live: Bool, depth: In
   ])
 }
 
-local effect fn check_entry(c: compose.Check, audit: String, live: Bool) -> Value = {
+local effect fn check_entry(c: compose.Check, parent: grants.Grants, live: Bool) -> Value = {
   let what = "check ${c.name}"
   let request = if not live then value.null()
     else if not list.is_empty(c.native) then native_request(c.native)
-    else prepare(entry_line(c.options, c.image, audit, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
+    else prepare(entry_line(c.options, c.image, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
   value.object([
     ("name", value.string(c.name)),
     ("before", value.array(c.before |> list.map(value.string))),
@@ -238,11 +277,11 @@ local effect fn whole_request(line: grants.RunLine, composed: compose.Compositio
       let live = mode != "replay"
       var tools: List[Value] = []
       for t in c.tools {
-        tools = tools + [tool_entry(t, line.grants.audit, live, depth)!]
+        tools = tools + [tool_entry(t, line.grants, live, depth)!]
       }
       var checks: List[Value] = []
       for k in c.checks {
-        checks = checks + [check_entry(k, line.grants.audit, live)!]
+        checks = checks + [check_entry(k, line.grants, live)!]
       }
       value.merge(base, value.object([
         ("tools", value.array(tools)),
@@ -385,11 +424,11 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
   }
   var tools: List[Value] = []
   for t in p.tools {
-    tools = tools + [tool_entry(t, p.audit, true, 0)!]
+    tools = tools + [tool_entry(t, { ...grants.nothing(), audit: p.audit }, true, 0)!]
   }
   var checks: List[Value] = []
   for k in p.checks {
-    checks = checks + [check_entry(k, p.audit, true)!]
+    checks = checks + [check_entry(k, { ...grants.nothing(), audit: p.audit }, true)!]
   }
   let outcome = engine.run(value.object([
     ("path", value.string("")),
@@ -585,6 +624,14 @@ local fn surface_lines(kind: String, size: Int, imports: List[String]) -> List[S
   ]
 }
 
+// The permissions an Almide artifact declares (ADR-0005), or why they are
+// not used; nothing when it declares none.
+local fn declared_lines(surface: engine.Surface) -> List[String] = match declaration.of(surface) {
+  ok(none) => [],
+  ok(some(d)) => declaration.lines(d) |> list.enumerate |> list.map(((i, line)) => if i == 0 then "declared  ${line}" else "          ${line}"),
+  err(why) => ["declared  not used: ${image.printable(why)}"],
+}
+
 // What a record holds, read without running anything: the workload, the
 // line it was run with, and how far the run got.
 local effect fn record_lines(file: String) -> List[String] = {
@@ -620,7 +667,7 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
     println(list.join(record_lines(text)!, "\n"))
   } else if fs.is_file(text) then {
     let surface = engine.inspect(text)!
-    println((["file      ${text}"] + surface_lines(surface.kind, surface.size, surface.imports)) |> list.join("\n"))
+    println((["file      ${text}"] + surface_lines(surface.kind, surface.size, surface.imports) + declared_lines(surface)) |> list.join("\n"))
   } else {
     let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
     let store_dir = store.open()!
@@ -634,6 +681,7 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
       + (config.wants.env |> list.map((name) => "-e ${name}"))
     let lines = ["name      ${reference.key(r)}", "digest    ${stored.digest}", "wasm      ${layer.digest}"]
       + surface_lines(surface.kind, surface.size, surface.imports)
+      + declared_lines(surface)
       + listed("created   ", option.to_list(oci.annotation(m.annotations, oci.CREATED)))
       + listed("about     ", option.to_list(oci.annotation(m.annotations, oci.DESCRIPTION)))
       + listed("args      ", config.args)

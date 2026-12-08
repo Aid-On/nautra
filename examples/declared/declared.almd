@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reads one file under /data and one variable, and nothing else: its
+// manifest says so, and the artifact declares it.
+import env
+import fs
+
+effect fn main() -> Unit = {
+  let greeting = env.get("GREETING") ?? "hello"
+  let text = fs.read_text("/data/in.txt")!
+  println("${greeting}, ${string.trim(text)}")
+}
