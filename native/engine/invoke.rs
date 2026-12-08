@@ -8,20 +8,25 @@
 //!
 //! The instances come from wasmtime's pooling allocator: their memories,
 //! tables and stacks are slots reserved once and reset after each run, rather
-//! than mapped and unmapped for every request. A request runs on the
-//! service's own threads rather than one started for it.
+//! than mapped and unmapped for every request. The first MiB of a slot's
+//! memory stays resident and is reset in place, so the next run does not
+//! fault its pages in again. A run with a deadline runs on the service's own
+//! threads; one with no deadline on one of a set of threads kept for such
+//! runs.
 //!
 //! Whatever this cannot take is run the way every other run is
 //! (`run_captured`): a component, a run with tools, checks or a record, a
 //! guest the pool cannot hold, a file that changed since the service started,
 //! or a request that arrives when every slot is in use.
 
+use std::collections::{HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
-use std::sync::{Arc, LazyLock, Mutex};
-use std::collections::HashMap;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use wasmtime::{Engine, InstanceAllocationStrategy, InstancePre, Module, PoolConcurrencyLimitError, PoolingAllocationConfig, Store};
+use wasmtime::{Enabled, Engine, InstanceAllocationStrategy, InstancePre, Module, PoolConcurrencyLimitError, PoolingAllocationConfig, Store};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmparser::{Parser, Payload};
 
@@ -108,11 +113,24 @@ fn fits_the_pool(bytes: &[u8]) -> bool {
     true
 }
 
+/// How much of a slot's linear memory (and of its table) stays resident
+/// between runs. Below this, the pages a run touched are found with the
+/// `PAGEMAP_SCAN` ioctl (Linux 6.7 and later; elsewhere the whole span) and
+/// set back with `memset`; above it, they are handed back to the kernel with
+/// `madvise`, as wasmtime does by default for all of it. Handing them back
+/// costs a page fault for each page the next run touches, and a TLB
+/// shootdown on every core the process runs on: on GCE, the SHA-256 of a
+/// 64 KiB body took about 96 faults a request, and the shootdowns' IPIs were
+/// most of the kernel's time. A slot that has been used holds up to this
+/// much while it waits for the next run.
+const KEEP_RESIDENT: usize = 1 << 20;
+
 /// One pooled engine per setting of the two ceilings that change what is
 /// compiled, as `shared_engine` keeps; `None` where the pool's address space
 /// cannot be reserved (a low `ulimit -v`, for one). The pool is wasmtime's
-/// default: up to 1000 instances at once, each memory in a 4 GiB slot of
-/// address space that is reserved, not used.
+/// default, up to 1000 instances at once, each memory in a 4 GiB slot of
+/// address space that is reserved, not used; except that `KEEP_RESIDENT` of
+/// each memory and table stays resident between runs.
 fn pooled_engine(limits: &Limits) -> Option<Engine> {
     static ENGINES: LazyLock<Mutex<HashMap<(bool, bool), Option<Engine>>>> = LazyLock::new(Default::default);
     let key = (limits.fuel > 0, limits.timeout_ms > 0);
@@ -121,7 +139,11 @@ fn pooled_engine(limits: &Limits) -> Option<Engine> {
         .entry(key)
         .or_insert_with(|| {
             let mut config = super::engine_config(limits);
-            config.allocation_strategy(InstanceAllocationStrategy::Pooling(PoolingAllocationConfig::default()));
+            let mut pool = PoolingAllocationConfig::default();
+            pool.linear_memory_keep_resident(KEEP_RESIDENT);
+            pool.table_keep_resident(KEEP_RESIDENT);
+            pool.pagemap_scan(Enabled::Auto);
+            config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
             let engine = Engine::new(&config).ok()?;
             if key.1 {
                 tick(&engine);
@@ -134,16 +156,23 @@ fn pooled_engine(limits: &Limits) -> Option<Engine> {
 /// One request: a fresh instance of the prepared module given `stdin`, or
 /// the ordinary run when this one cannot be taken here. A run with a deadline
 /// yields its thread at each tick of the epoch, so it runs on the service's
-/// own threads beside the others; one with no deadline may compute for as
-/// long as it likes, and is given a thread of the blocking pool so that it
-/// holds up no other request.
+/// own threads beside the others. One with no deadline has no epoch checks
+/// compiled into it (they cost the SHA-256 guest a quarter of its speed or
+/// more) and so cannot yield: it is given one of the threads kept for such
+/// runs (`Runners`), and holds up no other request.
 pub(super) async fn invoke(prepared: Arc<Prepared>, request: Arc<Value>, stdin: Vec<u8>) -> Captured {
     let ran = if prepared.limits.timeout_ms > 0 {
         run(&prepared, &request, stdin).await
     } else {
-        let runtime = tokio::runtime::Handle::current();
         let (prepared, request) = (prepared.clone(), request.clone());
-        match tokio::task::spawn_blocking(move || runtime.block_on(run(&prepared, &request, stdin))).await {
+        let (answer, ran) = tokio::sync::oneshot::channel();
+        Runners::give(Box::new(move |runtime: &tokio::runtime::Runtime| {
+            let ran = runtime.block_on(run(&prepared, &request, stdin));
+            Box::new(move || {
+                let _ = answer.send(ran);
+            }) as Box<dyn FnOnce() + Send>
+        }));
+        match ran.await {
             Ok(ran) => ran,
             Err(_) => Ran::Captured(Captured { exit_code: 125, error: "the run was lost".into(), stdout: String::new(), stderr: String::new() }),
         }
@@ -151,6 +180,133 @@ pub(super) async fn invoke(prepared: Arc<Prepared>, request: Arc<Value>, stdin: 
     match ran {
         Ran::Captured(outcome) => outcome,
         Ran::Elsewhere(stdin) => tools::run_tool((*request).clone(), stdin).await,
+    }
+}
+
+/// A run with no deadline, given to a runner thread. It returns what is left
+/// to do once the thread is ready for the next one: send the answer.
+type Job = Box<dyn FnOnce(&tokio::runtime::Runtime) -> Box<dyn FnOnce() + Send> + Send>;
+
+/// The threads that take runs with no deadline: one for each core, each with
+/// a runtime of its own. A run goes to the thread that became idle last (its
+/// caches are the warmest), else to a new thread while there are fewer than
+/// cores, else it waits its turn. As many threads as cores keep the cores
+/// busy without more threads than cores competing for them; tokio's blocking
+/// pool, used before, starts a thread for every run that finds none idle,
+/// and at 32 requests at a time left more than a core idle (GCE t2a and n2).
+///
+/// A run with no deadline may run for as long as it likes, and every thread
+/// may be taken by one. So when runs are waiting and none has started or
+/// ended for `STALL`, one more thread is started; it leaves once it finds
+/// nothing waiting. A request is held up by at most about two `STALL`s, not
+/// by the runs before it.
+struct Runners {
+    idle: Vec<Sender<Job>>,
+    waiting: VecDeque<Job>,
+    threads: usize,
+    moved: Instant,
+}
+
+const STALL: Duration = Duration::from_millis(10);
+
+impl Runners {
+    fn state() -> MutexGuard<'static, Runners> {
+        static RUNNERS: LazyLock<Mutex<Runners>> = LazyLock::new(|| {
+            std::thread::spawn(Runners::watch);
+            Mutex::new(Runners { idle: Vec::new(), waiting: VecDeque::new(), threads: 0, moved: Instant::now() })
+        });
+        RUNNERS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn cores() -> usize {
+        static CORES: LazyLock<usize> = LazyLock::new(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4));
+        *CORES
+    }
+
+    fn give(job: Job) {
+        let mut runners = Runners::state();
+        let job = match runners.idle.pop() {
+            Some(runner) => {
+                drop(runners);
+                match runner.send(job) {
+                    Ok(()) => return,
+                    Err(lost) => {
+                        runners = Runners::state();
+                        lost.0
+                    }
+                }
+            }
+            None => job,
+        };
+        if runners.threads < Runners::cores() {
+            runners.threads += 1;
+            drop(runners);
+            Runners::start(job);
+        } else {
+            runners.waiting.push_back(job);
+        }
+    }
+
+    /// Starts a thread for whatever has waited `STALL` with nothing moving.
+    fn watch() {
+        loop {
+            std::thread::sleep(STALL);
+            let mut runners = Runners::state();
+            if runners.moved.elapsed() >= STALL {
+                if let Some(job) = runners.waiting.pop_front() {
+                    runners.threads += 1;
+                    runners.moved = Instant::now();
+                    drop(runners);
+                    Runners::start(job);
+                }
+            }
+        }
+    }
+
+    fn start(first: Job) {
+        let started = std::thread::Builder::new().name("nautra-run".into()).spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+                Runners::state().threads -= 1;
+                return;
+            };
+            let (me, jobs) = channel::<Job>();
+            let mut next = Some(first);
+            loop {
+                let job = match next.take() {
+                    Some(job) => job,
+                    None => match jobs.recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    },
+                };
+                Runners::state().moved = Instant::now();
+                let answer = job(&runtime);
+                let mut runners = Runners::state();
+                runners.moved = Instant::now();
+                let leave = match runners.waiting.pop_front() {
+                    Some(job) => {
+                        next = Some(job);
+                        false
+                    }
+                    None if runners.threads > Runners::cores() => {
+                        runners.threads -= 1;
+                        true
+                    }
+                    None => {
+                        runners.idle.push(me.clone());
+                        false
+                    }
+                };
+                drop(runners);
+                answer();
+                if leave {
+                    return;
+                }
+            }
+        });
+        if started.is_err() {
+            Runners::state().threads -= 1;
+        }
     }
 }
 
