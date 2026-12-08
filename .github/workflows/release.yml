@@ -82,6 +82,19 @@ jobs:
       # gates this file, on the machine that produced it.
       - name: Verify the binary that will ship
         run: python3 scripts/integration.py target/nautra
+      # The check a host runs before it lets nautra execute code, against the
+      # binary that will ship, as a user that is not root, with no KVM and
+      # no daemon. The image job holds both architectures to the same outcome.
+      - name: Host self-check, unprivileged
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          bash scripts/host-check-unprivileged.sh target/nautra target/wasm host-check.json
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: host-check-${{ matrix.target }}
+          path: host-check.json
       # Stripped after the suite, so what was tested and what ships differ
       # only in symbols.
       - name: Strip
@@ -126,6 +139,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+      - name: The host self-check says the same on both architectures
+        run: diff artifacts/host-check-linux-x86_64/host-check.json artifacts/host-check-linux-aarch64/host-check.json
       - name: Lay the binaries out by architecture
         run: |
           mkdir -p dist/image/amd64 dist/image/arm64
