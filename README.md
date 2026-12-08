@@ -353,7 +353,27 @@ The note says: THE TIDE IS IN
 ```
 
 Nothing is kept between requests, any path is taken, and `GET /ping` answers
-`{"status": "Healthy"}`. This is the shape Amazon Bedrock AgentCore Runtime
+`{"status": "Healthy"}`. The workload is a WASI 0.1 module or a WASI 0.2 or
+0.3 command component; either is compiled once when the service starts, and
+each request gets a fresh instance with the grants, tools and deadline of any
+run.
+
+With `cgi = true`, the request reaches the run the way CGI (RFC 3875) passes
+it on, and any method is taken: `REQUEST_METHOD`, `PATH_INFO`, `QUERY_STRING`,
+`CONTENT_TYPE`, `CONTENT_LENGTH` and `HTTP_*` for the other headers
+(`Authorization` is not passed on). The run then starts its answer with a
+header block: header lines, an empty line, the body. `Status: 404 Not Found`
+sets the status (200 when it is not given, 302 with `Location`); the other
+headers are sent as written. An answer without a header block is a 502 that
+says so. Without `cgi`, nothing changes.
+
+```toml
+[invoke]
+listen = "8080"
+cgi = true
+```
+
+This is the shape Amazon Bedrock AgentCore Runtime
 asks of a container; [examples/platforms](examples/platforms/) has what goes
 in one. See [ADR-0003](docs/adr/0003-platforms.md).
 

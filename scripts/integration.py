@@ -819,6 +819,121 @@ def invoke_without_deadline_checks(n, wasm, work):
             server.kill()
 
 
+def serving(n, file):
+    """A started `[invoke]` service from `file`, once it answers."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    server = subprocess.Popen([n.binary, "run", "-f", str(file)], env=env, stderr=subprocess.PIPE, text=True)
+    port = re.search(r'listen = "(\d+)"', file.read_text()).group(1)
+    for _ in range(100):
+        if fetch(f"http://127.0.0.1:{port}/ping")[0]:
+            break
+        time.sleep(0.05)
+    return server
+
+
+def stop(server):
+    server.send_signal(signal.SIGTERM)
+    try:
+        server.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        server.kill()
+
+
+def call(port, body=None, method="POST", path="/invocations", headers=None):
+    """(status, body, headers) of one request to a published workload."""
+    request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=None if body is None else body.encode(), headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return reply.status, reply.read().decode(), reply.headers
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode(), error.headers
+    except OSError as error:
+        return 0, str(error), {}
+
+
+def invoke_component_checks(n, wasm, work):
+    """[invoke] of a command component, WASI 0.2 and 0.3: each request a fresh
+    instance, with its deadline, and a run with no deadline holds up no other."""
+    for guest in ("count.component", "count.p3"):
+        kind = "WASI 0.3" if guest.endswith("p3") else "WASI 0.2"
+        port = free_port()
+        file = work / f"{guest}-deadline.toml"
+        file.write_text(f'[agent]\nimage = "{wasm(guest)}"\ntimeout = "2s"\n\n[invoke]\nlisten = "{port}"\n')
+        server = serving(n, file)
+        try:
+            expect(f"a {kind} component answers each request", call(port, "5")[:2] == (200, "counted to 5\n"), call(port, "5")[:2])
+            began = time.time()
+            status, body, _ = call(port, "1000000000000000000")
+            took = time.time() - began
+            expect(f"a {kind} component past its deadline is stopped", status == 500 and json.loads(body)["exit_code"] == 124 and took < 8, f"{status} {body} after {took:.1f} s")
+            answers = [None] * 32
+            def one(i):
+                answers[i] = call(port, str(i))[:2]
+            many = [threading.Thread(target=one, args=(i,)) for i in range(32)]
+            for thread in many:
+                thread.start()
+            for thread in many:
+                thread.join()
+            expect(f"each of many requests at once is its own run of a {kind} component", all(answers[i] == (200, f"counted to {i}\n") for i in range(32)), [a for a in answers if a and a[0] != 200][:2])
+        finally:
+            stop(server)
+        port = free_port()
+        file = work / f"{guest}-endless.toml"
+        file.write_text(f'[agent]\nimage = "{wasm(guest)}"\n\n[invoke]\nlisten = "{port}"\n')
+        server = serving(n, file)
+        try:
+            probe = 50_000_000
+            began = time.time()
+            call(port, str(probe))
+            long = max(probe, int(probe * 2.0 / max(time.time() - began, 0.01)))
+            replies = []
+            busy = [threading.Thread(target=lambda: replies.append(call(port, str(long))[:2])) for _ in range(os.cpu_count() or 2)]
+            for thread in busy:
+                thread.start()
+            time.sleep(0.5)
+            began = time.time()
+            quick = call(port, "5")[:2]
+            took = time.time() - began
+            for thread in busy:
+                thread.join()
+            expect(f"a {kind} component with no deadline holds up no other request", quick == (200, "counted to 5\n") and took < 1.5, f"{quick} after {took:.1f} s")
+            expect(f"{kind} runs with no deadline end well", len(replies) == len(busy) and all(reply == (200, f"counted to {long}\n") for reply in replies), replies[:2])
+        finally:
+            stop(server)
+
+
+def invoke_cgi_checks(n, wasm, work):
+    """[invoke] cgi = true: the request reaches the run as CGI variables, and the
+    run's header block sets the status and headers. Without it, nothing changes."""
+    for guest in ("cgi", "cgi.p3"):
+        port = free_port()
+        file = work / f"{guest}.toml"
+        file.write_text(f'[agent]\nimage = "{wasm(guest)}"\ntimeout = "10s"\n\n[invoke]\nlisten = "{port}"\ncgi = true\n')
+        server = serving(n, file)
+        try:
+            status, body, headers = call(port, None, method="GET", path="/some/where?a=1&b=2", headers={"X-Thing": "yes", "Authorization": "Bearer not-for-the-guest"})
+            expect(f"{guest}: the run's Status line is the reply's status", status == 201, f"{status} {body}")
+            expect(f"{guest}: the run's headers are the reply's", headers.get("X-Method") == "GET" and headers.get("Content-Type") == "text/plain; charset=utf-8", dict(headers))
+            expect(f"{guest}: the method, path, query and headers reach the run", "path=/some/where query=a=1&b=2 length=- type=-" in body and "thing=yes" in body, body)
+            expect(f"{guest}: the Authorization header does not reach the run", "authorization=-" in body and "not-for-the-guest" not in body, body)
+            status, body, _ = call(port, "hi", headers={"Content-Type": "text/x-test"})
+            expect(f"{guest}: the body's length and type reach the run with the body", status == 201 and "length=2 type=text/x-test" in body and "body=hi" in body, f"{status} {body}")
+            status, body, _ = call(port, None, method="DELETE", path="/x?broken")
+            expect(f"{guest}: an answer with no header block is a 502 that says so", status == 502 and "not CGI" in json.loads(body)["error"], f"{status} {body}")
+        finally:
+            stop(server)
+    port = free_port()
+    file = work / "cgi-off.toml"
+    file.write_text(f'[agent]\nimage = "{wasm("cgi")}"\n\n[invoke]\nlisten = "{port}"\n')
+    server = serving(n, file)
+    try:
+        status, body, _ = call(port, "hi")
+        expect("without cgi, what the run wrote is the answer, as before", status == 200 and body.startswith("Status: 201 Created\n") and "path=- query=" in body, f"{status} {body}")
+        expect("without cgi, a request is still a POST", call(port, None, method="GET")[0] == 405)
+    finally:
+        stop(server)
+
+
 def platform_example_checks(n, wasm, work):
     """examples/platforms: the files a container for a hosted platform holds, laid out as the Dockerfiles lay them out."""
     repo = pathlib.Path(__file__).resolve().parent.parent
@@ -1185,6 +1300,8 @@ def run_checks(n, work):
     service_checks(n, wasm)
     shared_engine_checks(n, wasm, work)
     invoke_without_deadline_checks(n, wasm, work)
+    invoke_component_checks(n, wasm, work)
+    invoke_cgi_checks(n, wasm, work)
     idle_memory_checks(n, wasm)
     first_process_checks(n, wasm, work)
     secret_checks(n, wasm, work)

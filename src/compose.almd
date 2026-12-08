@@ -51,6 +51,10 @@ type Composition = {
   // request, and the host variable holding the callers' token. "" for none.
   invoke: String,
   invoke_token: String,
+  // `[invoke] cgi = true`: each request's method, path, query and headers
+  // reach the run as CGI variables, and the run's answer starts with a CGI
+  // header block that sets the status and headers.
+  invoke_cgi: Bool,
 }
 
 local let GRANT_KEYS = ["mounts", "net", "env", "secrets", "auth", "timeout", "memory", "fuel"]
@@ -270,13 +274,18 @@ fn parse(doc: Value, base: String) -> Composition! = {
     }
   }
   // [invoke] publishes a workload that ends: each request is one run of it.
-  let (invoke, invoke_token) = match value.get(doc, "invoke") {
+  let (invoke, invoke_token, invoke_cgi) = match value.get(doc, "invoke") {
     some(table) => {
-      only_keys(table, ["listen", "token", "open"], "[invoke]")!
+      only_keys(table, ["listen", "token", "open", "cgi"], "[invoke]")!
       guard list.is_empty(publish) else err("[agent] publish is for an HTTP service, which answers requests itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
-      door(table, "[invoke]")!
+      let (listen, token) = door(table, "[invoke]")!
+      let cgi = match value.get(table, "cgi") {
+        some(v) => value.as_bool(v) |> result.map_err((_) => "[invoke] cgi must be true or false")!,
+        none => false,
+      }
+      (listen, token, cgi)
     },
-    none => ("", ""),
+    none => ("", "", false),
   }
   Composition {
     image: image_at(base, image),
@@ -287,6 +296,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
     max_tool_calls: count(agent, "max_tool_calls", "[agent]")!,
     invoke: invoke,
     invoke_token: invoke_token,
+    invoke_cgi: invoke_cgi,
   }
 }
 
@@ -496,4 +506,7 @@ test "[invoke] publishes a workload that ends, with the same word on who may cal
   assert(result.is_err(with([], [])))
   assert(result.is_err(with([("listen", value.string("8080"))], [("publish", value.string("9090"))])))
   assert_eq(parse(sample(), "/p")!.invoke, "")
+  assert(not c.invoke_cgi)
+  assert(with([("listen", value.string("8080")), ("cgi", value.bool(true))], [])!.invoke_cgi)
+  assert(result.is_err(with([("listen", value.string("8080")), ("cgi", value.string("yes"))], [])))
 }

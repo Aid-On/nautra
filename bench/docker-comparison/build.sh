@@ -24,6 +24,12 @@ for p in hello mix echo hash; do
   almide build "src/$p.almd" --release --target "$TARGET" -o "out/$p.linux" | tail -1
   printf 'FROM scratch\nCOPY out/%s.linux /app\nENTRYPOINT ["/app"]\n' "$p" | docker build -q -f - -t "nb-$p:native" . >/dev/null
 done
+# echo and hash again as command components, WASI 0.3 and 0.2, for [invoke]:
+# the same source, the body on stdin and the answer on stdout.
+for p in echo hash; do
+  almide build "src/$p.almd" --target wasm --component -o "out/${p}_p2.wasm" | tail -1
+  ALMIDE_COMPONENT_P3=1 almide build "src/$p.almd" --target wasm --component --allow-switch ALMIDE_COMPONENT_P3 -o "out/${p}_p3.wasm" | tail -1
+done
 # The same two programs as wasi:http handlers (WASI 0.3 components), for
 # `wasmtime serve` and `nautra run -p`.
 for p in web_echo web_hash; do

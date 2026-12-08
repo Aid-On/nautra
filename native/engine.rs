@@ -592,21 +592,40 @@ fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     Ok(linker)
 }
 
+/// Whether a component imports the WASI 0.3 interfaces (else the 0.2 ones).
+fn imports_p3(engine: &Engine, component: &Component) -> bool {
+    component.component_type().imports(engine).any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.3"))
+}
+
+/// WASI and `wasi:http` for a component, 0.3 or 0.2, with the name lookups
+/// guarded as every run's are.
+fn component_linker(engine: &Engine, p3: bool) -> Result<ComponentLinker<ComponentCtx>, String> {
+    let setup = |error: Error| format!("linker setup failed: {error}");
+    let mut linker: ComponentLinker<ComponentCtx> = ComponentLinker::new(engine);
+    if p3 {
+        wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(setup)?;
+        wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(setup)?;
+        lookup::guard(&mut linker, false, true).map_err(setup)?;
+    } else {
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(setup)?;
+        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(setup)?;
+        lookup::guard(&mut linker, true, false).map_err(setup)?;
+    }
+    Ok(linker)
+}
+
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
 /// imports them and the 0.2 ones otherwise.
 fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
     static COMPONENTS: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Component>>> = LazyLock::new(Default::default);
     let component = compiled(&COMPONENTS, limits, bytes, || Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
-    let p3 = component.component_type().imports(engine).any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.3"));
+    let p3 = imports_p3(engine, &component);
     let mut store = Store::new(engine, ctx);
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
-    let mut linker: ComponentLinker<ComponentCtx> = ComponentLinker::new(engine);
+    let linker = component_linker(engine, p3)?;
     let ran: Result<Result<Result<(), ()>, Error>, String> = if p3 {
         use wasmtime_wasi::p3::bindings::Command;
-        wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
-        wasmtime_wasi_http::p3::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
-        lookup::guard(&mut linker, false, true).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
             let run = async {
@@ -619,9 +638,6 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
         })
     } else {
         use wasmtime_wasi::p2::bindings::Command;
-        wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
-        wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
-        lookup::guard(&mut linker, true, false).map_err(|error| format!("linker setup failed: {error}"))?;
         wasmtime_wasi::runtime::in_tokio(async {
             let command = Command::instantiate_async(&mut store, &component, &linker).await.map_err(|error| not_a_command(&error))?;
             Ok(deadline.hold(command.wasi_cli_run().call_run(&mut store)).await)
