@@ -664,7 +664,7 @@ def shared_engine_checks(n, wasm, work):
     guest = work / "shared.wasm"
     guest.write_bytes(wasm("count").read_bytes())
     file = work / "shared.toml"
-    file.write_text(f'[agent]\nimage = "{guest}"\ntimeout = "3s"\n\n[invoke]\nlisten = "{port}"\n')
+    file.write_text(f'[agent]\nimage = "{guest}"\ntimeout = "4s"\n\n[invoke]\nlisten = "{port}"\n')
     url = f"http://127.0.0.1:{port}/invocations"
 
     def ask(body):
@@ -684,18 +684,24 @@ def shared_engine_checks(n, wasm, work):
                 break
             time.sleep(0.05)
         expect("a published guest answers", ask("5") == (200, "counted to 5\n"), ask("5"))
-        # One run counts past its deadline. Another starts before that deadline
-        # and is still counting when it passes: only the first is stopped.
+        # One run counts past its deadline. Another starts a second before that
+        # deadline and counts for about two seconds, so it is still counting when
+        # the first is stopped and ends well inside its own deadline. The count
+        # for two seconds is measured here, as runners differ in speed.
+        probe = 300_000_000
+        began = time.time()
+        ask(str(probe))
+        overlap = max(probe, int(probe * 2.0 / max(time.time() - began, 0.01)))
         endless = {}
         started = time.time()
         first = threading.Thread(target=lambda: endless.update(reply=ask("1000000000000000000"), took=time.time() - started))
         first.start()
-        time.sleep(2.5)
-        overlapping = ask("3000000000")
+        time.sleep(3.0)
+        overlapping = ask(str(overlap))
         first.join()
         status, body = endless["reply"]
         expect("a run past its deadline is stopped", status == 500 and json.loads(body)["exit_code"] == 124 and endless["took"] < 10, f"{status} {body} after {endless['took']:.1f} s")
-        expect("another run's deadline does not stop this one", overlapping == (200, "counted to 3000000000\n"), overlapping)
+        expect("another run's deadline does not stop this one", overlapping == (200, f"counted to {overlap}\n"), overlapping)
         guest.write_bytes(wasm("motd").read_bytes())
         expect("a guest whose file changed is compiled anew", ask("") == (200, "the tide is in\n"), ask(""))
     finally:
