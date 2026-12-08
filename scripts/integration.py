@@ -364,6 +364,89 @@ def resolution_checks(n, wasm, work):
     expect("a name whose answer changes never reaches an unchecked address over a socket", not seen, f"{len(seen)} connection(s) reached 127.0.0.1")
 
 
+def public_checks(n, wasm, work):
+    """`*` and `*:PORT` are `public` and `public:PORT`: any address on the
+    public internet, and none of the ranges `public` leaves out, for sockets
+    and outbound HTTP alike. An address in those ranges is reached by
+    granting it as itself or by a range written out, up to 0.0.0.0/0 and
+    ::/0. A refusal says, in the audit record and on stderr, what to grant.
+    Nothing here depends on the internet: an address on it is checked by the
+    decision recorded, not by an answer."""
+    port = listener()
+    inward = [
+        ("this machine", "127.0.0.1"),
+        ("a private network", "10.1.2.3"),
+        ("a private network", "192.168.1.1"),
+        ("cloud metadata", "169.254.169.254"),
+        ("IPv6 loopback", "::1"),
+        ("IPv6 unique local", "fc00::1"),
+    ]
+    told = lambda record, address: "--allow-net" in record.get("reason", "") and address in record.get("reason", "")
+    for grant, label in (("*", "*"), (f"*:{port}", "*:PORT"), ("public", "public"), (f"public:{port}", "public:PORT")):
+        for i, (where, address) in enumerate(inward):
+            each = work / f"public-{label.replace('*', 'star').replace(':', '-')}-{i}.jsonl"
+            # A socket, to the address as written.
+            got = n("run", "--allow-net", grant, "--audit", each, wasm("dial"), address, port)
+            check(f"{label} does not open a socket to {where} ({address})", got, 1, err="permission denied")
+            records = [json.loads(line) for line in each.read_text().splitlines()] if each.exists() else []
+            expect(f"{label}: the refused socket to {address} is recorded with the grant that reaches it",
+                   any(r.get("kind") == "socket" and r.get("decision") == "deny" and r.get("address") == address and r.get("port") == port and told(r, address) for r in records),
+                   each.read_text() if each.exists() else "no audit file")
+            # HTTP, to a name that leads there.
+            hook = {"NAUTRA_TEST_RESOLVE": f"inward.test={address}"}
+            got = n("run", "--allow-net", grant, "--audit", each, wasm("fetch"), f"http://inward.test:{port}/", env=hook)
+            check(f"{label} does not send http to a name that leads to {where} ({address})", got, 1, err="denied")
+            records = [json.loads(line) for line in each.read_text().splitlines()] if each.exists() else []
+            expect(f"{label}: the refused request to {address} is recorded with the grant that reaches it",
+                   any(r.get("kind") == "http" and r.get("decision") == "deny" and r.get("host") == "inward.test" and r.get("addresses") == [address] and told(r, address) for r in records),
+                   each.read_text() if each.exists() else "no audit file")
+            expect(f"{label}: the run is told on stderr how to reach {address}", "--allow-net" in got[2] and address in got[2], got[2])
+
+    # HTTP to an address written in the URL, and the words the run is told.
+    got = n("run", "--allow-net", "*", wasm("fetch"), f"http://127.0.0.1:{port}/")
+    check("* does not send http to this machine", got, 1, err=f"--allow-net 127.0.0.1:{port}")
+    check("the refusal names the range that would reach it as well", got, 1, err=f"127.0.0.0/8:{port}")
+    check("* does not send http to IPv6 loopback", n("run", "--allow-net", f"*:{port}", wasm("fetch"), f"http://[::1]:{port}/"), 1, err=f"--allow-net [::1]:{port}")
+
+    # An address on the internet is let through, by name and as written.
+    # 192.0.2.0/24 is set aside and refused; 1.1.1.1 stands for any address
+    # outside the refused ranges. Whether it then answers is the network's
+    # business: only the decision is checked.
+    reached = work / "public-reached.jsonl"
+    hook = {"NAUTRA_TEST_RESOLVE": "public.test=1.1.1.1"}
+    n("run", "--allow-net", "*", "--audit", reached, "--timeout", "300ms", wasm("dial"), "public.test", 9, env=hook)
+    expect("* looks up a name that leads to the internet", decided(reached, "lookup", "allow", name="public.test"), reached.read_text() if reached.exists() else "no record")
+    expect("* opens a socket to an address on the internet", decided(reached, "socket", "allow", address="1.1.1.1", port=9), reached.read_text() if reached.exists() else "no record")
+    n("run", "--allow-net", "*:9", "--audit", reached, "--timeout", "300ms", wasm("dial"), "1.1.1.1", 10)
+    expect("*:PORT is that port only", decided(reached, "socket", "deny", address="1.1.1.1", port=10), reached.read_text() if reached.exists() else "no record")
+    fetched = work / "public-fetched.jsonl"
+    got = n("run", "--allow-net", "*", "--audit", fetched, "--timeout", "2s", wasm("fetch"), "http://public.test:9/", env=hook)
+    records = [json.loads(line) for line in fetched.read_text().splitlines()] if fetched.exists() else []
+    expect("* sends http to a name that leads to the internet", "denied" not in got[2] and not any(r.get("decision") == "deny" for r in records), f"{got[2].strip()!r} {records}")
+    expect("the request goes to the address that was checked", all(r.get("addresses") == ["1.1.1.1"] for r in records if r.get("kind") == "http"), records)
+    got = n("run", "--allow-net", "*:80", "--audit", fetched, wasm("fetch"), "http://public.test:9/", env=hook)
+    check("*:PORT sends no http on another port", got, 1, err="denied")
+
+    # Inward addresses: granted as themselves, or by a range written out.
+    dial = lambda *grants: n("run", *grants, wasm("dial"), "127.0.0.1", port)
+    check("an address granted beside * is reached", dial("--allow-net", "*", "--allow-net", f"127.0.0.1:{port}"), 0, out="connected")
+    check("0.0.0.0/0:PORT reaches this machine", dial("--allow-net", f"0.0.0.0/0:{port}"), 0, out="connected")
+    check("0.0.0.0/0:PORT is that port only", dial("--allow-net", "0.0.0.0/0:9"), 1, err="permission denied")
+    get = lambda url, *grants, **more: n("run", *grants, wasm("fetch"), url, **more)
+    check("0.0.0.0/0:PORT sends http to this machine", get(f"http://127.0.0.1:{port}/", "--allow-net", f"0.0.0.0/0:{port}"), 0, out="characters")
+    check("0.0.0.0/0:PORT sends http to a name that leads to this machine", get(f"http://inward.test:{port}/", "--allow-net", f"0.0.0.0/0:{port}", env={"NAUTRA_TEST_RESOLVE": "inward.test=127.0.0.1"}), 0, out="characters")
+    check("an address granted beside * is fetched", get(f"http://127.0.0.1:{port}/", "--allow-net", "*", "--allow-net", f"127.0.0.1:{port}"), 0, out="characters")
+    check("a private range granted as itself is fetched through a name", get(f"http://inward.test:{port}/", "--allow-net", "*", "--allow-net", f"127.0.0.0/8:{port}", env={"NAUTRA_TEST_RESOLVE": "inward.test=127.0.0.1"}), 0, out="characters")
+    try:
+        six, _ = counting("::1")
+    except OSError as error:
+        print(f"skip  ::/0 reaches IPv6 loopback (no IPv6 loopback: {error})")
+    else:
+        check("::/0:PORT reaches IPv6 loopback", n("run", "--allow-net", f"::/0:{six}", wasm("dial"), "::1", six), 0, out="connected")
+        check("0.0.0.0/0 does not reach IPv6", n("run", "--allow-net", f"0.0.0.0/0:{six}", wasm("dial"), "::1", six), 1, err="permission denied")
+        check("[::1]:PORT reaches IPv6 loopback", n("run", "--allow-net", f"[::1]:{six}", wasm("dial"), "::1", six), 0, out="connected")
+
+
 def aws_signature(secret, method, host, path, query, headers, body, signed_names, stamp, region, service):
     """AWS Signature Version 4 of one request, worked out here with hashlib and
     hmac alone: what a service computes to check the signature it was sent."""
@@ -694,7 +777,7 @@ command = ["/usr/bin/curl", "-sS", "-m", "5", "http://127.0.0.1:{port}/"]
 
 [tools.dial_granted]
 command = ["/usr/bin/curl", "-sS", "-m", "5", "http://127.0.0.1:{port}/"]
-net = ["*:{port}"]
+net = ["0.0.0.0/0:{port}", "::/0:{port}"]
 reads = "open"
 
 [tools.slow]
@@ -715,6 +798,12 @@ mounts = ["{repo}:ro"]
     check("a native command has no guest paths", n("run", "-f", project / "guest.toml"), 125, err="sees host directories where they are")
     (project / "addr.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\ncommand = ["/bin/cat"]\nnet = ["10.0.0.1:443"]\n')
     check("what the sandbox cannot enforce is refused, not loosened", n("run", "-f", project / "addr.toml"), 125, err="not to an address")
+    # `*` is the public internet, which the sandbox has no word for; every
+    # address on a port is the two whole ranges, written out together.
+    (project / "star.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\ncommand = ["/bin/cat"]\nnet = ["*:443"]\n')
+    check("* for a native command is refused, and says what to write", n("run", "-f", project / "star.toml"), 125, err="0.0.0.0/0:PORT and ::/0:PORT")
+    (project / "half.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\ncommand = ["/bin/cat"]\nnet = ["0.0.0.0/0:443"]\n')
+    check("one family alone is refused for a native command, which the sandbox would hold to both", n("run", "-f", project / "half.toml"), 125, err="::/0:443 together")
     (project / "scratch.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\ncommand = ["/bin/cat"]\nmounts = ["/tmp/held:ro"]\n')
     check("a read-only mount in /tmp, which every native command may write, is refused", n("run", "-f", project / "scratch.toml"), 125, err="cannot be mounted read-only")
     (project / "word.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\ncommand = ["/bin/cat"]\nporta = ["-v", "/"]\n')
@@ -1356,7 +1445,8 @@ def run_checks(n, work):
     check("a name reaches this machine where the address is granted too", n("run", "--allow-net", f"localhost:{port}", "--allow-net", f"127.0.0.1:{port}", wasm("dial"), "localhost", port), 0, out="connected")
     check("a range grants the addresses in it", dial("--allow-net", f"127.0.0.0/8:{port}"), 0, out="connected")
     check("a range is held to its port", dial("--allow-net", "127.0.0.0/8:9"), 1, err="permission denied")
-    check("* opens every destination", dial("--allow-net", "*"), 0, out="connected")
+    check("* does not reach this machine", dial("--allow-net", "*"), 1, err="permission denied")
+    check("every address, written out, reaches this machine", dial("--allow-net", "0.0.0.0/0"), 0, out="connected")
 
     # `public` is every address but this machine, the networks around it and
     # the ranges set aside. It is held at each connection, by the address.
@@ -1379,7 +1469,7 @@ def run_checks(n, work):
     expect("the refused lookup is recorded", decided(asked, "lookup", "deny", name="elsewhere.example"), asked.read_text() if asked.exists() else "no record")
     check("a granted name is looked up, however it is written", n("run", "--allow-net", f"localhost:{port}", "--allow-net", f"127.0.0.1:{port}", "--audit", asked, wasm("dial"), "LOCALHOST.", port), 0, out="connected")
     expect("the lookup that was let through is recorded", decided(asked, "lookup", "allow", name="LOCALHOST."), asked.read_text())
-    check("a grant by port lets any name be looked up", n("run", "--allow-net", f"*:{port}", wasm("dial"), "localhost", port), 0, out="connected")
+    check("a grant by port lets any name be looked up", n("run", "--allow-net", f"*:{port}", "--allow-net", f"127.0.0.1:{port}", wasm("dial"), "localhost", port), 0, out="connected")
 
     # HTTP out: `wasi:http` requests are held to the same grants, by host name.
     get = lambda url, *grants: n("run", *grants, wasm("fetch"), url)
@@ -1387,9 +1477,10 @@ def run_checks(n, work):
     check("a granted host is fetched", get(f"http://127.0.0.1:{port}/", "--allow-net", f"127.0.0.1:{port}"), 0, out="characters")
     check("outbound http on another port is refused", get(f"http://127.0.0.1:{port}/", "--allow-net", "127.0.0.1:9"), 1, err="denied")
     check("outbound http is granted by the name in the URL", get(f"http://127.0.0.1:{port}/", "--allow-net", f"localhost:{port}"), 1, err="denied")
-    check("public opens sockets, and no outbound http", get("http://example.com/", "--allow-net", "public"), 1, err="denied")
+    check("public does not fetch from this machine", get(f"http://127.0.0.1:{port}/", "--allow-net", "public"), 1, err="denied")
     check("outbound http to an address is granted by a range that holds it", get(f"http://127.0.0.1:{port}/", "--allow-net", f"127.0.0.0/8:{port}"), 0, out="characters")
     resolution_checks(n, wasm, work)
+    public_checks(n, wasm, work)
 
     # HTTP in: a service is published where -p says, and nowhere otherwise.
     check("a service needs -p", n("run", wasm("web")), 125, err="publish it with -p")

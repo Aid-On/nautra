@@ -31,13 +31,14 @@ fn usage() -> String = """
 
     -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it
     -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's
-        --allow-net HOST:PORT      one destination; HOST, *:PORT, or * for all;
-                                   public[:PORT] for sockets to any address on the
-                                   public internet, and to no other. A name never
-                                   leads to this machine, a private or link-local
-                                   network or cloud metadata (the ranges public
-                                   leaves out): grant such an address as itself,
-                                   127.0.0.1:PORT or a range such as 10.0.0.0/8:PORT
+        --allow-net HOST:PORT      one destination; HOST alone is any port. *:PORT
+                                   (or public:PORT; * alone, every port) is any
+                                   address on the public internet. Neither a name
+                                   nor * leads to this machine, a private or
+                                   link-local network or cloud metadata: grant such
+                                   an address as itself, 127.0.0.1:PORT, or a range
+                                   such as 10.0.0.0/8:PORT; 0.0.0.0/0:PORT and
+                                   ::/0:PORT are every address
         --secret NAME@HOST         a host variable, put on HTTP requests to HOST only; the
                                    workload holds a placeholder, never the value
         --auth SCHEME@HOST[,KEY=VALUE]

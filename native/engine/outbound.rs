@@ -45,15 +45,20 @@ impl Audit {
         }
     }
 
-    /// One socket use the guest attempted and how it was decided.
-    pub(super) fn socket(&self, addr: &SocketAddr, usage: &str, admitted: bool) {
-        self.record(json!({
+    /// One socket use the guest attempted and how it was decided; `reason`,
+    /// for a refusal that a grant written out would turn around.
+    pub(super) fn socket(&self, addr: &SocketAddr, usage: &str, admitted: bool, reason: Option<String>) {
+        let mut record = json!({
             "kind": "socket",
             "decision": if admitted { "allow" } else { "deny" },
             "use": usage,
             "address": addr.ip().to_string(),
             "port": addr.port(),
-        }));
+        });
+        if let Some(reason) = reason {
+            record["reason"] = json!(reason);
+        }
+        self.record(record);
     }
 
     /// One name the guest asked to have looked up and how it was decided.
@@ -74,7 +79,7 @@ impl Audit {
             "decision": "deny",
             "name": name.chars().take(255).collect::<String>(),
             "address": ip.to_string(),
-            "reason": format!("{name} resolves to {ip}, in {range}, which a name does not reach: grant the address itself"),
+            "reason": format!("{name} resolves to {ip}, in {range}, which a name, * and public do not reach: {}", resolve::how_to_reach(ip, None, range)),
         }));
     }
 }
@@ -232,18 +237,17 @@ struct Verdict {
 impl Outbound {
     pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>, journal: Option<Arc<Journal>>) -> Outbound {
         let net = &request["net"];
-        // The request's `ranges` (`public`) are not read here: they open
-        // sockets only, and an HTTP host is granted by its name or as an
-        // address.
+        // The hosts granted by name or as addresses. The request's `ranges`
+        // (`public`, and `*`) are read by `Reach`: they let a request to any
+        // host go out, held by the addresses it leads to.
         let rules = match net["mode"].as_str().unwrap_or("none") {
-            "all" => vec![("*".to_owned(), None)],
             "list" => net["allow"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|entry| {
+                .filter_map(|entry| {
                     let port = entry["port"].as_u64().filter(|port| *port != 0).and_then(|port| u16::try_from(port).ok());
-                    (entry["host"].as_str().unwrap_or("*").to_owned(), port)
+                    Some((entry["host"].as_str()?.to_owned(), port))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -263,17 +267,23 @@ impl Outbound {
         Outbound { rules, reach: Reach::of(net), secrets, auths, audit, tools, journal }
     }
 
-    /// Whether the request's host is granted: by its name, or, for a host
-    /// written as an address, by a range that holds it. Where the name
-    /// leads is decided when it is resolved, in `send_live`.
-    fn admits(&self, host: &str, port: u16) -> bool {
+    /// Whether the request's host is granted by its own name, or, for a host
+    /// written as an address, by that address or a range that holds it.
+    fn names(&self, host: &str, port: u16) -> bool {
         let address = host.parse::<IpAddr>().ok();
         self.rules.iter().any(|(granted, granted_port)| {
-            let named = granted == "*"
-                || granted.eq_ignore_ascii_case(host)
+            let named = granted.eq_ignore_ascii_case(host)
                 || address.is_some_and(|ip| granted.contains('/') && Range::of(granted).is_ok_and(|range| range.holds(ip.to_canonical())));
             named && granted_port.is_none_or(|granted| granted == port)
         })
+    }
+
+    /// Whether the request may go out to be resolved: its host is granted
+    /// (`names`), or a grant reaches hosts it does not name on this port —
+    /// `public`, `*`, or every address written out. Where it then leads is
+    /// decided when it is resolved, in `send_live`.
+    fn admits(&self, host: &str, port: u16) -> bool {
+        self.names(host, port) || self.reach.opens_any_host(port)
     }
 
     /// Decides one request and, where a secret's placeholder travels to a
@@ -372,7 +382,7 @@ fn whole(bytes: Bytes) -> WasiBody {
 /// A request sent as it is, its response streamed back: an ordinary run.
 async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOptions>, mut verdict: Verdict, mut record: Value, out: Destination) -> Sent {
     use http_body_util::BodyExt;
-    let Destination { reach, audit, host, port } = out;
+    let Destination { reach, audit, host, port, named } = out;
     // The host is resolved once, here, and every address it resolves to is
     // checked; the connection is made to a checked address, never to the
     // name again (resolve.rs).
@@ -387,16 +397,13 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
                 return Err(Error::DnsError { rcode: None, info_code: None });
             }
             Ok(resolved) => {
-                let (admitted, refused): (Vec<IpAddr>, Vec<IpAddr>) = resolved.into_iter().partition(|ip| reach.admits(*ip, Some(port)));
+                let (admitted, refused): (Vec<IpAddr>, Vec<IpAddr>) = resolved.into_iter().partition(|ip| reach.reaches(*ip, port, named));
                 // `addresses` are the ones refused, or the checked ones the
                 // connection may be made to.
                 let listed = |ips: &[IpAddr]| ips.iter().map(IpAddr::to_string).collect::<Vec<_>>();
                 if admitted.is_empty() {
                     record["addresses"] = json!(listed(&refused));
-                    verdict.refusal = Some(format!(
-                        "{host} resolves to {}, which a name does not reach: grant the address itself to reach it",
-                        if refused.is_empty() { "no address".to_owned() } else { listed(&refused).join(", ") }
-                    ));
+                    verdict.refusal = Some(refusal(&host, &refused, port, named, &reach));
                 } else {
                     record["addresses"] = json!(listed(&admitted));
                 }
@@ -437,12 +444,33 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
     Ok((response.map(BodyExt::boxed_unsync), io))
 }
 
-/// Where a request goes and what holds it there.
+/// Where a request goes and what holds it there. `named`: the host is
+/// granted by its name, which may lead anywhere `public` reaches.
 struct Destination {
     reach: Arc<Reach>,
     audit: Option<Arc<Audit>>,
     host: String,
     port: u16,
+    named: bool,
+}
+
+/// Why a request to `host` was not sent when none of the addresses it leads
+/// to may be reached, and, for an address only a grant written out reaches,
+/// that grant.
+fn refusal(host: &str, refused: &[IpAddr], port: u16, named: bool, reach: &Reach) -> String {
+    let Some(&ip) = refused.first() else { return format!("{host} resolves to no address") };
+    let listed = refused.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ");
+    let at = if host.parse::<IpAddr>().is_ok() { listed } else { format!("{host} resolves to {listed}") };
+    let by = if named { "a name" } else if reach.public_on(port) { "* and public" } else { "" };
+    match reach.refusing(ip) {
+        Some(range) if !by.is_empty() => {
+            if !named {
+                resolve::tell_inward(ip, port, range);
+            }
+            format!("{at}, in {range}, which {by} cannot reach: {}", resolve::how_to_reach(ip, Some(port), range))
+        }
+        _ => format!("{at}, which no grant of this run reaches on port {port}"),
+    }
 }
 
 /// A request under a record. The request and the response are read whole —
@@ -540,7 +568,8 @@ impl WasiHttpHooks for Outbound {
         if let Some(grant) = &verdict.auth {
             record["auth"] = json!(grant.scheme);
         }
-        let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port };
+        let named = self.names(&host, port);
+        let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named };
         match self.journal.clone() {
             Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),
             None => Box::new(send_live(request, options, verdict, record, out)),

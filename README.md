@@ -108,8 +108,8 @@ it belongs to the workload.
 |---|---|
 | `-v HOST:GUEST[:ro]` | one directory, where the guest sees it; `:ro` for reads only |
 | `-e NAME=VALUE`, `-e NAME` | one variable; a bare name copies the host's value |
-| `--allow-net HOST:PORT` | one destination; also `HOST`, `*:PORT`, `*` for all, or a range of addresses such as `10.0.0.0/8:PORT` |
-| `--allow-net public:443` | sockets to any address on the public internet on that port, and to no other: not this machine, not a private network |
+| `--allow-net HOST:PORT` | one destination; also `HOST` (any port), an address, or a range of addresses such as `10.0.0.0/8:PORT` |
+| `--allow-net *:443` | any address on the public internet on that port, and no other: not this machine, not a private network. `*` alone is every port; `public` means the same as `*` |
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
@@ -155,16 +155,32 @@ $ nautra run --allow-net 10.0.0.0/8:5432 app.wasm                           # a 
 $ nautra run --allow-net db.internal:5432 --allow-net 10.0.0.7:5432 app.wasm  # a name, and the address it leads to
 ```
 
-`*` grants every address, these included.
+`*` (or `public`, the same grant) is the public internet: every address but
+those same ranges, for sockets and outbound HTTP alike. It is checked against
+the address of each connection, so a name that resolves inward is refused
+like the address itself. A refusal of this kind is in the `--audit` record
+with the grant that would reach the address, and nautra says it once on
+stderr:
 
-`public` is `*` with the same ranges left out. It is checked against the
-address of each connection, so a name that resolves inward is refused like
-the address itself. It opens sockets only; for HTTP a host is granted by name
-or as an address.
+```text
+$ nautra run --allow-net '*' target/wasm/dial.wasm 127.0.0.1 8080
+nautra: 127.0.0.1:8080 is in 127.0.0.0/8, not on the public internet, and * and public reach only the public internet: to reach it, grant the address itself, --allow-net 127.0.0.1:8080, or a range that holds it, such as --allow-net 127.0.0.0/8:8080
+Error: tcp_connect(127.0.0.1:8080): permission denied
+```
+
+Every address there is, inward ones included, is written out as ranges:
+`0.0.0.0/0:PORT` for IPv4 and `::/0:PORT` for IPv6 (or without a port, every
+port).
+
+In 0.4.0 and earlier, `*` reached every address, this machine and private networks
+included, and `public` opened sockets only. A run that relied on `*` to reach
+this machine now grants it: `--allow-net 127.0.0.1:8080`, or
+`--allow-net 0.0.0.0/0:8080` for the old meaning on one port.
 
 A name is looked up only if it was granted: a lookup is itself a message to
-the outside. A grant that reaches hosts it does not name (`*:PORT`, `public`)
-lets any name be looked up.
+the outside. A grant that reaches hosts it does not name (`*`, `public`,
+`0.0.0.0/0`, `::/0`) lets any name be looked up, and an HTTP request to any
+host go out, held to the addresses the host resolves to.
 
 ### Secrets
 
@@ -457,9 +473,13 @@ Wasm entry, because a native process is a different thing to confine:
 - every native command may write under `/tmp`, its scratch space, which is
   the host's own `/tmp`: a read-only mount there is refused, since it could
   not be kept, and nothing a command must not change belongs there;
-- network is granted by host name (over HTTPS) or by port (`*:8080`), not by
-  address and not by both — an entry the sandbox could not hold to its words
-  is refused, not run more openly;
+- network is granted by host name (over HTTPS) or by port, not by address
+  and not by both — an entry the sandbox could not hold to its words is
+  refused, not run more openly. The sandbox holds a port on every address,
+  so a port is granted as every address written out, both families together:
+  `net = ["0.0.0.0/0:8080", "::/0:8080"]`. `*` and `public` are the public
+  internet, which the sandbox cannot tell apart from the rest, so they are
+  refused here;
 - `memory` and `fuel` do not apply; `porta = ["--max-procs", "200"]` sets
   what only the sandbox has a word for: `--max-cpu`, `--max-procs`,
   `--max-file-size`, `--max-memory-mb`, `--allow-bind`, `--allow-unix`,

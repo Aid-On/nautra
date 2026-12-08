@@ -87,6 +87,10 @@ about twice as slowly. CI builds the same way.
 - A workload starts with nothing. A new capability is a new grant on `run`,
   never a default.
 - Nothing an image says about itself opens anything. `[wants]` is displayed.
+- No word reaches this machine, the networks around it or cloud metadata
+  (`grants.NOT_PUBLIC`): not a granted name, not `*`, not `public`. Those
+  addresses are reached only by a grant that writes them out, an address or
+  a range (`0.0.0.0/0` and `::/0` included), and a refusal says which one.
 - A blob is checked against its digest wherever it is used: pulled, read,
   pushed, run.
 - Text that came from an image or a registry is stripped of control

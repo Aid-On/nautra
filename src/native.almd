@@ -46,7 +46,7 @@ type Plan = {
 }
 
 local fn is_address(host: String) -> Bool =
-  string.contains(host, ":") or (string.to_list(host) |> list.all((c) => string.is_digit(c) or c == "."))
+  string.contains(host, ":") or string.contains(host, "/") or (string.to_list(host) |> list.all((c) => string.is_digit(c) or c == "."))
 
 // Whether a path is in what every native command may write: /tmp, by either
 // of the names macOS has for it.
@@ -69,18 +69,23 @@ local fn mount(base: String, text: String) -> String! = {
   if readonly then "${absolute}:ro" else absolute
 }
 
+// Every address there is, written out as the two ranges that hold them. The
+// sandbox holds a native command to a port on every address, of both
+// families at once, so only the two together say what it does.
+let EVERY_ADDRESS = ["0.0.0.0/0", "::/0"]
+
 // One network grant as the sandbox can enforce it. Returns a host for the
 // proxy (the only way a process is held to a name), or a port rule.
 local fn net_rule(text: String) -> (String, String)! = {
   let rule = grants.parse_net(text)!
-  // `public` is held by checking each connection's address, which nautra
-  // does for Wasm; the sandbox has no word for it, so it is not passed on as
-  // something wider.
-  guard rule.host != grants.PUBLIC else err("'${text}': a native command is held to host names or to ports; 'public' is a grant for Wasm workloads")
-  if rule.host == "*" then ("", "*:${rule.port}")
+  // `public` (and `*`, which is `public`) is held by checking each
+  // connection's address, which nautra does for Wasm; the sandbox has no word
+  // for it, so it is not passed on as something wider.
+  guard rule.host != grants.PUBLIC else err("'${text}': a native command is held to host names or to ports; '*' and 'public' are the public internet, a grant for Wasm workloads. For a port on every address, this machine included, write 0.0.0.0/0:PORT and ::/0:PORT")
+  if list.contains(EVERY_ADDRESS, rule.host) then ("", "*:${rule.port}")
   else {
-    guard not is_address(rule.host) else err("'${text}': a native command is held to host names (over HTTPS) or to ports, not to an address; write a name, or *:PORT")
-    guard rule.port == 0 or rule.port == 443 else err("'${text}': a native command is held to a host name over HTTPS only; write ${rule.host}, or *:${rule.port} for the port alone")
+    guard not is_address(rule.host) else err("'${text}': a native command is held to host names (over HTTPS) or to ports, not to an address; write a name, or 0.0.0.0/0:PORT and ::/0:PORT for the port on every address")
+    guard rule.port == 0 or rule.port == 443 else err("'${text}': a native command is held to a host name over HTTPS only; write ${rule.host}, or 0.0.0.0/0:${rule.port} and ::/0:${rule.port} for the port alone")
     (rule.host, "")
   }
 }
@@ -123,8 +128,16 @@ fn plan(e: Entry) -> Plan! = {
   let program = list.first(e.command) |> option.to_result("command is empty")!
   guard e.reads == "strict" or e.reads == "open" else err("reads is 'strict' or 'open', not '${e.reads}'")
   let dirs = e.mounts |> list.map((m) => mount(e.base, m)!)!
-  let open = list.contains(e.net, "*")
-  let rules = e.net |> list.filter((n) => n != "*") |> list.map((n) => net_rule(n)!)!
+  let rules = e.net |> list.map((n) => net_rule(n)!)!
+  // A port on every address is granted by the two ranges together, and "*:0"
+  // is every port: the network left open.
+  let wholes = e.net |> list.filter_map((n) => result.to_option(grants.parse_net(n))) |> list.filter((r) => list.contains(EVERY_ADDRESS, r.host))
+  for r in wholes {
+    let other = if r.host == "0.0.0.0/0" then "::/0" else "0.0.0.0/0"
+    let port = if r.port == 0 then "" else ":${r.port}"
+    guard list.any(wholes, (o) => o.host == other and o.port == r.port) else err("net = [\"${r.host}${port}\"]: the sandbox holds a native command to a port on every address, IPv4 and IPv6 alike; write ${r.host}${port} and ${other}${port} together")
+  }
+  let open = list.any(rules, ((_, port)) => port == "*:0")
   let bound = e.secrets |> list.map((s) => grants.parse_secret(s)!)!
   for secret in bound {
     for place in secret.hosts {
@@ -134,11 +147,11 @@ fn plan(e: Entry) -> Plan! = {
   // A secret turns the proxy on, and a proxy with no allow list lets every
   // host through: the hosts a secret is bound to are the allow list.
   let hosts = list.unique((rules |> list.map(((host, _)) => host) |> list.filter((h) => h != "")) + (bound |> list.flat_map((s) => s.hosts |> list.map((h) => h.host))))
-  let ports = rules |> list.map(((_, port)) => port) |> list.filter((p) => p != "")
+  let ports = list.unique(rules |> list.map(((_, port)) => port) |> list.filter((p) => p != "" and p != "*:0"))
   // The proxy is the only way out of a run held to host names, so a port
   // rule beside one would be dropped without a word.
   guard list.is_empty(hosts) or list.is_empty(ports) else err("net names both a host (${list.join(hosts, ", ")}) and a port alone (${list.join(ports, ", ")}); a native command is held to host names or to ports, not to both")
-  guard not open or list.is_empty(bound) else err("net = [\"*\"] beside a secret: a secret is put on by the proxy, which holds the command to the secret's hosts")
+  guard not open or list.is_empty(bound) else err("net = [\"0.0.0.0/0\", \"::/0\"] beside a secret: a secret is put on by the proxy, which holds the command to the secret's hosts")
   let credentials = bound |> list.map((s) => porta_sandbox.Credential { name: s.name, from_env: s.name, hosts: s.hosts |> list.map((h) => h.host) })
   let set = e.env |> list.filter_map((text) => string.split_once(text, "=")) |> list.map(((key, val)) => porta_sandbox.EnvVar { key: key, val: val })
   let seconds = if e.timeout == "" then 0 else (grants.parse_duration(e.timeout)! + 999) / 1000
@@ -234,11 +247,13 @@ test "grants become one sandbox request" {
   assert_eq(p.request.timeout, 90)
   assert_eq(p.request.read_policy, "open")
   assert_eq(p.request.max_procs, 200)
-  let ports = plan(entry(["x"], [], ["*:8080"], [], [], "500ms", "strict", []))!
+  let ports = plan(entry(["x"], [], ["0.0.0.0/0:8080", "::/0:8080"], [], [], "500ms", "strict", []))!
   assert_eq(ports.request.net, ["*:8080"])
   assert_eq(ports.request.no_net, false)
   assert_eq(ports.request.timeout, 1)
-  assert_eq(plan(entry(["x"], [], ["*"], [], [], "", "strict", []))!.request.no_net, false)
+  let open = plan(entry(["x"], [], ["0.0.0.0/0", "::/0"], [], [], "", "strict", []))!
+  assert_eq(open.request.no_net, false)
+  assert_eq(open.request.net, [])
 }
 
 test "what the sandbox cannot hold a native command to is refused" {
@@ -247,10 +262,17 @@ test "what the sandbox cannot hold a native command to is refused" {
   assert(result.is_err(plan(entry(["x"], ["/private/tmp:ro"], [], [], [], "", "strict", []))))
   assert(result.is_ok(plan(entry(["x"], ["/tmp/a", "/tmpfiles:ro"], [], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["10.0.0.1:443"], [], [], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["10.0.0.0/8"], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["public:443"], [], [], "", "strict", []))))
+  // `*` is the public internet, which the sandbox has no word for.
+  assert(result.is_err(plan(entry(["x"], [], ["*"], [], [], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["*:8080"], [], [], "", "strict", []))))
+  // One family alone would be run as both.
+  assert(result.is_err(plan(entry(["x"], [], ["0.0.0.0/0:8080"], [], [], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["0.0.0.0/0:8080", "::/0:9090"], [], [], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], ["example.com:8080"], [], [], "", "strict", []))))
-  assert(result.is_err(plan(entry(["x"], [], ["example.com", "*:8080"], [], [], "", "strict", []))))
-  assert(result.is_err(plan(entry(["x"], [], ["*"], [], ["K@example.com"], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["example.com", "0.0.0.0/0:8080", "::/0:8080"], [], [], "", "strict", []))))
+  assert(result.is_err(plan(entry(["x"], [], ["0.0.0.0/0", "::/0"], [], ["K@example.com"], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], [], [], ["K@127.0.0.1:8080"], "", "strict", []))))
   assert(result.is_err(plan(entry(["x"], [], [], [], [], "", "loose", []))))
   assert(result.is_err(plan(entry([], [], [], [], [], "", "strict", []))))
@@ -259,6 +281,6 @@ test "what the sandbox cannot hold a native command to is refused" {
 }
 
 test "an entry survives the trip to the copy that runs it" {
-  let e = entry(["sh", "-c", "echo \"hi\""], ["repo:ro"], ["*:80"], ["A=b c"], [], "2m", "open", ["--preset", "none"])
+  let e = entry(["sh", "-c", "echo \"hi\""], ["repo:ro"], ["0.0.0.0/0:80", "::/0:80"], ["A=b c"], [], "2m", "open", ["--preset", "none"])
   assert_eq(decode(encode(e)), ok(e))
 }
