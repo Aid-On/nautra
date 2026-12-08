@@ -62,7 +62,35 @@ jobs:
         run: python3 scripts/integration.py target/nautra
         env:
           NAUTRA_TEST_REGISTRY: localhost:5057
+      # What a host checks before it lets nautra execute code for it, run as
+      # a user that is not root, with no KVM and no daemon
+      # (scripts/host-check.py). Each architecture's outcome is kept, and the
+      # job below holds them to be the same.
+      - name: Host self-check, unprivileged
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          bash scripts/host-check-unprivileged.sh target/nautra target/wasm host-check.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-check-${{ runner.arch }}
+          path: host-check.json
       # The Dockerfiles in examples/platforms, built on the released image
       # and run: what a hosted platform would be handed.
       - name: Platform example images
         run: bash scripts/check-example-images.sh
+
+  # The host self-check says the same on both architectures.
+  host-check-same:
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: host-check-*
+          path: host-check
+      - name: The same outcome on x86-64 and arm64
+        run: |
+          ls host-check
+          diff host-check/host-check-X64/host-check.json host-check/host-check-ARM64/host-check.json
+          echo "identical: $(sha256sum < host-check/host-check-X64/host-check.json)"
