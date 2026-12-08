@@ -732,6 +732,7 @@ local effect fn dispatch(args: List[String]) -> Int = {
 // 125 is a run nautra itself refused or could not start, as in the tools
 // this one sits beside; the guest's own exit code is passed through.
 effect fn main() -> Unit = {
+  let _ = engine.as_first_process()
   match dispatch(env.args()) {
     ok(code) => process.exit(code),
     err(message) => {

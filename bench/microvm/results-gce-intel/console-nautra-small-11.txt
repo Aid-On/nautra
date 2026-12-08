@@ -1,0 +1,7 @@
+    112.0 nautra: pid 1, 40.4 ms after the kernel started
+    118.0 nautra: each POST runs the workload: http://0.0.0.0:8080/invocations
+   1118.8 nautra: report rss_kib=17400 system_used_kib=65608 pid1_rss_kib=4504
+   2122.8 nautra: report rss_kib=17400 system_used_kib=63748 pid1_rss_kib=4504
+   3126.9 nautra: report rss_kib=17400 system_used_kib=61888 pid1_rss_kib=4504
+   4130.9 nautra: report rss_kib=17400 system_used_kib=60028 pid1_rss_kib=4504
+   4134.0 qemu-system-x86_64: terminating on signal 15 from pid 53620 (python3)
