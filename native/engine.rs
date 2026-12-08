@@ -32,6 +32,8 @@ use tools::Tools;
 mod auth;
 #[path = "engine/inspect.rs"]
 mod inspect;
+#[path = "engine/invoke.rs"]
+mod invoke;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/lookup.rs"]
@@ -258,6 +260,11 @@ fn run_captured(request: &Value, stdin: Vec<u8>) -> Captured {
     }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
     let report = run_with(request, Some(&capture));
+    captured(&report, &capture)
+}
+
+/// A run's report and what it wrote, as a tool's caller sees them.
+fn captured(report: &Value, capture: &Capture) -> Captured {
     Captured {
         exit_code: report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED),
         error: report["error"].as_str().unwrap_or("").to_owned(),
@@ -353,17 +360,23 @@ fn shared_engine(limits: &Limits) -> Result<Engine, String> {
     }
     let engine = Engine::new(&engine_config(limits)).map_err(|error| format!("engine setup failed: {error}"))?;
     if key.1 {
-        let ticking = engine.weak();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(TICK);
-            match ticking.upgrade() {
-                Some(engine) => engine.increment_epoch(),
-                None => return,
-            }
-        });
+        tick(&engine);
     }
     engines.insert(key, engine.clone());
     Ok(engine)
+}
+
+/// One thread that advances the engine's epoch every `TICK` for as long as
+/// the engine lives.
+fn tick(engine: &Engine) {
+    let ticking = engine.weak();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(TICK);
+        match ticking.upgrade() {
+            Some(engine) => engine.increment_epoch(),
+            None => return,
+        }
+    });
 }
 
 /// A guest compiled once for an engine, found again by the SHA-256 of its
@@ -537,14 +550,21 @@ type Ended = Result<Result<(), Error>, String>;
 
 /// Fuel, and the deadline as this store sees it: the engine's epoch advances
 /// every `TICK` for every run on it, and at each advance this run alone is
-/// stopped if its own time is up.
-fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadline) {
+/// stopped if its own time is up. A run that shares its thread with others
+/// (`yields`) gives the thread back to them at each advance.
+fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadline, yields: bool) {
     if limits.fuel > 0 {
         let _ = store.set_fuel(limits.fuel);
     }
     if let Some(due) = deadline.due {
         store.set_epoch_deadline(1);
-        store.epoch_deadline_callback(move |_| Ok(if Instant::now() >= due { UpdateDeadline::Interrupt } else { UpdateDeadline::Continue(1) }));
+        store.epoch_deadline_callback(move |_| {
+            Ok(match (Instant::now() >= due, yields) {
+                (true, _) => UpdateDeadline::Interrupt,
+                (false, true) => UpdateDeadline::Yield(1),
+                (false, false) => UpdateDeadline::Continue(1),
+            })
+        });
     }
 }
 
@@ -554,9 +574,8 @@ fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &
     let module = compiled(&MODULES, limits, bytes, || Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
     let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
-    prepare(&mut store, limits, deadline);
-    let mut linker: Linker<ModuleCtx> = Linker::new(engine);
-    wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
+    prepare(&mut store, limits, deadline, false);
+    let linker = module_linker(engine)?;
     wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         let start = instance
@@ -564,6 +583,13 @@ fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
         Ok(deadline.hold(start.call_async(&mut store, ())).await)
     })
+}
+
+/// WASI preview 1, for a core module.
+fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
+    let mut linker: Linker<ModuleCtx> = Linker::new(engine);
+    wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
+    Ok(linker)
 }
 
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
@@ -574,7 +600,7 @@ fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limi
     let p3 = component.component_type().imports(engine).any(|(name, _)| name.starts_with("wasi:") && name.contains("@0.3"));
     let mut store = Store::new(engine, ctx);
     store.limiter(|ctx| &mut ctx.limits);
-    prepare(&mut store, limits, deadline);
+    prepare(&mut store, limits, deadline, false);
     let mut linker: ComponentLinker<ComponentCtx> = ComponentLinker::new(engine);
     let ran: Result<Result<Result<(), ()>, Error>, String> = if p3 {
         use wasmtime_wasi::p3::bindings::Command;

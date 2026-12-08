@@ -22,6 +22,7 @@ use wasmtime_wasi_http::handler::{
 };
 use wasmtime_wasi_http::{WasiBody, WasiHttpCtxView, WasiHttpView};
 
+use super::invoke::{invoke, prepare_module, Prepared};
 use super::outbound::Audit;
 use super::tools::Tools;
 use super::{engine_config, inspect, lookup, refused, wasi_builder, ComponentCtx, Limits};
@@ -258,7 +259,9 @@ async fn respond(handler: ProxyHandler<Serving>, request: hyper::Request<Incomin
 /// workload that ends, run once for each request.
 enum Published {
     Tools(Arc<Tools>),
-    Agent(Value),
+    /// The run request of each POST, and the guest prepared for it once when
+    /// it can be (`invoke.rs`).
+    Agent(Arc<Value>, Option<Arc<Prepared>>),
 }
 
 /// A composition's tools published as an MCP server: the caller is whoever
@@ -284,7 +287,8 @@ fn publish_agent(address: SocketAddr, request: &Value) -> Result<Value, String> 
         fields.remove("token");
         fields.insert("listen".into(), json!(""));
     }
-    publish(address, request, Published::Agent(each), "each POST runs the workload:", "/invocations")
+    let prepared = prepare_module(&each).map(Arc::new);
+    publish(address, request, Published::Agent(Arc::new(each), prepared), "each POST runs the workload:", "/invocations")
 }
 
 fn publish(address: SocketAddr, request: &Value, what: Published, says: &'static str, path: &'static str) -> Result<Value, String> {
@@ -363,8 +367,11 @@ async fn answer(what: Arc<Published>, token: Arc<Option<String>>, request: hyper
             let answer = tools.answer(&body).await;
             reply_with(http::StatusCode::from_u16(answer.status).unwrap_or(http::StatusCode::OK), "application/json", answer.body)
         }
-        Published::Agent(each) => {
-            let outcome = super::tools::run_tool(each.clone(), body.to_vec()).await;
+        Published::Agent(each, prepared) => {
+            let outcome = match prepared {
+                Some(prepared) => invoke(prepared.clone(), each.clone(), body.to_vec()).await,
+                None => super::tools::run_tool((**each).clone(), body.to_vec()).await,
+            };
             if outcome.exit_code == 0 {
                 // What the workload wrote is the answer, as it is. It is
                 // called JSON when it is.

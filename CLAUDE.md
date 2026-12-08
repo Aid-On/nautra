@@ -33,6 +33,7 @@ what a scheme is.
 | `native/engine/journal.rs` | `--record`: the exchanges of a run, replayed or resumed |
 | `native/engine/native.rs` | starts nautra once more for a native tool or check and collects its output |
 | `native/engine/tools.rs` | the MCP endpoint at `tools.nautra`; a tool call is a captured run |
+| `native/engine/invoke.rs` | `[invoke]` with a core module: the guest compiled and linked once at start, a fresh instance from wasmtime's pooling allocator for each request |
 | `native/engine/serve.rs` | an HTTP component served on a published address (`-p`); a composition's tools served as MCP (`[mcp]`); a workload run once per request (`[invoke]`) |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
 | `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
