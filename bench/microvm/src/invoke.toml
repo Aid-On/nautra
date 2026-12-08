@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# What the kernel's first process runs: echo.wasm, published with [invoke].
+# Each POST is one fresh run, as in bench/docker-comparison/invoke.toml. The
+# address is every interface of the virtual machine, because requests come in
+# through QEMU's forwarded port.
+[agent]
+image = "/echo.wasm"
+memory = "32m"
+timeout = "25s"
+
+[invoke]
+listen = "0.0.0.0:8080"
+open = true

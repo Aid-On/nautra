@@ -1,0 +1,1 @@
+      2.6 nautra: each POST runs the workload: http://127.0.0.1:18080/invocations

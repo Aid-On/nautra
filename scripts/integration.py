@@ -175,6 +175,45 @@ def idle_memory_checks(n, wasm):
     expect("the waiting run then reads its input", b"TIDE" in out, repr(out))
 
 
+def first_process_checks(n, wasm, work):
+    """nautra as pid 1 (native/engine/init.rs): one process stays behind to wait
+    and pass signals on, the other runs the command line. NAUTRA_INIT=1 does the
+    same where nautra is not pid 1; under `unshare` it is pid 1 for real."""
+    if not sys.platform.startswith("linux"):
+        print("skip  nautra as pid 1 (not Linux)")
+        return
+    init = {"NAUTRA_INIT": "1"}
+    check("as pid 1, a run's output and exit code come through", n("run", wasm("hello"), "pid1", env=init), 0, out="hello, pid1")
+    check("as pid 1, a refused run's exit code comes through", n("run", work / "absent.wasm", env=init), 125, err="absent.wasm")
+    port = free_port()
+    file = work / "pid1.toml"
+    file.write_text(f'[agent]\nimage = "{wasm("count")}"\n\n[invoke]\nlisten = "{port}"\n')
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home), **init}
+    server = subprocess.Popen([n.binary, "run", "-f", str(file)], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):
+            if fetch(f"http://127.0.0.1:{port}/ping")[0]:
+                break
+            time.sleep(0.05)
+        children = pathlib.Path(f"/proc/{server.pid}/task/{server.pid}/children").read_text().split()
+        expect("as pid 1, nautra runs in a second process", len(children) == 1, children)
+        server.send_signal(signal.SIGTERM)
+        code = server.wait(timeout=10)
+        expect("as pid 1, SIGTERM is passed on and the server ends well", code == 0, code)
+        expect("as pid 1, nothing is left running", not any(pathlib.Path(f"/proc/{pid}").exists() for pid in children), children)
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.wait()
+    unshared = ["unshare", "--user", "--map-root-user", "--pid", "--fork", n.binary, "run", str(wasm("hello")), "pid1"]
+    probe = subprocess.run(["unshare", "--user", "--map-root-user", "--pid", "--fork", "true"], capture_output=True)
+    if probe.returncode != 0:
+        print("skip  nautra as pid 1 of a pid namespace (unshare is not allowed here)")
+        return
+    done = subprocess.run(unshared, capture_output=True, text=True, timeout=60, env=env | {"NAUTRA_INIT": ""})
+    check("as pid 1 of a pid namespace, a run's output and exit code come through", (done.returncode, done.stdout, done.stderr), 0, out="hello, pid1")
+
+
 def secret_checks(n, wasm, work):
     """--secret: the guest holds a placeholder; the value reaches only the bound host."""
     seen = []
@@ -1143,6 +1182,7 @@ def run_checks(n, work):
     shared_engine_checks(n, wasm, work)
     invoke_without_deadline_checks(n, wasm, work)
     idle_memory_checks(n, wasm)
+    first_process_checks(n, wasm, work)
     secret_checks(n, wasm, work)
     compose_checks(n, wasm, work)
     background_checks(n, wasm)

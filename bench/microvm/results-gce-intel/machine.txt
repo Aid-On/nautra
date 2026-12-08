@@ -1,0 +1,22 @@
+date: 2026-12-08T07:56:56Z
+host kernel: 7.0.0-1021-gcp
+model name	: Intel(R) Xeon(R) CPU @ 2.80GHz
+cpus: 8
+MemTotal:       32858292 kB
+os: Ubuntu 24.04.5 LTS
+QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20)
+nautra: nautra 0.3.0
+nautra binary: 30862416 bytes, sha256 91f1baecc8a0e9d040a2c74b7242876f3d1869bb4604891c08c5d7391d60f8a3
+almide: almide 0.70.0 (release, 66aee88d4)
+rustc: rustc 1.100.1 (20ddd0171 2026-11-25)
+distro guest kernel: version 7.0.0-1021-gcp
+small guest kernel: 6.8.12 from /usr/src/linux-source-6.8.0.tar.bz2, config in out/config-small
+vmlinuz-distro           17238408 bytes, gzip -9: 16964708 bytes
+vmlinux-small            14096312 bytes, gzip -9: 1913908 bytes
+bzImage-small             1565696 bytes, gzip -9: 1549528 bytes
+initramfs-nautra.cpio    30867968 bytes, gzip -9: 11515559 bytes
+initramfs-plain.cpio       906752 bytes, gzip -9: 412246 bytes
+nautra                   30862416 bytes, gzip -9: 11513051 bytes
+plain-init                  54688 bytes, gzip -9: 26655 bytes
+echo                       850952 bytes, gzip -9: 385271 bytes
+echo.wasm                    3787 bytes, gzip -9: 1825 bytes

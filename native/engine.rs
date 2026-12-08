@@ -30,6 +30,8 @@ use tools::Tools;
 
 #[path = "engine/auth.rs"]
 mod auth;
+#[path = "engine/init.rs"]
+mod init;
 #[path = "engine/inspect.rs"]
 mod inspect;
 #[path = "engine/invoke.rs"]
@@ -51,6 +53,7 @@ mod tools;
 #[path = "engine/upload.rs"]
 mod upload;
 
+pub use init::nt_init;
 pub use inspect::nt_inspect;
 pub use serve::nt_serve;
 pub use spawn::nt_spawn_self;

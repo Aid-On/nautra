@@ -1,0 +1,7 @@
+     79.9 plain-init: pid 1, 20.5 ms after the kernel started
+     81.6 plain-init: serving on port 8080
+   1082.9 plain-init: report rss_kib=96 system_used_kib=13508 pid1_rss_kib=96
+   2083.0 plain-init: report rss_kib=96 system_used_kib=13508 pid1_rss_kib=96
+   3083.1 plain-init: report rss_kib=96 system_used_kib=13508 pid1_rss_kib=96
+   4083.2 plain-init: report rss_kib=96 system_used_kib=13508 pid1_rss_kib=96
+   4084.5 qemu-system-x86_64: terminating on signal 15 from pid 53620 (python3)
