@@ -38,7 +38,9 @@ sweep = lines("sweep.jsonl")
 points = defaultdict(list)
 for p in sweep:
     points[(p["wl"], p["runner"], p["c"])].append(p)
-order = ["nautra-invoke", "nautra-invoke-notimeout", "wasmtime-serve-fresh", "nautra-p", "wasmtime-serve-reuse", "crun", "runc", "docker-exec", "docker-run"]
+order = ["nautra-invoke", "wasmtime-serve-fresh-timeout", "wasmtime-serve-fresh-keep-timeout",
+         "nautra-invoke-notimeout", "wasmtime-serve-fresh", "wasmtime-serve-fresh-keep",
+         "nautra-p", "wasmtime-serve-reuse", "crun", "runc", "docker-exec", "docker-run"]
 for wl in ("echo", "hash"):
     print(f"\n## Throughput, {wl}: requests a second by concurrency\n")
     cs = sorted({c for (w, _, c) in points if w == wl})
@@ -64,10 +66,10 @@ servers = defaultdict(dict)
 for s in lines("servers.jsonl"):
     servers[(s["runner"], s["wl"])].update(s)
 if servers:
-    print("\n## Server memory (MiB): idle before the sweep, peak after it\n")
-    print("| Runner | workload | idle | peak |\n| --- | --- | --- | --- |")
+    print("\n## Server memory (MiB): idle before the sweep, peak, and what it still held after it\n")
+    print("| Runner | workload | idle | peak | after |\n| --- | --- | --- | --- | --- |")
     for (runner, wl), s in servers.items():
-        print(f"| {runner} | {wl} | {s.get('idle_rss_mib', '')} | {s.get('peak_rss_mib', '')} |")
+        print(f"| {runner} | {wl} | {s.get('idle_rss_mib', '')} | {s.get('peak_rss_mib', '')} | {s.get('rss_after_mib', '')} |")
 
 cpu = defaultdict(list)
 for u in lines("cpu-use.jsonl"):

@@ -90,6 +90,40 @@ The latency at each runner's best concurrency, and the requests a second at ever
 
 Nautra's `[invoke]`, with a fresh instance per request, serves about as many echo requests as `wasmtime serve` keeping its instances (44,801 against 45,955 on Arm, 69,742 against 67,313 on Intel).
 
+### Against wasmtime serve, like for like (e479721)
+
+The tables above are main at f9c050c. Measured again on the same two VMs on 2026-12-08 with e479721, which keeps the pool's memory resident between runs and runs a request with no deadline on one of a set of threads, one per core (see below). `wasmtime serve` (49.0.4) was run four ways: as before; with `-W timeout=25s`, the deadline `invoke.toml` gives Nautra, which compiles the same epoch checks into the guest and arms the deadline for each request; and both of those again with the pool settings Nautra now uses (`-O pooling-memory-keep-resident=1048576 -O pooling-table-keep-resident=65536 -O pooling-pagemap-scan=auto`). Only the HTTP runners were measured (`SECTIONS=3 CONTAINERS=0`). Results: `results-gce-arm-e479721/`, `results-gce-intel-e479721/`.
+
+| Runner | Arm, hash | Arm, echo | Intel, hash | Intel, echo |
+| --- | --- | --- | --- | --- |
+| Nautra `[invoke]`, 25 s deadline | **4,981** (4,918..5,015), c=16 | **81,190** (79,574..82,036), c=32 | **3,013** (3,010..3,028), c=16 | 93,962 (92,241..94,384), c=32 |
+| `wasmtime serve`, fresh, 25 s deadline | 3,820 (3,808..3,844), c=32 | 12,844 (12,781..13,094), c=16 | 2,397 (2,387..2,440), c=16 | 16,276 (15,882..16,637), c=32 |
+| `wasmtime serve`, fresh, 25 s deadline, Nautra's pool settings | 4,508 (4,406..4,554), c=32 | 22,071 (21,312..22,282), c=16 | 2,732 (2,667..2,747), c=8 | 23,721 (23,290..23,788), c=32 |
+| Nautra `[invoke]`, no deadline | **5,930** (5,846..6,014), c=32 | 68,961 (68,464..70,132), c=32 | **4,134** (4,118..4,144), c=16 | **95,770** (93,968..95,874), c=32 |
+| `wasmtime serve`, fresh, no deadline | 4,384 (4,364..4,410), c=16 | 12,773 (12,523..13,043), c=32 | 3,141 (3,119..3,171), c=16 | 16,838 (16,201..16,911), c=32 |
+| `wasmtime serve`, fresh, no deadline, Nautra's pool settings | 5,274 (5,182..5,354), c=32 | 22,773 (22,465..23,921), c=16 | 3,681 (3,572..3,766), c=32 | 24,548 (23,252..24,755), c=32 |
+
+One request at a time, hash, p50 / p99 (ms):
+
+| Runner | Arm | Intel |
+| --- | --- | --- |
+| Nautra `[invoke]`, 25 s deadline | 1.50 (1.49..1.51) / 1.63 (1.62..1.64) | 1.48 (1.46..1.50) / 1.66 (1.63..1.69) |
+| `wasmtime serve`, fresh, 25 s deadline | 1.74 (1.72..1.78) / 1.91 (1.88..1.94) | 1.93 (1.91..1.99) / 2.11 (2.10..2.22) |
+| Nautra `[invoke]`, no deadline | 1.17 (1.17..1.18) / 1.29 (1.29..1.30) | 1.11 (1.07..1.14) / 1.26 (1.17..1.27) |
+| `wasmtime serve`, fresh, no deadline | 1.45 (1.44..1.46) / 1.62 (1.59..1.63) | 1.46 (1.45..1.49) / 1.63 (1.61..1.65) |
+
+- **hash, with the same deadline on both:** Nautra serves 30% more requests a second than `wasmtime serve` on Arm (4,981 against 3,820) and 26% more on Intel (3,013 against 2,397). Against `wasmtime serve` given the same pool settings, 10% more on both (4,981 against 4,508; 3,013 against 2,732). No range overlaps.
+- **hash, with no deadline on either:** 35% more on Arm (5,930 against 4,384) and 32% more on Intel (4,134 against 3,141); 12% more than `wasmtime serve` with the same pool settings (5,930 against 5,274; 4,134 against 3,681). No range overlaps.
+- **The deadline costs the guest a lot, on both runtimes.** The epoch checks a deadline compiles in cost this SHA-256 guest 13 to 26% of its throughput under `wasmtime serve` and 16 to 27% under Nautra; at one request at a time, 0.3 to 0.5 ms of 1.1 to 1.5 ms. Earlier profiles of Nautra with a deadline against `wasmtime serve` without one (81% against 69% of the samples in guest code) measured this, not a difference between the two builds of the guest: with no deadline on either, Nautra's guest code took 0.90 ms of CPU a request on Arm and `wasmtime serve`'s 0.90 ms (both with these pool settings), and on Intel 1.57 ms against 1.80 ms (both with wasmtime's default pool). These are perf profiles at 32 at a time, with perf maps of the JIT code, taken while this change was made.
+- **echo, with no deadline, is slower than with one on Arm** (68,961 against 81,190): a run with no deadline is handed to another thread and its answer handed back, which costs more than a 3-byte request takes to run. On Intel the two are level.
+- **Memory.** A slot that has been used keeps up to 1 MiB of its memory resident. After the hash sweep, Nautra with no deadline held 61 MiB on Arm and 52 MiB on Intel (34 and 38 for `wasmtime serve` as it comes, 60 and 70 with the same settings); with a deadline, 39 and 44.
+
+What changed in Nautra, and why:
+
+- **The pool keeps memory resident.** wasmtime's default hands every page a run touched back to the kernel when the instance ends (`madvise`). The next run faults each page in again, and handing pages back makes the kernel flush the TLB of every core the process runs on. Under `wasmtime serve` at 32 at a time on Intel that was about 96 page faults a request (887,000 in 3 s), and the IPIs and page faults were most of the kernel's 16% of the samples. With up to 1 MiB of each memory kept and reset in place (`PAGEMAP_SCAN` finds the pages a run touched), the same load took 5 faults in 3 s and the kernel's share fell to 6%.
+- **A run with no deadline goes to a thread for such runs, one per core.** Before, each went to tokio's blocking pool, which starts a thread whenever none is idle: at 32 at a time, Nautra used 5.9 of 8 cores on Arm and 6.5 on Intel, and lost to `wasmtime serve`. Now there are as many such threads as cores, the most recently idle one takes the next run, and a run that waits 10 ms with every thread busy gets a thread of its own, so a long run with no deadline still holds up no other request (`scripts/integration.py` checks this).
+- Running runs with no deadline on the service's threads with epoch yields instead was measured and not taken: the epoch checks cost more than the threads save (Intel, 32 at a time: 2,725 against 2,993 with the blocking pool).
+
 ## What is compared
 
 - **The same source.** Each program in `src/` is built as wasm for Nautra and `wasmtime run`, and as a static Linux binary (musl) in a `FROM scratch` image for the containers, all with Almide 0.71.0-rc1. `web_echo.almd` and `web_hash.almd` are the same two programs as `wasi:http` handlers (WASI 0.3 components), because `wasmtime serve` takes only HTTP components. `hash` computes SHA-256 with Almide's `hash` module, compiled into the guest.
@@ -122,6 +156,8 @@ For the comparison with every runner, on the VM: install `crun runc hyperfine wr
 
 | Folder | Machine | Nautra |
 | --- | --- | --- |
+| `results-gce-arm-e479721/` | GCE t2a-standard-8 | e479721, the HTTP runners only, with `wasmtime serve` given the same deadline and the same pool settings |
+| `results-gce-intel-e479721/` | GCE n2-standard-8 | e479721, the HTTP runners only, with `wasmtime serve` given the same deadline and the same pool settings |
 | `results-gce-arm-baselines/` | GCE t2a-standard-8 | main at f9c050c, guests by Almide 0.71.0-rc1, against wasmtime, crun, runc and Docker (the numbers above) |
 | `results-gce-intel-baselines/` | GCE n2-standard-8 | main at f9c050c, guests by Almide 0.71.0-rc1, against wasmtime, crun, runc and Docker (the numbers above) |
 | `results-gce-arm-baselines-e5eff77/` | GCE t2a-standard-8 | before #27: main at e5eff77, guests by Almide 0.70.0 |

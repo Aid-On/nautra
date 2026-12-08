@@ -8,20 +8,27 @@
 #
 #   baselines.sh RESULTS_DIR
 #   REPS (default 5) repetitions of every point; SECS (default 5) per wrk run.
+#   SECTIONS (default "1 2 3 4") which of the four parts below to run.
+#   CONTAINERS=0 leaves crun, runc and Docker out of part 3, which then needs
+#   none of them.
 set -euo pipefail
 R="$(realpath -m "${1:-results}")"
 REPS="${REPS:-5}"
 SECS="${SECS:-5}"
 CS="${CS:-1 2 4 8 16 32}"
+SECTIONS="${SECTIONS:-1 2 3 4}"
+CONTAINERS="${CONTAINERS:-1}"
 W=/w
+on() { [[ " $SECTIONS " == *" $1 "* ]]; }
 mkdir -p "$R" /b
 cd "$W"
 
 {
   echo "$(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GiB"
   echo "$(. /etc/os-release; echo "$PRETTY_NAME"), kernel $(uname -r), $(uname -m)"
-  nautra --version; wasmtime --version; crun --version | head -1; runc --version | head -1
-  docker --version; hyperfine --version; { wrk -v 2>&1 || true; } | head -1
+  nautra --version; wasmtime --version
+  if [ "$CONTAINERS" = 1 ]; then crun --version | head -1; runc --version | head -1; docker --version; fi
+  hyperfine --version 2>/dev/null || true; { wrk -v 2>&1 || true; } | head -1
 } > "$R/machine.txt"
 cat "$R/machine.txt"
 
@@ -31,6 +38,7 @@ python3 -c 'import base64, random; random.seed(1); print(base64.b64encode(random
 EXPECT_echo="got 3 chars"
 EXPECT_hash="sha256 $(sha256sum /tmp/body-hash | cut -d' ' -f1) of 65536 chars"
 
+if [ "$CONTAINERS" = 1 ]; then
 # One OCI bundle per program, unpacked from the same FROM scratch image that
 # docker runs: the rootfs read-only, the default namespaces of `crun spec`
 # (its own network namespace with no network, as `--network none`).
@@ -46,7 +54,9 @@ json.dump(c, open(p, "w"), indent=1)
 PY
 done
 echo hi | crun run --bundle /b/hello nb-check; echo abc | runc run --bundle /b/echo nb-check
+fi
 
+if on 1; then
 echo "== 1. start, print one line, exit ($REPS x)"
 wasmtime compile "$W/hello.wasm" -o /tmp/hello.cwasm
 for r in $(seq "$REPS"); do
@@ -62,7 +72,9 @@ for r in $(seq "$REPS"); do
   hyperfine --style basic --warmup 3 --runs 30 --export-json "$R/start-docker-$r.json" \
     -n docker-run 'docker run --rm --network none nb-hello:native'
 done
+fi
 
+if on 2; then
 echo "== 2. CPU: 300 million rounds of xorshift64 ($REPS x)"
 for r in $(seq "$REPS"); do
   hyperfine -N --style basic --warmup 1 --runs 3 --export-json "$R/cpu-$r.json" \
@@ -70,7 +82,9 @@ for r in $(seq "$REPS"); do
     -n nautra "nautra run $W/mix.wasm 300000000" \
     -n wasmtime "wasmtime run $W/mix.wasm 300000000"
 done
+fi
 
+if on 3; then
 echo "== 3. throughput: c = $CS, $REPS x"
 rss() { awk -v k="$2" '$1 == k":" {print int($2 / 1024)}' "/proc/$1/status"; }
 wait_up() { for _ in $(seq 100); do curl -s -o /dev/null --data-binary x "$1" && return 0; sleep 0.1; done; echo "not up: $1"; exit 1; }
@@ -86,13 +100,25 @@ for wl in echo hash; do
   nautra run -p 127.0.0.1:8081 "$W/web_$wl.wasm" > "$R/nautra-p-$wl.log" 2>&1 & P_NP=$!
   # A fresh instance for every request, as [invoke] does.
   wasmtime serve -Scli --addr 127.0.0.1:8090 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-$wl.log" 2>&1 & P_WF=$!
+  # The same with the deadline invoke.toml gives Nautra: -W timeout compiles
+  # epoch checks into the guest and arms the deadline for each request.
+  wasmtime serve -Scli -W timeout=25s --addr 127.0.0.1:8092 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-timeout-$wl.log" 2>&1 & P_WFT=$!
+  # Both again with the pool settings Nautra's [invoke] uses (see
+  # native/engine/invoke.rs): up to 1 MiB of each linear memory kept resident
+  # between instances and reset with PAGEMAP_SCAN, rather than handed back to
+  # the kernel and faulted in again.
+  KEEP=(-O pooling-memory-keep-resident=1048576 -O pooling-table-keep-resident=65536 -O pooling-pagemap-scan=auto)
+  wasmtime serve -Scli "${KEEP[@]}" --addr 127.0.0.1:8093 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-keep-$wl.log" 2>&1 & P_WFK=$!
+  wasmtime serve -Scli -W timeout=25s "${KEEP[@]}" --addr 127.0.0.1:8094 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-keep-timeout-$wl.log" 2>&1 & P_WFKT=$!
   # wasmtime's default for a WASI 0.3 component: an instance takes up to 128
   # requests, 16 at once.
   wasmtime serve -Scli --addr 127.0.0.1:8091 "$W/web_$wl.wasm" > "$R/wasmtime-reuse-$wl.log" 2>&1 & P_WR=$!
-  docker run -d -i --network none --name "nb-warm-$wl" "nb-$wl:native" > /dev/null
+  if [ "$CONTAINERS" = 1 ]; then docker run -d -i --network none --name "nb-warm-$wl" "nb-$wl:native" > /dev/null; fi
   SERVERS=("nautra-invoke $P_INVOKE 8080" "nautra-invoke-notimeout $P_INT 8082" "nautra-p $P_NP 8081"
-           "wasmtime-serve-fresh $P_WF 8090" "wasmtime-serve-reuse $P_WR 8091")
-  for u in 8080 8082 8081 8090 8091; do wait_up "http://127.0.0.1:$u/"; done
+           "wasmtime-serve-fresh $P_WF 8090" "wasmtime-serve-fresh-timeout $P_WFT 8092"
+           "wasmtime-serve-fresh-keep $P_WFK 8093" "wasmtime-serve-fresh-keep-timeout $P_WFKT 8094"
+           "wasmtime-serve-reuse $P_WR 8091")
+  for s in "${SERVERS[@]}"; do set -- $s; wait_up "http://127.0.0.1:$3/"; done
   for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"idle_rss_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
   done
@@ -100,11 +126,10 @@ for wl in echo hash; do
     for c in $CS; do
       point() { printf '%s %s c=%s rep %s: ' "$1" "$wl" "$c" "$r"; shift; python3 "$W/sweep.py" "$@" | tee /tmp/point; \
                 sed "s/^{/{\"runner\": \"$RUNNER\", \"wl\": \"$wl\", \"rep\": $r, /" /tmp/point >> "$R/sweep.jsonl"; }
-      RUNNER=nautra-invoke;        point $RUNNER http http://127.0.0.1:8080/ "$body" "$c" "$SECS" "$expect"
-      RUNNER=nautra-invoke-notimeout; point $RUNNER http http://127.0.0.1:8082/ "$body" "$c" "$SECS" "$expect"
-      RUNNER=nautra-p;             point $RUNNER http http://127.0.0.1:8081/ "$body" "$c" "$SECS" "$expect"
-      RUNNER=wasmtime-serve-fresh; point $RUNNER http http://127.0.0.1:8090/ "$body" "$c" "$SECS" "$expect"
-      RUNNER=wasmtime-serve-reuse; point $RUNNER http http://127.0.0.1:8091/ "$body" "$c" "$SECS" "$expect"
+      for s in "${SERVERS[@]}"; do set -- $s
+        RUNNER=$1; point $RUNNER http "http://127.0.0.1:$3/" "$body" "$c" "$SECS" "$expect"
+      done
+      [ "$CONTAINERS" = 1 ] || continue
       RUNNER=crun;        point $RUNNER proc crun "$wl" "$body" "$c" $((c * 8 > 60 ? c * 8 : 60)) "$expect"
       RUNNER=runc;        point $RUNNER proc runc "$wl" "$body" "$c" $((c * 8 > 60 ? c * 8 : 60)) "$expect"
       RUNNER=docker-exec; point $RUNNER proc docker-exec "$wl" "$body" "$c" $((c * 4 > 60 ? c * 4 : 60)) "$expect"
@@ -124,10 +149,15 @@ for wl in echo hash; do
   for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"peak_rss_mib\": $(rss $2 VmHWM)}" >> "$R/servers.jsonl"
   done
-  kill $P_INVOKE $P_INT $P_NP $P_WF $P_WR; wait $P_INVOKE $P_INT $P_NP $P_WF $P_WR 2>/dev/null || true
-  docker rm -f "nb-warm-$wl" > /dev/null
+  for s in "${SERVERS[@]}"; do
+    set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"rss_after_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
+  done
+  kill $P_INVOKE $P_INT $P_NP $P_WF $P_WFT $P_WFK $P_WFKT $P_WR; wait $P_INVOKE $P_INT $P_NP $P_WF $P_WFT $P_WFK $P_WFKT $P_WR 2>/dev/null || true
+  if [ "$CONTAINERS" = 1 ]; then docker rm -f "nb-warm-$wl" > /dev/null; fi
 done
+fi
 
+if on 4; then
 echo "== 4. 50 idle instances held open at once ($REPS x)"
 : > "$R/density.jsonl"
 for r in $(seq "$REPS"); do
@@ -136,5 +166,6 @@ for r in $(seq "$REPS"); do
     tail -1 /tmp/d | sed "s/^{/{\"rep\": $r, /" >> "$R/density.jsonl"
   done
 done
+fi
 
 python3 "$W/summarize.py" "$R" | tee "$R/summary.md"
