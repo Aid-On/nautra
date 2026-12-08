@@ -74,11 +74,15 @@ done
 echo "== 3. throughput: c = $CS, $REPS x"
 rss() { awk -v k="$2" '$1 == k":" {print int($2 / 1024)}' "/proc/$1/status"; }
 wait_up() { for _ in $(seq 100); do curl -s -o /dev/null --data-binary x "$1" && return 0; sleep 0.1; done; echo "not up: $1"; exit 1; }
-: > "$R/sweep.jsonl"; : > "$R/servers.jsonl"
+: > "$R/sweep.jsonl"; : > "$R/servers.jsonl"; : > "$R/cpu-use.jsonl"
 for wl in echo hash; do
   body=/tmp/body-$wl; expect_var=EXPECT_$wl; expect="${!expect_var}"
   sed "s|/w/echo.wasm|$W/$wl.wasm|" "$W/invoke.toml" > "/tmp/invoke-$wl.toml"
+  # The same with no deadline, as wasmtime serve runs: no epoch checks are
+  # compiled into the guest.
+  sed '/^timeout/d; s|8080|8082|' "/tmp/invoke-$wl.toml" > "/tmp/invoke-nt-$wl.toml"
   nautra run -f "/tmp/invoke-$wl.toml" > "$R/nautra-invoke-$wl.log" 2>&1 & P_INVOKE=$!
+  nautra run -f "/tmp/invoke-nt-$wl.toml" > "$R/nautra-invoke-notimeout-$wl.log" 2>&1 & P_INT=$!
   nautra run -p 127.0.0.1:8081 "$W/web_$wl.wasm" > "$R/nautra-p-$wl.log" 2>&1 & P_NP=$!
   # A fresh instance for every request, as [invoke] does.
   wasmtime serve -Scli --addr 127.0.0.1:8090 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-$wl.log" 2>&1 & P_WF=$!
@@ -86,8 +90,10 @@ for wl in echo hash; do
   # requests, 16 at once.
   wasmtime serve -Scli --addr 127.0.0.1:8091 "$W/web_$wl.wasm" > "$R/wasmtime-reuse-$wl.log" 2>&1 & P_WR=$!
   docker run -d -i --network none --name "nb-warm-$wl" "nb-$wl:native" > /dev/null
-  for u in 8080 8081 8090 8091; do wait_up "http://127.0.0.1:$u/"; done
-  for s in "nautra-invoke $P_INVOKE" "nautra-p $P_NP" "wasmtime-serve-fresh $P_WF" "wasmtime-serve-reuse $P_WR"; do
+  SERVERS=("nautra-invoke $P_INVOKE 8080" "nautra-invoke-notimeout $P_INT 8082" "nautra-p $P_NP 8081"
+           "wasmtime-serve-fresh $P_WF 8090" "wasmtime-serve-reuse $P_WR 8091")
+  for u in 8080 8082 8081 8090 8091; do wait_up "http://127.0.0.1:$u/"; done
+  for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"idle_rss_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
   done
   for r in $(seq "$REPS"); do
@@ -95,6 +101,7 @@ for wl in echo hash; do
       point() { printf '%s %s c=%s rep %s: ' "$1" "$wl" "$c" "$r"; shift; python3 "$W/sweep.py" "$@" | tee /tmp/point; \
                 sed "s/^{/{\"runner\": \"$RUNNER\", \"wl\": \"$wl\", \"rep\": $r, /" /tmp/point >> "$R/sweep.jsonl"; }
       RUNNER=nautra-invoke;        point $RUNNER http http://127.0.0.1:8080/ "$body" "$c" "$SECS" "$expect"
+      RUNNER=nautra-invoke-notimeout; point $RUNNER http http://127.0.0.1:8082/ "$body" "$c" "$SECS" "$expect"
       RUNNER=nautra-p;             point $RUNNER http http://127.0.0.1:8081/ "$body" "$c" "$SECS" "$expect"
       RUNNER=wasmtime-serve-fresh; point $RUNNER http http://127.0.0.1:8090/ "$body" "$c" "$SECS" "$expect"
       RUNNER=wasmtime-serve-reuse; point $RUNNER http http://127.0.0.1:8091/ "$body" "$c" "$SECS" "$expect"
@@ -104,10 +111,20 @@ for wl in echo hash; do
       RUNNER=docker-run;  point $RUNNER proc docker-run "$wl" "$body" "$c" $((c * 2 > 30 ? c * 2 : 30)) "$expect"
     done
   done
-  for s in "nautra-invoke $P_INVOKE" "nautra-p $P_NP" "wasmtime-serve-fresh $P_WF" "wasmtime-serve-reuse $P_WR"; do
+  # CPU the server process used at 32 requests at a time (100 = one core),
+  # sampled for 4 s in the middle of an 8 s wrk run, 3 rounds.
+  for k in 1 2 3; do
+    for s in "${SERVERS[@]}"; do set -- $s
+      BODY=$body wrk -t4 -c32 -d8s -s "$W/post.lua" "http://127.0.0.1:$3/" > /tmp/w.txt & WP=$!
+      sleep 2; a=$(awk '{print $14+$15}' "/proc/$2/stat"); sleep 4; b=$(awk '{print $14+$15}' "/proc/$2/stat")
+      wait $WP
+      echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"round\": $k, \"cpu_pct\": $(( (b - a) * 100 / $(getconf CLK_TCK) / 4 )), \"rps\": $(awk '/Requests\/sec/{print $2}' /tmp/w.txt)}" | tee -a "$R/cpu-use.jsonl"
+    done
+  done
+  for s in "${SERVERS[@]}"; do
     set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"peak_rss_mib\": $(rss $2 VmHWM)}" >> "$R/servers.jsonl"
   done
-  kill $P_INVOKE $P_NP $P_WF $P_WR; wait $P_INVOKE $P_NP $P_WF $P_WR 2>/dev/null || true
+  kill $P_INVOKE $P_INT $P_NP $P_WF $P_WR; wait $P_INVOKE $P_INT $P_NP $P_WF $P_WR 2>/dev/null || true
   docker rm -f "nb-warm-$wl" > /dev/null
 done
 

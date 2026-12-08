@@ -7,4 +7,5 @@ runc version 1.3.4-0ubuntu1~24.04.1
 Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2
 hyperfine 1.18.0
 wrk debian/4.1.0-4build2 [epoll] Copyright (C) 2012 Will Glozer
-nautra: main at e5eff77 (#21-#25), built with Almide 0.70.0, --release --target-cpu portable, cross-compiled for x86_64-unknown-linux-musl (C parts with clang)
+nautra: main at f9c050c (tree 7fe3cad), static musl, --target-cpu portable, Almide v0.70.0-rc1, cross-compiled on Arm with clang; sha256 8e7e9f9c25362087
+guests: Almide v0.71.0-rc1

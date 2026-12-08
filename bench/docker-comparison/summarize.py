@@ -38,7 +38,7 @@ sweep = lines("sweep.jsonl")
 points = defaultdict(list)
 for p in sweep:
     points[(p["wl"], p["runner"], p["c"])].append(p)
-order = ["nautra-invoke", "wasmtime-serve-fresh", "nautra-p", "wasmtime-serve-reuse", "crun", "runc", "docker-exec", "docker-run"]
+order = ["nautra-invoke", "nautra-invoke-notimeout", "wasmtime-serve-fresh", "nautra-p", "wasmtime-serve-reuse", "crun", "runc", "docker-exec", "docker-run"]
 for wl in ("echo", "hash"):
     print(f"\n## Throughput, {wl}: requests a second by concurrency\n")
     cs = sorted({c for (w, _, c) in points if w == wl})
@@ -68,6 +68,15 @@ if servers:
     print("| Runner | workload | idle | peak |\n| --- | --- | --- | --- |")
     for (runner, wl), s in servers.items():
         print(f"| {runner} | {wl} | {s.get('idle_rss_mib', '')} | {s.get('peak_rss_mib', '')} |")
+
+cpu = defaultdict(list)
+for u in lines("cpu-use.jsonl"):
+    cpu[(u["runner"], u["wl"])].append(u)
+if cpu:
+    print("\n## CPU the server used at 32 requests at a time (cores; 3 rounds)\n")
+    print("| Runner | workload | cores | req/s in those rounds |\n| --- | --- | --- | --- |")
+    for (runner, wl), us in cpu.items():
+        print(f"| {runner} | {wl} | {spread([u['cpu_pct'] / 100 for u in us], '{:,.1f}')} | {spread([u['rps'] for u in us])} |")
 
 density = defaultdict(list)
 for d in lines("density.jsonl"):
