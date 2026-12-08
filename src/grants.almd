@@ -5,18 +5,21 @@
 
 type Mount = { host: String, guest: String, readonly: Bool }
 
-// `host` is a name, an address, `*` or `public`; `port` 0 is any port.
+// `host` is a name, an address, a range of addresses (`10.0.0.0/8`), `*` or
+// `public`; `port` 0 is any port.
 type NetRule = { host: String, port: Int }
 
 // The word for every address on the public internet: `--allow-net public:443`.
-// It is `*` with the ranges below left out, and it opens sockets only. A
-// socket is held to it at each connection, by the address itself; an HTTP
-// request is connected by its name, by code that is not nautra's, and cannot
-// be held to the address that was checked — for HTTP a host is granted by
-// name.
+// It is `*` with the ranges below left out, and it opens sockets only: a
+// socket is held to it at each connection, by the address itself. For HTTP a
+// host is granted by name or as an address.
 let PUBLIC = "public"
 
-// What `public` leaves out: this machine, the networks around it, and every
+// What `public` leaves out, and where a name granted on its own may not lead:
+// whatever a granted name resolves to in these ranges is refused, so that a
+// name cannot be pointed at this machine or at cloud metadata. An address in
+// them is reached only when it is granted as itself, by address or by range.
+// The ranges are: this machine, the networks around it, and every
 // range set aside for something other than a host on the internet (the IANA
 // special-purpose address registries). For IPv6 that is everything outside
 // global unicast, `2000::/3`, and the ranges set aside inside it; addresses
@@ -394,6 +397,8 @@ test "network grants name a destination" {
   assert_eq(parse_net("10.0.0.1"), ok(NetRule { host: "10.0.0.1", port: 0 }))
   assert_eq(parse_net("[::1]:8080"), ok(NetRule { host: "::1", port: 8080 }))
   assert_eq(parse_net("::1"), ok(NetRule { host: "::1", port: 0 }))
+  assert_eq(parse_net("10.0.0.0/8:5432"), ok(NetRule { host: "10.0.0.0/8", port: 5432 }))
+  assert_eq(parse_net("[fd00::/8]:443"), ok(NetRule { host: "fd00::/8", port: 443 }))
   assert(result.is_err(parse_net("host:http")))
   assert(result.is_err(parse_net("host:70000")))
   let line = parse_run(["--allow-net", "*", "app"])!

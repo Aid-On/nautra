@@ -33,7 +33,11 @@ fn usage() -> String = """
     -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's
         --allow-net HOST:PORT      one destination; HOST, *:PORT, or * for all;
                                    public[:PORT] for sockets to any address on the
-                                   public internet, and to no other
+                                   public internet, and to no other. A name never
+                                   leads to this machine, a private or link-local
+                                   network or cloud metadata (the ranges public
+                                   leaves out): grant such an address as itself,
+                                   127.0.0.1:PORT or a range such as 10.0.0.0/8:PORT
         --secret NAME@HOST         a host variable, put on HTTP requests to HOST only; the
                                    workload holds a placeholder, never the value
         --auth SCHEME@HOST[,KEY=VALUE]

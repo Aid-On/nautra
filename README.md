@@ -108,7 +108,7 @@ it belongs to the workload.
 |---|---|
 | `-v HOST:GUEST[:ro]` | one directory, where the guest sees it; `:ro` for reads only |
 | `-e NAME=VALUE`, `-e NAME` | one variable; a bare name copies the host's value |
-| `--allow-net HOST:PORT` | one destination; also `HOST`, `*:PORT`, or `*` for all |
+| `--allow-net HOST:PORT` | one destination; also `HOST`, `*:PORT`, `*` for all, or a range of addresses such as `10.0.0.0/8:PORT` |
 | `--allow-net public:443` | sockets to any address on the public internet on that port, and to no other: not this machine, not a private network |
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
@@ -134,12 +134,33 @@ the URL is matched against the grant, and a request anywhere else is refused
 before a connection is made. A mount cannot be climbed out of with `..` or a
 symlink.
 
-`public` is `*` with this machine, private and link-local networks and every
-reserved range left out. It is checked against the address of each
-connection, so a name that resolves inward is refused like the address
-itself. It opens sockets only: an HTTP request is connected by its name, by
-wasmtime, and cannot be held to the address that was checked — for HTTP a
-host is granted by name.
+A name granted on its own never leads inward. Every address it resolves to
+is checked against the ranges `public` leaves out: this machine
+(`127.0.0.0/8`, `::1`), private networks (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `fc00::/7`), link-local networks and cloud metadata
+(`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`), the unspecified addresses
+(`0.0.0.0`, `::`) and every other reserved range. An IPv4 address written as
+IPv6 (`::ffff:127.0.0.1`) is judged as the IPv4 address it is. An address in
+those ranges is left out: the workload is not told of it, and nothing is
+connected to it. Sockets and HTTP alike then connect to an address that was
+checked, never to the name again, so a name whose answer changes between
+lookups (DNS rebinding) reaches nothing that was not checked. Each address
+left out, and each request refused for it, is in the `--audit` record.
+
+To reach such an address, grant it as itself, by address or by range:
+
+```text
+$ nautra run --allow-net 127.0.0.1:8080 app.wasm                            # this machine, port 8080
+$ nautra run --allow-net 10.0.0.0/8:5432 app.wasm                           # a private network, port 5432
+$ nautra run --allow-net db.internal:5432 --allow-net 10.0.0.7:5432 app.wasm  # a name, and the address it leads to
+```
+
+`*` grants every address, these included.
+
+`public` is `*` with the same ranges left out. It is checked against the
+address of each connection, so a name that resolves inward is refused like
+the address itself. It opens sockets only; for HTTP a host is granted by name
+or as an address.
 
 A name is looked up only if it was granted: a lookup is itself a message to
 the outside. A grant that reaches hosts it does not name (`*:PORT`, `public`)

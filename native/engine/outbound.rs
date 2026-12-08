@@ -10,7 +10,7 @@
 use std::fs::{File, OpenOptions};
 use std::future::Future;
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,6 +21,8 @@ use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
 use super::journal::Journal;
 use super::auth;
+use super::resolve::{self, Reach};
+use super::Range;
 use super::tools::{self, Tools};
 
 /// The record of what a run did at its boundary: one JSON object per line,
@@ -61,6 +63,18 @@ impl Audit {
             "kind": "lookup",
             "decision": if admitted { "allow" } else { "deny" },
             "name": name.chars().take(255).collect::<String>(),
+        }));
+    }
+
+    /// An address `name` resolved to, left out because it is in a range the
+    /// run reaches only by granting the address itself.
+    pub(super) fn refused_address(&self, name: &str, ip: IpAddr, range: &Range) {
+        self.record(json!({
+            "kind": "lookup",
+            "decision": "deny",
+            "name": name.chars().take(255).collect::<String>(),
+            "address": ip.to_string(),
+            "reason": format!("{name} resolves to {ip}, in {range}, which a name does not reach: grant the address itself"),
         }));
     }
 }
@@ -199,6 +213,7 @@ async fn authenticate(request: http::Request<WasiBody>, grant: &AuthGrant) -> Re
 /// The outbound policy of one guest.
 pub(super) struct Outbound {
     rules: Vec<(String, Option<u16>)>,
+    reach: Arc<Reach>,
     secrets: Vec<Secret>,
     auths: Vec<AuthGrant>,
     audit: Option<Arc<Audit>>,
@@ -217,11 +232,9 @@ struct Verdict {
 impl Outbound {
     pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>, journal: Option<Arc<Journal>>) -> Outbound {
         let net = &request["net"];
-        // The request's `ranges` are not read here. A range is held at the
-        // socket, where the address of each connection is seen; an HTTP
-        // request is connected by its name, by wasmtime, and the address
-        // that would be checked here is not the one that connection is
-        // bound to use. So a range opens no HTTP: the host is granted by name.
+        // The request's `ranges` (`public`) are not read here: they open
+        // sockets only, and an HTTP host is granted by its name or as an
+        // address.
         let rules = match net["mode"].as_str().unwrap_or("none") {
             "all" => vec![("*".to_owned(), None)],
             "list" => net["allow"]
@@ -247,12 +260,19 @@ impl Outbound {
         // reason.
         let auths: Vec<AuthGrant> = request["auth"].as_array().into_iter().flatten().filter_map(AuthGrant::of).collect();
         rules.extend(auths.iter().map(|grant| (grant.host.clone(), Some(grant.port))));
-        Outbound { rules, secrets, auths, audit, tools, journal }
+        Outbound { rules, reach: Reach::of(net), secrets, auths, audit, tools, journal }
     }
 
+    /// Whether the request's host is granted: by its name, or, for a host
+    /// written as an address, by a range that holds it. Where the name
+    /// leads is decided when it is resolved, in `send_live`.
     fn admits(&self, host: &str, port: u16) -> bool {
+        let address = host.parse::<IpAddr>().ok();
         self.rules.iter().any(|(granted, granted_port)| {
-            (granted == "*" || granted.eq_ignore_ascii_case(host)) && granted_port.is_none_or(|granted| granted == port)
+            let named = granted == "*"
+                || granted.eq_ignore_ascii_case(host)
+                || address.is_some_and(|ip| granted.contains('/') && Range::of(granted).is_ok_and(|range| range.holds(ip.to_canonical())));
+            named && granted_port.is_none_or(|granted| granted == port)
         })
     }
 
@@ -350,8 +370,40 @@ fn whole(bytes: Bytes) -> WasiBody {
 }
 
 /// A request sent as it is, its response streamed back: an ordinary run.
-async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOptions>, mut verdict: Verdict, mut record: Value, audit: Option<Arc<Audit>>) -> Sent {
+async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOptions>, mut verdict: Verdict, mut record: Value, out: Destination) -> Sent {
     use http_body_util::BodyExt;
+    let Destination { reach, audit, host, port } = out;
+    // The host is resolved once, here, and every address it resolves to is
+    // checked; the connection is made to a checked address, never to the
+    // name again (resolve.rs).
+    let mut addresses = Vec::new();
+    if verdict.refusal.is_none() {
+        match resolve::resolve(&host).await {
+            Err(error) => {
+                record["error"] = json!(format!("cannot resolve {host}: {error}"));
+                if let Some(audit) = &audit {
+                    audit.record(record);
+                }
+                return Err(Error::DnsError { rcode: None, info_code: None });
+            }
+            Ok(resolved) => {
+                let (admitted, refused): (Vec<IpAddr>, Vec<IpAddr>) = resolved.into_iter().partition(|ip| reach.admits(*ip, Some(port)));
+                // `addresses` are the ones refused, or the checked ones the
+                // connection may be made to.
+                let listed = |ips: &[IpAddr]| ips.iter().map(IpAddr::to_string).collect::<Vec<_>>();
+                if admitted.is_empty() {
+                    record["addresses"] = json!(listed(&refused));
+                    verdict.refusal = Some(format!(
+                        "{host} resolves to {}, which a name does not reach: grant the address itself to reach it",
+                        if refused.is_empty() { "no address".to_owned() } else { listed(&refused).join(", ") }
+                    ));
+                } else {
+                    record["addresses"] = json!(listed(&admitted));
+                }
+                addresses = admitted;
+            }
+        }
+    }
     // Authenticated last, here, so that a replay — which sends nothing —
     // asks for nothing. A request that cannot be authenticated is not sent.
     let mut request = Some(request);
@@ -362,6 +414,7 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
         }
     }
     if let Some(reason) = verdict.refusal {
+        record["decision"] = json!("deny");
         record["reason"] = json!(reason);
         if let Some(audit) = &audit {
             audit.record(record);
@@ -369,16 +422,27 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
         return Err(Error::HttpRequestDenied);
     }
     let Some(request) = request else { return Err(Error::HttpRequestDenied) };
-    let sent = wasmtime_wasi_http::default_send_request(request, options).await;
+    let sent = resolve::send(request, options, &addresses, port).await;
     match &sent {
-        Ok((response, _)) => record["status"] = json!(response.status().as_u16()),
+        Ok(((response, _), addr)) => {
+            record["address"] = json!(addr.ip().to_string());
+            record["status"] = json!(response.status().as_u16());
+        }
         Err(error) => record["error"] = json!(error.to_string()),
     }
     if let Some(audit) = &audit {
         audit.record(record);
     }
-    let (response, io) = sent?;
-    Ok((response.map(BodyExt::boxed_unsync), Box::new(io) as Box<dyn Future<Output = _> + Send>))
+    let ((response, io), _) = sent?;
+    Ok((response.map(BodyExt::boxed_unsync), io))
+}
+
+/// Where a request goes and what holds it there.
+struct Destination {
+    reach: Arc<Reach>,
+    audit: Option<Arc<Audit>>,
+    host: String,
+    port: u16,
 }
 
 /// A request under a record. The request and the response are read whole —
@@ -386,7 +450,7 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
 /// streamed response arrives at the guest all at once. What was asked is the
 /// method, the URL and a digest of the body; headers are not part of it, so
 /// no secret is.
-async fn send_recorded(journal: Arc<Journal>, request: http::Request<WasiBody>, options: Option<RequestOptions>, verdict: Verdict, record: Value, audit: Option<Arc<Audit>>) -> Sent {
+async fn send_recorded(journal: Arc<Journal>, request: http::Request<WasiBody>, options: Option<RequestOptions>, verdict: Verdict, record: Value, out: Destination) -> Sent {
     use base64::Engine as _;
     use http_body_util::BodyExt;
     use sha2::Digest;
@@ -396,7 +460,7 @@ async fn send_recorded(journal: Arc<Journal>, request: http::Request<WasiBody>, 
     let begin = json!({ "kind": "http", "method": parts.method.as_str(), "url": parts.uri.to_string(), "body_sha256": digest });
     let live = async {
         let request = http::Request::from_parts(parts, whole(body));
-        match send_live(request, options, verdict, record, audit).await {
+        match send_live(request, options, verdict, record, out).await {
             Err(Error::HttpRequestDenied) => json!({ "denied": true }),
             Err(error) => json!({ "error": error.to_string() }),
             Ok((response, io)) => {
@@ -476,10 +540,10 @@ impl WasiHttpHooks for Outbound {
         if let Some(grant) = &verdict.auth {
             record["auth"] = json!(grant.scheme);
         }
-        let audit = self.audit.clone();
+        let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port };
         match self.journal.clone() {
-            Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, audit)),
-            None => Box::new(send_live(request, options, verdict, record, audit)),
+            Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),
+            None => Box::new(send_live(request, options, verdict, record, out)),
         }
     }
 }
