@@ -620,6 +620,33 @@ no Wasm layer (a Linux container image) is refused.
 Logins are read from `NAUTRA_USERNAME` and `NAUTRA_PASSWORD` (a registry
 token works as the password).
 
+## Requirements on Linux
+
+The Linux binaries (x86-64 and arm64) are linked statically and need nothing
+of the system: no root, no capabilities, no KVM, no daemon and no socket to
+one. A host that runs `nautra run` once per execution can check that the
+walls hold before it lets code run:
+
+```bash
+python3 scripts/host-check.py nautra --wasm DIR_WITH_EXAMPLE_GUESTS
+```
+
+It runs the example guests `dial`, `env`, `files` and `spin` the way such a
+host does: a read-write `/workspace`, a read-only directory, no network
+grant, no environment, a deadline and `--audit`. It checks that a
+connection is refused and is in the audit record, that the workload sees no
+environment, that no write lands outside `/workspace`, and that the deadline
+ends a run. With `--unprivileged` it also checks that it runs as a user that
+is not root and holds no capabilities, that `/dev/kvm` cannot be used, and,
+under strace, that no run opens `/dev/kvm` or connects to a Unix socket, and
+that nothing is left running.
+
+CI runs it on `ubuntu-24.04` (x86-64) and `ubuntu-24.04-arm` (arm64), as a
+fresh user that belongs to no other group, with `/dev/kvm` closed to
+everyone but root (`scripts/host-check-unprivileged.sh`). Both
+architectures must produce the same outcome, byte for byte. The release
+workflow runs the same check against the static binaries it ships.
+
 ## Project status
 
 **Pre-alpha.** What is above works and is covered by `scripts/integration.py`
