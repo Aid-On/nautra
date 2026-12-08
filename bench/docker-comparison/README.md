@@ -124,6 +124,32 @@ What changed in Nautra, and why:
 - **A run with no deadline goes to a thread for such runs, one per core.** Before, each went to tokio's blocking pool, which starts a thread whenever none is idle: at 32 at a time, Nautra used 5.9 of 8 cores on Arm and 6.5 on Intel, and lost to `wasmtime serve`. Now there are as many such threads as cores, the most recently idle one takes the next run, and a run that waits 10 ms with every thread busy gets a thread of its own, so a long run with no deadline still holds up no other request (`scripts/integration.py` checks this).
 - Running runs with no deadline on the service's threads with epoch yields instead was measured and not taken: the epoch checks cost more than the threads save (Intel, 32 at a time: 2,725 against 2,993 with the blocking pool).
 
+### Components against components (dc6d6b6)
+
+dc6d6b6 is this change before it was rebased onto the move to Almide 0.70.2 (#30); Nautra was built with Almide 0.70.0, as for e479721.
+
+`[invoke]` now prepares a WASI 0.2 or 0.3 command component once, as it does a module, and gives each request a fresh instance from the same pool. The same `echo.almd` and `hash.almd` were built as command components by Almide 0.71.0-rc1 (`--component` for WASI 0.2; `ALMIDE_COMPONENT_P3=1 … --component --allow-switch ALMIDE_COMPONENT_P3` for WASI 0.3, see `build.sh`), with the body on stdin and the answer on stdout, and run under `[invoke]` beside the module and `wasmtime serve` with its `wasi:http` component. Measured on 2026-12-08 on the same VMs, the HTTP runners only; results in `results-gce-arm-dc6d6b6/` and `results-gce-intel-dc6d6b6/`.
+
+| Runner | Arm, hash | Arm, echo | Intel, hash | Intel, echo |
+| --- | --- | --- | --- | --- |
+| Nautra `[invoke]`, WASI 0.3 component, 25 s deadline | **4,929** (4,877..4,979), c=16 | **54,190** (52,858..56,162), c=32 | **2,975** (2,887..2,987), c=16 | **70,650** (69,843..71,356), c=32 |
+| Nautra `[invoke]`, WASI 0.2 component, 25 s deadline | 4,863 (4,834..4,876), c=32 | 61,032 (60,030..61,226), c=32 | 2,909 (2,846..2,934), c=16 | 75,692 (74,624..76,192), c=32 |
+| Nautra `[invoke]`, WASI 0.1 module, 25 s deadline | 5,042 (4,971..5,069), c=16 | 81,919 (79,507..83,352), c=32 | 3,022 (2,951..3,028), c=16 | 93,563 (92,305..93,867), c=32 |
+| `wasmtime serve`, fresh, 25 s deadline | 3,843 (3,824..3,859), c=16 | 12,940 (12,707..13,048), c=16 | 2,425 (2,259..2,440), c=16 | 15,905 (15,783..16,052), c=16 |
+| `wasmtime serve`, fresh, 25 s deadline, Nautra's pool settings | 4,599 (4,548..4,641), c=32 | 22,641 (21,867..24,550), c=16 | 2,755 (2,702..2,794), c=16 | 23,251 (22,906..23,362), c=32 |
+| Nautra `[invoke]`, WASI 0.3 component, no deadline | **5,690** (5,641..5,734), c=32 | **54,348** (53,832..55,607), c=32 | **4,057** (4,015..4,081), c=16 | **71,047** (69,752..71,426), c=32 |
+| Nautra `[invoke]`, WASI 0.2 component, no deadline | 5,650 (5,625..5,727), c=32 | 56,583 (55,804..59,040), c=32 | 3,957 (3,394..3,970), c=16 | 75,794 (74,441..77,046), c=32 |
+| Nautra `[invoke]`, WASI 0.1 module, no deadline | 5,940 (5,892..5,989), c=32 | 69,121 (68,604..72,249), c=32 | 4,129 (4,061..4,145), c=16 | 94,979 (94,112..95,409), c=32 |
+| `wasmtime serve`, fresh, no deadline | 4,403 (4,397..4,428), c=32 | 12,812 (12,592..13,222), c=16 | 3,156 (3,126..3,181), c=32 | 16,125 (15,958..16,196), c=16 |
+| `wasmtime serve`, fresh, no deadline, Nautra's pool settings | 5,337 (5,271..5,379), c=32 | 23,055 (22,491..23,925), c=16 | 3,752 (3,700..3,764), c=16 | 23,778 (23,373..24,060), c=32 |
+
+One request at a time, p50 (ms): hash, WASI 0.3 component 1.50 (Arm) and 1.51 (Intel) with the deadline, 1.21 and 1.16 without; `wasmtime serve` 1.72 and 1.93 with it, 1.42 and 1.46 without. echo, WASI 0.3 component 0.14 and 0.12 with it, 0.12 and 0.11 without; `wasmtime serve` 0.33 and 0.30, 0.32 and 0.28.
+
+- **A component under Nautra serves more than `wasmtime serve` on both workloads and both machines.** hash, WASI 0.3, with the deadline: 28% more on Arm (4,929 against 3,843) and 23% more on Intel (2,975 against 2,425); without: 29% more on both (5,690 against 4,403; 4,057 against 3,156). echo: 4.2 times on Arm (54,190 against 12,940) and 4.4 times on Intel (70,650 against 15,905). No range overlaps.
+- **Against `wasmtime serve` with Nautra's pool settings** the lead on hash is 7 to 8% (4,929 against 4,599 and 2,975 against 2,755 with the deadline; 5,690 against 5,337 and 4,057 against 3,752 without), with no overlap; the WASI 0.2 component with no deadline on Intel overlaps it (3,394..3,970 against 3,700..3,764).
+- **The component is a little slower than the module**: on hash 1 to 4%, on echo 21 to 34% (Arm, 54,190 against 81,919 with the deadline). Instantiating a component (three core modules, its resource table and the WASI 0.3 task machinery) costs more than one module, and that shows where the run itself is short.
+- **Memory** after the hash sweep: WASI 0.3 component 39 MiB (Arm) and 46 (Intel) with the deadline, 61 and 57 without, as for the module.
+
 ## What is compared
 
 - **The same source.** Each program in `src/` is built as wasm for Nautra and `wasmtime run`, and as a static Linux binary (musl) in a `FROM scratch` image for the containers, all with Almide 0.71.0-rc1. `web_echo.almd` and `web_hash.almd` are the same two programs as `wasi:http` handlers (WASI 0.3 components), because `wasmtime serve` takes only HTTP components. `hash` computes SHA-256 with Almide's `hash` module, compiled into the guest.
@@ -156,6 +182,8 @@ For the comparison with every runner, on the VM: install `crun runc hyperfine wr
 
 | Folder | Machine | Nautra |
 | --- | --- | --- |
+| `results-gce-arm-dc6d6b6/` | GCE t2a-standard-8 | dc6d6b6, echo and hash also as WASI 0.2 and 0.3 command components under `[invoke]` |
+| `results-gce-intel-dc6d6b6/` | GCE n2-standard-8 | dc6d6b6, echo and hash also as WASI 0.2 and 0.3 command components under `[invoke]` |
 | `results-gce-arm-e479721/` | GCE t2a-standard-8 | e479721, the HTTP runners only, with `wasmtime serve` given the same deadline and the same pool settings |
 | `results-gce-intel-e479721/` | GCE n2-standard-8 | e479721, the HTTP runners only, with `wasmtime serve` given the same deadline and the same pool settings |
 | `results-gce-arm-baselines/` | GCE t2a-standard-8 | main at f9c050c, guests by Almide 0.71.0-rc1, against wasmtime, crun, runc and Docker (the numbers above) |
