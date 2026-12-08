@@ -8,7 +8,8 @@ change in direction.
 ADR-0001 is the foundation; ADR-0002 is how agents run here and the order
 that work is done in; ADR-0003 is hosted agent platforms and publishing
 tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
-what a scheme is.
+what a scheme is; ADR-0005 is the permissions an Almide artifact declares,
+and how a run is compared with them.
 
 ## Layout
 
@@ -30,6 +31,7 @@ what a scheme is.
 | `src/engine.almd` | every `@extern` into the native side |
 | `native/engine.rs` | one run applied to wasmtime; the guest's view of the host, built from the request |
 | `native/engine/outbound.rs` | outbound `wasi:http`: destinations, secrets, requests authenticated as the host, the audit record |
+| `native/engine/resolve.rs` | where a granted name leads: each address it resolves to checked against the refused ranges, and the connection made to that address; the `NAUTRA_TEST_RESOLVE` test hook |
 | `native/engine/auth.rs` | starts nautra once more to say how a request is authenticated, and asks it over a pipe |
 | `native/engine/journal.rs` | `--record`: the exchanges of a run, replayed or resumed |
 | `native/engine/native.rs` | starts nautra once more for a native tool or check and collects its output |

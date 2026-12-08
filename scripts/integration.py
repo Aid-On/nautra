@@ -271,6 +271,99 @@ def secret_checks(n, wasm, work):
     expect("no name is looked up with no grant", not decided(bare, "lookup", "allow"), bare.read_text())
 
 
+def counting(address="127.0.0.1", port=0):
+    """A TCP port on loopback that counts the connections made to it and closes each."""
+    server = socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET)
+    server.bind((address, port))
+    server.listen()
+    seen = []
+
+    def accept():
+        while True:
+            peer, _ = server.accept()
+            seen.append(1)
+            peer.close()
+
+    threading.Thread(target=accept, daemon=True).start()
+    return server.getsockname()[1], seen
+
+
+def resolution_checks(n, wasm, work):
+    """Where a granted name may lead. Every address a name resolves to is
+    checked against the ranges `public` leaves out, and a connection is made
+    to a checked address only: an address in those ranges is reached when it
+    is granted as itself, never through a name. NAUTRA_TEST_RESOLVE is a test
+    hook (native/engine/resolve.rs) that answers for a name in place of DNS:
+    `NAME=ANSWER|ANSWER…`, the first lookup getting the first answer and the
+    last one repeating."""
+    port = listener()
+    audit = work / "resolved.jsonl"
+    records = lambda: audit.read_text() if audit.exists() else "no audit file"
+
+    # The system's own answer for localhost is this machine.
+    check("a granted name that resolves to this machine is not connected to", n("run", "--allow-net", f"localhost:{port}", "--audit", audit, wasm("dial"), "localhost", port), 1, err="localhost")
+    expect("the address a name was refused is recorded", decided(audit, "lookup", "deny", name="localhost", address="127.0.0.1"), records())
+    check("outbound http to a name that resolves to this machine is refused", n("run", "--allow-net", f"localhost:{port}", "--audit", audit, wasm("fetch"), f"http://localhost:{port}/"), 1, err="denied")
+    expect("the refused request is recorded with the addresses", any(
+        r.get("kind") == "http" and r.get("decision") == "deny" and r.get("host") == "localhost" and "127.0.0.1" in r.get("addresses", [])
+        for r in map(json.loads, audit.read_text().splitlines())), records())
+
+    inward = [
+        ("this machine", "127.0.0.1"),
+        ("a private network", "10.1.2.3"),
+        ("a private network", "192.168.1.1"),
+        ("cloud metadata", "169.254.169.254"),
+        ("IPv6 loopback", "::1"),
+        ("IPv6 unique local", "fc00::1"),
+        ("IPv6 link-local", "fe80::1"),
+        ("cloud metadata over IPv6", "fd00:ec2::254"),
+        ("this machine written as IPv6", "::ffff:127.0.0.1"),
+        ("the unspecified address", "0.0.0.0"),
+        ("the IPv6 unspecified address", "::"),
+    ]
+    for i, (where, address) in enumerate(inward):
+        hook = {"NAUTRA_TEST_RESOLVE": f"inward.test={address}"}
+        written = address  # as Rust writes it; Python before 3.13 writes ::ffff:7f00:1
+        each = work / f"inward-{i}.jsonl"
+        got = n("run", "--allow-net", "inward.test:80", "--audit", each, wasm("fetch"), "http://inward.test/", env=hook)
+        check(f"outbound http to a name that resolves to {where} ({address}) is refused", got, 1, err="denied")
+        expect(f"the refused request to {address} is recorded", decided(each, "http", "deny", host="inward.test", addresses=[written]), each.read_text() if each.exists() else "no audit file")
+        got = n("run", "--allow-net", "inward.test:80", "--audit", each, wasm("dial"), "inward.test", 80, env=hook)
+        check(f"a socket is not told a name resolves to {where} ({address})", got, 1, err="inward.test")
+        expect(f"the address {address} left out of a lookup is recorded", decided(each, "lookup", "deny", name="inward.test", address=written), each.read_text() if each.exists() else "no audit file")
+
+    # Granted as itself, an address is reached through a name as well.
+    hook = {"NAUTRA_TEST_RESOLVE": "inward.test=127.0.0.1"}
+    check("a name leads to an address that is granted as itself", n("run", "--allow-net", f"inward.test:{port}", "--allow-net", f"127.0.0.1:{port}", wasm("fetch"), f"http://inward.test:{port}/", env=hook), 0, out="characters")
+    check("an address granted on one port is not reached through a name on another", n("run", "--allow-net", "inward.test", "--allow-net", "127.0.0.1:9", wasm("fetch"), f"http://inward.test:{port}/", env=hook), 1, err="denied")
+
+    # A name whose answer changes. The run resolves the granted name once
+    # before it starts (for sockets) and once for the request, and gets
+    # 127.0.0.1, granted as itself; any third lookup would answer ::1, where
+    # a port with the same number counts what reaches it. The request is
+    # answered at 127.0.0.1, the address that was checked, and nothing
+    # reaches ::1.
+    rebound = work / "rebound.jsonl"
+    try:
+        _, unchecked = counting("::1", port)
+    except OSError as error:
+        print(f"skip  a name whose answer changes, over http (no IPv6 loopback: {error})")
+    else:
+        hook = {"NAUTRA_TEST_RESOLVE": "rebind.test=127.0.0.1|127.0.0.1|::1"}
+        got = n("run", "--allow-net", f"rebind.test:{port}", "--allow-net", f"127.0.0.1:{port}", "--audit", rebound, wasm("fetch"), f"http://rebind.test:{port}/", env=hook)
+        check("a request to a name whose answer changes is answered", got, 0, out="characters")
+        expect("the request is connected to the address that was checked", decided(rebound, "http", "allow", host="rebind.test", address="127.0.0.1"), rebound.read_text() if rebound.exists() else "no audit file")
+        expect("a name whose answer changes never reaches an unchecked address over http", not unchecked, f"{len(unchecked)} connection(s) reached ::1")
+    # Sockets: the name is granted at what it resolved to before the run; a
+    # later answer pointing inward is not passed on, and the address is not
+    # opened by the name.
+    door, seen = counting()
+    hook = {"NAUTRA_TEST_RESOLVE": "rebind.test=1.1.1.1|127.0.0.1"}
+    check("a lookup whose answer turns inward is not passed on", n("run", "--allow-net", f"rebind.test:{door}", "--audit", rebound, wasm("dial"), "rebind.test", door, env=hook), 1, err="rebind.test")
+    check("the address a name turned to is not opened by the name", n("run", "--allow-net", f"rebind.test:{door}", wasm("dial"), "127.0.0.1", door, env=hook), 1, err="permission denied")
+    expect("a name whose answer changes never reaches an unchecked address over a socket", not seen, f"{len(seen)} connection(s) reached 127.0.0.1")
+
+
 def aws_signature(secret, method, host, path, query, headers, body, signed_names, stamp, region, service):
     """AWS Signature Version 4 of one request, worked out here with hashlib and
     hmac alone: what a service computes to check the signature it was sent."""
@@ -1259,7 +1352,10 @@ def run_checks(n, work):
     check("granted destination connects", dial("--allow-net", f"127.0.0.1:{port}"), 0, out="connected")
     check("another port stays closed", dial("--allow-net", "127.0.0.1:9"), 1, err="permission denied")
     check("another host stays closed", dial("--allow-net", f"192.0.2.1:{port}"), 1, err="permission denied")
-    check("a name is granted by what it resolves to", n("run", "--allow-net", f"localhost:{port}", wasm("dial"), "localhost", port), 0, out="connected")
+    check("a name does not reach this machine on its own", n("run", "--allow-net", f"localhost:{port}", wasm("dial"), "localhost", port), 1, err="localhost")
+    check("a name reaches this machine where the address is granted too", n("run", "--allow-net", f"localhost:{port}", "--allow-net", f"127.0.0.1:{port}", wasm("dial"), "localhost", port), 0, out="connected")
+    check("a range grants the addresses in it", dial("--allow-net", f"127.0.0.0/8:{port}"), 0, out="connected")
+    check("a range is held to its port", dial("--allow-net", "127.0.0.0/8:9"), 1, err="permission denied")
     check("* opens every destination", dial("--allow-net", "*"), 0, out="connected")
 
     # `public` is every address but this machine, the networks around it and
@@ -1281,7 +1377,7 @@ def run_checks(n, work):
     asked = work / "lookup.jsonl"
     check("a name that was not granted is not looked up", n("run", "--allow-net", f"127.0.0.1:{port}", "--audit", asked, wasm("dial"), "elsewhere.example", port), 1, err="elsewhere.example")
     expect("the refused lookup is recorded", decided(asked, "lookup", "deny", name="elsewhere.example"), asked.read_text() if asked.exists() else "no record")
-    check("a granted name is looked up, however it is written", n("run", "--allow-net", f"localhost:{port}", "--audit", asked, wasm("dial"), "LOCALHOST.", port), 0, out="connected")
+    check("a granted name is looked up, however it is written", n("run", "--allow-net", f"localhost:{port}", "--allow-net", f"127.0.0.1:{port}", "--audit", asked, wasm("dial"), "LOCALHOST.", port), 0, out="connected")
     expect("the lookup that was let through is recorded", decided(asked, "lookup", "allow", name="LOCALHOST."), asked.read_text())
     check("a grant by port lets any name be looked up", n("run", "--allow-net", f"*:{port}", wasm("dial"), "localhost", port), 0, out="connected")
 
@@ -1292,6 +1388,8 @@ def run_checks(n, work):
     check("outbound http on another port is refused", get(f"http://127.0.0.1:{port}/", "--allow-net", "127.0.0.1:9"), 1, err="denied")
     check("outbound http is granted by the name in the URL", get(f"http://127.0.0.1:{port}/", "--allow-net", f"localhost:{port}"), 1, err="denied")
     check("public opens sockets, and no outbound http", get("http://example.com/", "--allow-net", "public"), 1, err="denied")
+    check("outbound http to an address is granted by a range that holds it", get(f"http://127.0.0.1:{port}/", "--allow-net", f"127.0.0.0/8:{port}"), 0, out="characters")
+    resolution_checks(n, wasm, work)
 
     # HTTP in: a service is published where -p says, and nowhere otherwise.
     check("a service needs -p", n("run", wasm("web")), 125, err="publish it with -p")

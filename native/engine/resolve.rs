@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Where a granted name leads, and the connection made to it.
+//!
+//! A destination granted by name is reached at whatever the name resolves
+//! to, and that answer is somebody else's: a name can point at this machine,
+//! at the network around it, or at the link-local address where a cloud
+//! keeps its instance credentials. So every address a name resolves to is
+//! checked against the ranges the request refuses (`net.refused`, which is
+//! `grants.NOT_PUBLIC`, decided in Almide) before anything is connected to
+//! it, and what is connected to is that checked address: the name is never
+//! handed to code that would look it up again, so a second answer
+//! (DNS rebinding) reaches nothing that was not checked. An address in a
+//! refused range is reached only when the run grants it as itself: the
+//! address, a range that holds it, or `*`.
+//!
+//! For tests only, `NAUTRA_TEST_RESOLVE` answers for names instead of the
+//! system's resolver (see `hooked`). It is read from nautra's own
+//! environment, which a workload never sets, and what it answers is checked
+//! like any other answer, so it can open nothing a real answer could not.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::pin::Pin;
+use std::sync::{Arc, LazyLock, Mutex};
+use std::task::{ready, Context, Poll};
+use std::time::Duration;
+
+use hyper::body::{Body, Bytes, Frame, SizeHint};
+use serde_json::Value;
+use wasmtime_wasi_http::{Error, RequestOptions};
+
+use super::{address_rule, NetRule, Range};
+
+/// What the addresses a name resolves to are held to.
+pub(super) struct Reach {
+    /// Ranges a name may not lead into.
+    refused: Vec<Range>,
+    /// The grants written as addresses (`*`, an address, a range): what may
+    /// be reached inside `refused` all the same.
+    explicit: Vec<NetRule>,
+}
+
+impl Reach {
+    /// From the request's `net`. An entry that cannot be read opens nothing;
+    /// the run was already refused for it when its sockets were set up.
+    pub(super) fn of(net: &Value) -> Arc<Reach> {
+        let explicit = match net["mode"].as_str().unwrap_or("none") {
+            "all" => vec![NetRule { to: None, port: None, except: Vec::new() }],
+            "list" => net["allow"].as_array().into_iter().flatten().filter_map(|entry| address_rule(entry).ok().flatten()).collect(),
+            _ => Vec::new(),
+        };
+        let refused = net["refused"].as_array().into_iter().flatten().filter_map(|range| Range::of(range.as_str()?).ok()).collect();
+        Arc::new(Reach { refused, explicit })
+    }
+
+    /// The refused range `ip` is in, if it is in one.
+    pub(super) fn refusing(&self, ip: IpAddr) -> Option<&Range> {
+        let ip = ip.to_canonical();
+        self.refused.iter().find(|range| range.holds(ip))
+    }
+
+    /// Whether a name may lead to `ip` on `port` (`None`: on some port): it is
+    /// outside every refused range, or a grant names it as an address.
+    pub(super) fn admits(&self, ip: IpAddr, port: Option<u16>) -> bool {
+        self.refusing(ip).is_none() || self.explicit.iter().any(|rule| rule.covers(ip, port))
+    }
+}
+
+/// A name as it is compared: without case, and without the root's dot.
+fn plain(name: &str) -> String {
+    name.trim_end_matches('.').to_ascii_lowercase()
+}
+
+/// Test hook. `NAUTRA_TEST_RESOLVE=NAME=ANSWER[|ANSWER…][;NAME=…]`, each
+/// ANSWER a comma-separated list of addresses, answers for NAME in place of
+/// the system's resolver: the first lookup of NAME in this process gets the
+/// first ANSWER, the next the next, and the last repeats. It exists so that
+/// the integration suite can make a name resolve to loopback, a private
+/// address, cloud metadata or a changing answer without any DNS; it is not a
+/// setting, and nothing but a test sets it.
+static ANSWERS: LazyLock<HashMap<String, Vec<Vec<IpAddr>>>> = LazyLock::new(|| {
+    let mut answers = HashMap::new();
+    for entry in std::env::var("NAUTRA_TEST_RESOLVE").unwrap_or_default().split(';') {
+        let Some((name, written)) = entry.split_once('=') else { continue };
+        let sequence: Option<Vec<Vec<IpAddr>>> =
+            written.split('|').map(|answer| answer.split(',').map(|ip| ip.trim().parse().ok()).collect()).collect();
+        if let Some(sequence) = sequence.filter(|sequence| !sequence.is_empty()) {
+            answers.insert(plain(name), sequence);
+        }
+    }
+    answers
+});
+
+static ASKED: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The test hook's answer for `name`, when it has one.
+pub(super) fn hooked(name: &str) -> Option<Vec<IpAddr>> {
+    let name = plain(name);
+    let sequence = ANSWERS.get(&name)?;
+    let mut asked = ASKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let count = asked.entry(name).or_insert(0);
+    let answer = sequence[(*count).min(sequence.len() - 1)].clone();
+    *count += 1;
+    Some(answer)
+}
+
+fn literal(host: &str) -> Option<IpAddr> {
+    host.trim_start_matches('[').trim_end_matches(']').parse().ok()
+}
+
+/// Every address `host` resolves to, now, on this thread.
+pub(super) fn resolve_now(host: &str) -> io::Result<Vec<IpAddr>> {
+    if let Some(ip) = literal(host).map(|ip| vec![ip]).or_else(|| hooked(host)) {
+        return Ok(ip);
+    }
+    Ok((host, 0).to_socket_addrs()?.map(|addr| addr.ip()).collect())
+}
+
+/// Every address `host` resolves to.
+pub(super) async fn resolve(host: &str) -> io::Result<Vec<IpAddr>> {
+    if let Some(ip) = literal(host).map(|ip| vec![ip]).or_else(|| hooked(host)) {
+        return Ok(ip);
+    }
+    Ok(tokio::net::lookup_host((host, 0)).await?.map(|addr| addr.ip()).collect())
+}
+
+type Sent = (http::Response<Incoming>, Box<dyn Future<Output = Result<(), Error>> + Send>);
+
+/// Sends `request` over a connection to one of `addresses`, tried in order,
+/// and never to the name in its URL, which is used only for TLS: the server
+/// name asked for and the certificate checked. Returns the response, the
+/// future that drives the connection, and the address it was made to.
+///
+/// Adapted from wasmtime-wasi-http's `default_send_request` (Apache-2.0 WITH
+/// LLVM-exception), which connects by name; the timeouts mean the same.
+pub(super) async fn send(
+    mut request: http::Request<wasmtime_wasi_http::WasiBody>,
+    options: Option<RequestOptions>,
+    addresses: &[IpAddr],
+    port: u16,
+) -> Result<(Sent, SocketAddr), Error> {
+    use tokio::net::TcpStream;
+    let connect_timeout = options.and_then(|o| o.connect_timeout).unwrap_or(Duration::from_secs(600));
+    let first_byte_timeout = options.and_then(|o| o.first_byte_timeout).unwrap_or(Duration::from_secs(600));
+    let between_bytes_timeout = options.and_then(|o| o.between_bytes_timeout).unwrap_or(Duration::from_secs(600)).max(Duration::new(0, 1));
+    let use_tls = request.uri().scheme() == Some(&http::uri::Scheme::HTTPS);
+    let host = request.uri().host().unwrap_or("").to_owned();
+
+    let mut connected = None;
+    let mut last = Error::DestinationNotFound;
+    for ip in addresses {
+        let addr = SocketAddr::new(*ip, port);
+        match tokio::time::timeout(connect_timeout, TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                connected = Some((stream, addr));
+                break;
+            }
+            Ok(Err(error)) => last = Error::Connect(error),
+            Err(_) => last = Error::ConnectionTimeout,
+        }
+    }
+    let Some((stream, addr)) = connected else { return Err(last) };
+
+    let stream: Box<dyn Stream> = if use_tls {
+        let name = match literal(&host) {
+            Some(ip) => rustls::pki_types::ServerName::from(ip),
+            None => rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| Error::HttpRequestUriInvalid)?,
+        };
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map_err(|error| Error::Tls(io::Error::other(error)))?
+            .with_root_certificates(rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.into() })
+            .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        Box::new(connector.connect(name, stream).await.map_err(Error::Tls)?)
+    } else {
+        Box::new(stream)
+    };
+    let (mut sender, conn) = tokio::time::timeout(
+        connect_timeout,
+        hyper::client::conn::http1::Builder::new().handshake(wasmtime_wasi_http::io::TokioIo::new(stream)),
+    )
+    .await
+    .map_err(|_| Error::ConnectionTimeout)??;
+
+    // The request line carries the path only; the scheme and the authority
+    // are for a proxy.
+    *request.uri_mut() = http::Uri::builder()
+        .path_and_query(request.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/"))
+        .build()
+        .map_err(|_| Error::HttpRequestUriInvalid)?;
+
+    let send = async move {
+        let response = tokio::time::timeout(first_byte_timeout, sender.send_request(request))
+            .await
+            .map_err(|_| Error::ConnectionReadTimeout)?
+            .map_err(Error::from)?;
+        let mut timeout = tokio::time::interval(between_bytes_timeout);
+        timeout.reset();
+        Ok::<_, Error>(response.map(|incoming| Incoming { incoming, timeout }))
+    };
+    let mut send = std::pin::pin!(send);
+    let mut conn = Some(conn);
+    // Waits for the response while driving the connection's I/O.
+    let response = std::future::poll_fn(|cx| match send.as_mut().poll(cx) {
+        Poll::Ready(result) => Poll::Ready(result),
+        Poll::Pending => {
+            let Some(fut) = conn.as_mut() else { return Poll::Pending };
+            let done = ready!(Pin::new(fut).poll(cx));
+            conn = None;
+            match done {
+                Ok(()) => send.as_mut().poll(cx),
+                Err(error) => Poll::Ready(Err(Error::from(error))),
+            }
+        }
+    })
+    .await?;
+    let io = async move {
+        let Some(conn) = conn.take() else { return Ok(()) };
+        conn.await.map_err(|error| if error.is_timeout() { Error::HttpResponseTimeout } else { error.into() })
+    };
+    Ok(((response, Box::new(io)), addr))
+}
+
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin + 'static {}
+impl<T> Stream for T where T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin + 'static {}
+
+/// A response body that fails when nothing arrives for the time between
+/// bytes the request allows.
+pub(super) struct Incoming {
+    incoming: hyper::body::Incoming,
+    timeout: tokio::time::Interval,
+}
+
+impl Body for Incoming {
+    type Data = Bytes;
+    type Error = Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Error>>> {
+        match Pin::new(&mut self.incoming).poll_frame(cx) {
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(if error.is_timeout() { Error::HttpResponseTimeout } else { Error::from(error) }))),
+            Poll::Ready(Some(Ok(frame))) => {
+                self.timeout.reset();
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Pending => {
+                ready!(self.timeout.poll_tick(cx));
+                Poll::Ready(Some(Err(Error::ConnectionReadTimeout)))
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.incoming.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.incoming.size_hint()
+    }
+}
