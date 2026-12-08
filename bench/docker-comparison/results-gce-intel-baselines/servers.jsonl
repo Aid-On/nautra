@@ -1,0 +1,16 @@
+{"runner": "nautra-invoke", "wl": "echo", "idle_rss_mib": 22}
+{"runner": "nautra-p", "wl": "echo", "idle_rss_mib": 29}
+{"runner": "wasmtime-serve-fresh", "wl": "echo", "idle_rss_mib": 36}
+{"runner": "wasmtime-serve-reuse", "wl": "echo", "idle_rss_mib": 37}
+{"runner": "nautra-invoke", "wl": "echo", "peak_rss_mib": 32}
+{"runner": "nautra-p", "wl": "echo", "peak_rss_mib": 33}
+{"runner": "wasmtime-serve-fresh", "wl": "echo", "peak_rss_mib": 40}
+{"runner": "wasmtime-serve-reuse", "wl": "echo", "peak_rss_mib": 43}
+{"runner": "nautra-invoke", "wl": "hash", "idle_rss_mib": 23}
+{"runner": "nautra-p", "wl": "hash", "idle_rss_mib": 29}
+{"runner": "wasmtime-serve-fresh", "wl": "hash", "idle_rss_mib": 37}
+{"runner": "wasmtime-serve-reuse", "wl": "hash", "idle_rss_mib": 36}
+{"runner": "nautra-invoke", "wl": "hash", "peak_rss_mib": 83}
+{"runner": "nautra-p", "wl": "hash", "peak_rss_mib": 54}
+{"runner": "wasmtime-serve-fresh", "wl": "hash", "peak_rss_mib": 55}
+{"runner": "wasmtime-serve-reuse", "wl": "hash", "peak_rss_mib": 73}

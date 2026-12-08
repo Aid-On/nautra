@@ -1,0 +1,123 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# Nautra against the strongest baselines found, every point repeated. Runs on
+# the VM itself as root (not in a container), so that crun and runc can be
+# called directly. Needs: nautra and wasmtime on PATH, crun, runc, docker,
+# hyperfine, wrk, curl, python3; the built programs in /w (out/ of build.sh)
+# and the nb-*:native images loaded into Docker.
+#
+#   baselines.sh RESULTS_DIR
+#   REPS (default 5) repetitions of every point; SECS (default 5) per wrk run.
+set -euo pipefail
+R="$(realpath -m "${1:-results}")"
+REPS="${REPS:-5}"
+SECS="${SECS:-5}"
+CS="${CS:-1 2 4 8 16 32}"
+W=/w
+mkdir -p "$R" /b
+cd "$W"
+
+{
+  echo "$(lscpu | sed -n 's/^Model name: *//p' | head -1), $(nproc) CPUs, $(free -g | awk '/Mem:/{print $2}') GiB"
+  echo "$(. /etc/os-release; echo "$PRETTY_NAME"), kernel $(uname -r), $(uname -m)"
+  nautra --version; wasmtime --version; crun --version | head -1; runc --version | head -1
+  docker --version; hyperfine --version; { wrk -v 2>&1 || true; } | head -1
+} > "$R/machine.txt"
+cat "$R/machine.txt"
+
+# The bodies: 3 bytes for echo, 64 KiB for hash, and the answer each must give.
+printf abc > /tmp/body-echo
+python3 -c 'import base64, random; random.seed(1); print(base64.b64encode(random.randbytes(49152)).decode(), end="")' > /tmp/body-hash
+EXPECT_echo="got 3 chars"
+EXPECT_hash="sha256 $(sha256sum /tmp/body-hash | cut -d' ' -f1) of 65536 chars"
+
+# One OCI bundle per program, unpacked from the same FROM scratch image that
+# docker runs: the rootfs read-only, the default namespaces of `crun spec`
+# (its own network namespace with no network, as `--network none`).
+for p in hello echo hash; do
+  rm -rf "/b/$p"; mkdir -p "/b/$p/rootfs"
+  id=$(docker create "nb-$p:native"); docker export "$id" | tar -x -C "/b/$p/rootfs"; docker rm "$id" >/dev/null
+  (cd "/b/$p" && crun spec)
+  python3 - "/b/$p/config.json" <<'PY'
+import json, sys
+p = sys.argv[1]; c = json.load(open(p))
+c["process"]["args"] = ["/app"]; c["process"]["terminal"] = False; c["root"]["readonly"] = True
+json.dump(c, open(p, "w"), indent=1)
+PY
+done
+echo hi | crun run --bundle /b/hello nb-check; echo abc | runc run --bundle /b/echo nb-check
+
+echo "== 1. start, print one line, exit ($REPS x)"
+wasmtime compile "$W/hello.wasm" -o /tmp/hello.cwasm
+for r in $(seq "$REPS"); do
+  hyperfine -N --style basic --warmup 5 --runs 100 --export-json "$R/start-wasm-$r.json" \
+    -n native "$W/hello.linux" \
+    -n nautra "nautra run $W/hello.wasm" \
+    -n wasmtime "wasmtime run $W/hello.wasm" \
+    -n wasmtime-precompiled "wasmtime run --allow-precompiled /tmp/hello.cwasm"
+  # $$ is the pid of the shell hyperfine starts, a fresh container name each run.
+  hyperfine --style basic --warmup 3 --runs 60 --export-json "$R/start-oci-$r.json" \
+    -n crun 'crun run --bundle /b/hello nb-$$' \
+    -n runc 'runc run --bundle /b/hello nb-$$'
+  hyperfine --style basic --warmup 3 --runs 30 --export-json "$R/start-docker-$r.json" \
+    -n docker-run 'docker run --rm --network none nb-hello:native'
+done
+
+echo "== 2. CPU: 300 million rounds of xorshift64 ($REPS x)"
+for r in $(seq "$REPS"); do
+  hyperfine -N --style basic --warmup 1 --runs 3 --export-json "$R/cpu-$r.json" \
+    -n native "$W/mix.linux 300000000" \
+    -n nautra "nautra run $W/mix.wasm 300000000" \
+    -n wasmtime "wasmtime run $W/mix.wasm 300000000"
+done
+
+echo "== 3. throughput: c = $CS, $REPS x"
+rss() { awk -v k="$2" '$1 == k":" {print int($2 / 1024)}' "/proc/$1/status"; }
+wait_up() { for _ in $(seq 100); do curl -s -o /dev/null --data-binary x "$1" && return 0; sleep 0.1; done; echo "not up: $1"; exit 1; }
+: > "$R/sweep.jsonl"; : > "$R/servers.jsonl"
+for wl in echo hash; do
+  body=/tmp/body-$wl; expect_var=EXPECT_$wl; expect="${!expect_var}"
+  sed "s|/w/echo.wasm|$W/$wl.wasm|" "$W/invoke.toml" > "/tmp/invoke-$wl.toml"
+  nautra run -f "/tmp/invoke-$wl.toml" > "$R/nautra-invoke-$wl.log" 2>&1 & P_INVOKE=$!
+  nautra run -p 127.0.0.1:8081 "$W/web_$wl.wasm" > "$R/nautra-p-$wl.log" 2>&1 & P_NP=$!
+  # A fresh instance for every request, as [invoke] does.
+  wasmtime serve -Scli --addr 127.0.0.1:8090 --max-instance-reuse-count 1 "$W/web_$wl.wasm" > "$R/wasmtime-fresh-$wl.log" 2>&1 & P_WF=$!
+  # wasmtime's default for a WASI 0.3 component: an instance takes up to 128
+  # requests, 16 at once.
+  wasmtime serve -Scli --addr 127.0.0.1:8091 "$W/web_$wl.wasm" > "$R/wasmtime-reuse-$wl.log" 2>&1 & P_WR=$!
+  docker run -d -i --network none --name "nb-warm-$wl" "nb-$wl:native" > /dev/null
+  for u in 8080 8081 8090 8091; do wait_up "http://127.0.0.1:$u/"; done
+  for s in "nautra-invoke $P_INVOKE" "nautra-p $P_NP" "wasmtime-serve-fresh $P_WF" "wasmtime-serve-reuse $P_WR"; do
+    set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"idle_rss_mib\": $(rss $2 VmRSS)}" >> "$R/servers.jsonl"
+  done
+  for r in $(seq "$REPS"); do
+    for c in $CS; do
+      point() { printf '%s %s c=%s rep %s: ' "$1" "$wl" "$c" "$r"; shift; python3 "$W/sweep.py" "$@" | tee /tmp/point; \
+                sed "s/^{/{\"runner\": \"$RUNNER\", \"wl\": \"$wl\", \"rep\": $r, /" /tmp/point >> "$R/sweep.jsonl"; }
+      RUNNER=nautra-invoke;        point $RUNNER http http://127.0.0.1:8080/ "$body" "$c" "$SECS" "$expect"
+      RUNNER=nautra-p;             point $RUNNER http http://127.0.0.1:8081/ "$body" "$c" "$SECS" "$expect"
+      RUNNER=wasmtime-serve-fresh; point $RUNNER http http://127.0.0.1:8090/ "$body" "$c" "$SECS" "$expect"
+      RUNNER=wasmtime-serve-reuse; point $RUNNER http http://127.0.0.1:8091/ "$body" "$c" "$SECS" "$expect"
+      RUNNER=crun;        point $RUNNER proc crun "$wl" "$body" "$c" $((c * 8 > 60 ? c * 8 : 60)) "$expect"
+      RUNNER=runc;        point $RUNNER proc runc "$wl" "$body" "$c" $((c * 8 > 60 ? c * 8 : 60)) "$expect"
+      RUNNER=docker-exec; point $RUNNER proc docker-exec "$wl" "$body" "$c" $((c * 4 > 60 ? c * 4 : 60)) "$expect"
+      RUNNER=docker-run;  point $RUNNER proc docker-run "$wl" "$body" "$c" $((c * 2 > 30 ? c * 2 : 30)) "$expect"
+    done
+  done
+  for s in "nautra-invoke $P_INVOKE" "nautra-p $P_NP" "wasmtime-serve-fresh $P_WF" "wasmtime-serve-reuse $P_WR"; do
+    set -- $s; echo "{\"runner\": \"$1\", \"wl\": \"$wl\", \"peak_rss_mib\": $(rss $2 VmHWM)}" >> "$R/servers.jsonl"
+  done
+  kill $P_INVOKE $P_NP $P_WF $P_WR; wait $P_INVOKE $P_NP $P_WF $P_WR 2>/dev/null || true
+  docker rm -f "nb-warm-$wl" > /dev/null
+done
+
+echo "== 4. 50 idle instances held open at once ($REPS x)"
+: > "$R/density.jsonl"
+for r in $(seq "$REPS"); do
+  for k in nautra wasmtime crun runc docker; do
+    python3 "$W/density.py" $k 50 | tee /tmp/d | head -1
+    tail -1 /tmp/d | sed "s/^{/{\"rep\": $r, /" >> "$R/density.jsonl"
+  done
+done
+
+python3 "$W/summarize.py" "$R" | tee "$R/summary.md"

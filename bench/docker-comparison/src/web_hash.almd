@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// hash as a wasi:http handler, for `wasmtime serve` and `nautra run -p`.
+import http
+import hash
+
+fn handle(req: HttpRequest) -> HttpResponse = {
+  let input = http.body(req)
+  http.response(200, "sha256 ${hash.sha256_hex(bytes.from_string(input))} of ${string.len(input)} chars\n")
+}
+
+effect fn main() -> Unit = http.serve(8080, handle)!
