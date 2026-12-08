@@ -129,8 +129,8 @@ fn printable(s: String) -> String = string.filter(s, (c) => {
 
 local fn admits(g: grants.Grants, destination: String) -> Bool = match grants.parse_net(destination) {
   err(_) => true,
-  ok(want) => g.net_all or list.any(g.net, (rule) =>
-    (rule.host == "*" or rule.host == grants.PUBLIC or rule.host == want.host) and (rule.port == 0 or rule.port == want.port)),
+  ok(want) => list.any(g.net, (rule) =>
+    (rule.host == grants.PUBLIC or rule.host == want.host) and (rule.port == 0 or rule.port == want.port)),
 }
 
 // The grants an image asks for that this run does not give, each spelled as
@@ -206,10 +206,10 @@ test "what an image wants and was not given is named as an option" {
   let g = {
     ...grants.nothing(),
     mounts: [grants.Mount { host: ".", guest: "/data", readonly: false }],
-    net: [grants.NetRule { host: "*", port: 443 }],
+    net: [grants.NetRule { host: grants.PUBLIC, port: 443 }],
   }
   assert_eq(ungranted(c, g), ["-v <dir>:/cache", "--allow-net db:5432", "-e TOKEN"])
-  assert_eq(ungranted(c, { ...g, net_all: true, env: [grants.EnvGrant { name: "TOKEN", value: none }] }), ["-v <dir>:/cache"])
+  assert_eq(ungranted(c, { ...g, net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "TOKEN", value: none }] }), ["-v <dir>:/cache"])
 }
 
 test "text from an image cannot carry control characters" {

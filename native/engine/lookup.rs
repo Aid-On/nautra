@@ -37,7 +37,7 @@ pub(super) struct Lookups {
 impl Lookups {
     pub(super) fn of(request: &Value, reach: Arc<Reach>, audit: Option<Arc<Audit>>) -> Arc<Lookups> {
         let net = &request["net"];
-        let any = net["mode"] == "all" || net["lookup"]["any"].as_bool().unwrap_or(false);
+        let any = net["lookup"]["any"].as_bool().unwrap_or(false);
         let names = net["lookup"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(plain).collect();
         Arc::new(Lookups { any, names, reach, audit, asked: Mutex::new(HashMap::new()) })
     }

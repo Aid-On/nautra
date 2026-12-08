@@ -5,17 +5,23 @@
 
 type Mount = { host: String, guest: String, readonly: Bool }
 
-// `host` is a name, an address, a range of addresses (`10.0.0.0/8`), `*` or
-// `public`; `port` 0 is any port.
+// `host` is a name, an address, a range of addresses (`10.0.0.0/8`), or
+// `public` (written `public` or `*`); `port` 0 is any port.
 type NetRule = { host: String, port: Int }
 
-// The word for every address on the public internet: `--allow-net public:443`.
-// It is `*` with the ranges below left out, and it opens sockets only: a
-// socket is held to it at each connection, by the address itself. For HTTP a
-// host is granted by name or as an address.
+// The word for every address on the public internet: `--allow-net public:443`,
+// or `*:443`, which means the same. It is every address but the ranges below,
+// for sockets and outbound HTTP alike, and it is held at each connection by
+// the address itself, whatever name led there. An address in the ranges is
+// reached only by granting it as itself or by a range written out, up to
+// `0.0.0.0/0:PORT` and `::/0:PORT` for every address there is.
 let PUBLIC = "public"
 
-// What `public` leaves out, and where a name granted on its own may not lead:
+// What `*` is written for. It once reached every address, this machine and
+// the networks around it included; it is now `public`.
+let EVERY = "*"
+
+// What `public` and `*` leave out, and where a name granted on its own may not lead:
 // whatever a granted name resolves to in these ranges is refused, so that a
 // name cannot be pointed at this machine or at cloud metadata. An address in
 // them is reached only when it is granted as itself, by address or by range.
@@ -68,7 +74,6 @@ type AuthGrant = { scheme: String, host: NetRule, params: List[(String, String)]
 type Grants = {
   mounts: List[Mount],
   env: List[EnvGrant],
-  net_all: Bool,
   net: List[NetRule],
   memory_bytes: Int,
   timeout_ms: Int,
@@ -102,7 +107,6 @@ type RunLine = {
 fn nothing() -> Grants = Grants {
   mounts: [],
   env: [],
-  net_all: false,
   net: [],
   memory_bytes: 0,
   timeout_ms: 0,
@@ -146,14 +150,25 @@ local fn parse_port(text: String, whole: String) -> Int! = {
   port
 }
 
-// `HOST:PORT`, `HOST` (any port), `*:PORT`, `[v6]:PORT`. A lone `*` is every
-// destination and is handled by the caller.
+// `HOST:PORT`, `HOST` (any port), `[v6]:PORT`, a range `10.0.0.0/8:PORT` or
+// `fc00::/7:PORT` (the port after the prefix length), `public[:PORT]`, and
+// `*[:PORT]`, which is `public[:PORT]`.
 fn parse_net(text: String) -> NetRule! = {
   guard text != "" else err("an empty network grant")
-  if string.starts_with(text, "[") then {
+  let rule = if string.starts_with(text, "[") then {
     let (host, rest) = string.split_once(string.drop(text, 1), "]") |> option.to_result("'${text}' has an unclosed '['")!
     let port = if rest == "" then 0 else parse_port(string.strip_prefix(rest, ":") ?? "", text)!
     NetRule { host: host, port: port }
+  } else if string.contains(text, "/") then {
+    // A range: the prefix length has no colon in it, so a colon after it is
+    // the port's, for IPv6 as for IPv4.
+    let (base, rest) = string.split_once(text, "/") ?? (text, "")
+    let (bits, port) = match string.split_once(rest, ":") {
+      some((b, p)) => (b, parse_port(p, text)!),
+      none => (rest, 0),
+    }
+    guard base != "" and is_number(bits) else err("'${text}' is not a range of addresses: write 10.0.0.0/8:PORT or fc00::/7:PORT")
+    NetRule { host: "${base}/${bits}", port: port }
   } else if string.count_matches(text, ":") == 1 then {
     let (host, port) = string.split_once(text, ":") ?? (text, "")
     guard host != "" else err("'${text}' names no host")
@@ -162,6 +177,7 @@ fn parse_net(text: String) -> NetRule! = {
     // No colon is a host on any port; several is a bare IPv6 address.
     NetRule { host: text, port: 0 }
   }
+  if rule.host == EVERY then { ...rule, host: PUBLIC } else rule
 }
 
 local fn is_number(text: String) -> Bool = text != "" and string.to_list(text) |> list.all(string.is_digit)
@@ -186,7 +202,7 @@ fn parse_secret(text: String) -> SecretGrant! = {
   guard name != "" and places != "" else err("'${text}' binds a secret to no host: write NAME@HOST, for example API_KEY@api.example.com")
   let hosts = string.split(places, ",") |> list.map((place) => {
     let rule = parse_net(place)!
-    guard rule.host != "*" and rule.host != PUBLIC else err("a secret is bound to named hosts, not to '${rule.host}'")
+    guard rule.host != PUBLIC else err("a secret is bound to named hosts, not to '${place}'")
     { ...rule, port: if rule.port == 0 then 443 else rule.port }
   })!
   SecretGrant { name: name, hosts: hosts }
@@ -201,7 +217,7 @@ fn parse_auth(text: String) -> AuthGrant! = {
   guard scheme != "" and rest != "" else err("'${text}' names no scheme or no host: ${how}")
   let parts = string.split(rest, ",")
   let rule = parse_net(list.first(parts) ?? "")!
-  guard rule.host != "*" and rule.host != PUBLIC else err("requests are authenticated to a named host, not to '${rule.host}'")
+  guard rule.host != PUBLIC else err("requests are authenticated to a named host, not to '${list.first(parts) ?? ""}'")
   let params = list.drop(parts, 1) |> list.map((part) => {
     let (key, written) = string.split_once(part, "=") |> option.to_result("'${part}' in '${text}' is not KEY=VALUE; for another host, give the option again")!
     guard key != "" and written != "" else err("'${part}' in '${text}' is not KEY=VALUE")
@@ -236,7 +252,7 @@ fn parse_duration(text: String) -> Int! =
 local fn with_value(g: Grants, flag: String, text: String) -> Grants! = match flag {
   "-v" | "--volume" => { ...g, mounts: g.mounts + [parse_mount(text)!] },
   "-e" | "--env" => { ...g, env: g.env + [parse_env(text)!] },
-  "--allow-net" => if text == "*" then { ...g, net_all: true } else { ...g, net: g.net + [parse_net(text)!] },
+  "--allow-net" => { ...g, net: g.net + [parse_net(text)!] },
   "-p" | "--publish" => { ...g, publish: parse_publish(text)! },
   "--secret" => { ...g, secrets: g.secrets + [parse_secret(text)!] },
   "--auth" => { ...g, auths: g.auths + [parse_auth(text)!] },
@@ -391,7 +407,8 @@ test "environment is set or copied by name" {
 
 test "network grants name a destination" {
   assert_eq(parse_net("api.example.com:443"), ok(NetRule { host: "api.example.com", port: 443 }))
-  assert_eq(parse_net("*:443"), ok(NetRule { host: "*", port: 443 }))
+  assert_eq(parse_net("*:443"), ok(NetRule { host: PUBLIC, port: 443 }))
+  assert_eq(parse_net("*"), ok(NetRule { host: PUBLIC, port: 0 }))
   assert_eq(parse_net("public:443"), ok(NetRule { host: PUBLIC, port: 443 }))
   assert_eq(parse_net("public"), ok(NetRule { host: PUBLIC, port: 0 }))
   assert_eq(parse_net("10.0.0.1"), ok(NetRule { host: "10.0.0.1", port: 0 }))
@@ -401,8 +418,20 @@ test "network grants name a destination" {
   assert_eq(parse_net("[fd00::/8]:443"), ok(NetRule { host: "fd00::/8", port: 443 }))
   assert(result.is_err(parse_net("host:http")))
   assert(result.is_err(parse_net("host:70000")))
-  let line = parse_run(["--allow-net", "*", "app"])!
-  assert(line.grants.net_all)
+}
+
+test "* is the public internet, and every address is a range written out" {
+  let line = parse_run(["--allow-net", "*", "--allow-net", "*:8080", "app"])!
+  assert_eq(line.grants.net, [NetRule { host: PUBLIC, port: 0 }, NetRule { host: PUBLIC, port: 8080 }])
+  assert_eq(parse_net("0.0.0.0/0:8080"), ok(NetRule { host: "0.0.0.0/0", port: 8080 }))
+  assert_eq(parse_net("0.0.0.0/0"), ok(NetRule { host: "0.0.0.0/0", port: 0 }))
+  assert_eq(parse_net("::/0:8080"), ok(NetRule { host: "::/0", port: 8080 }))
+  assert_eq(parse_net("::/0"), ok(NetRule { host: "::/0", port: 0 }))
+  assert_eq(parse_net("fc00::/7:5432"), ok(NetRule { host: "fc00::/7", port: 5432 }))
+  assert_eq(parse_net("[::/0]:8080"), ok(NetRule { host: "::/0", port: 8080 }))
+  assert(result.is_err(parse_net("::/x:8080")))
+  assert(result.is_err(parse_net("::/0:http")))
+  assert(result.is_err(parse_net("/8:80")))
 }
 
 test "sizes and durations carry units" {

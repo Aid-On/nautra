@@ -484,14 +484,15 @@ fn strings(value: &Value) -> Vec<String> {
     value.as_array().into_iter().flatten().filter_map(|item| item.as_str().map(str::to_owned)).collect()
 }
 
-/// `"none"` (the default) leaves sockets and name lookup closed. `"all"`
-/// opens outbound connections anywhere. A list opens exactly the listed
-/// destinations; a host name in it is resolved once, here, before the guest
-/// runs, so the guest cannot steer where a granted name points afterwards,
-/// and an address it resolves to in a range the request refuses (`refused`,
-/// see `resolve.rs`) is left out: only an address or a range granted as
-/// itself reaches those. Its `ranges` open every address but the ones each
-/// takes out, checked at each connection against the address itself. Which
+/// `"none"` (the default) leaves sockets and name lookup closed. A list opens
+/// exactly the listed destinations; a host name in it is resolved once, here,
+/// before the guest runs, so the guest cannot steer where a granted name
+/// points afterwards, and an address it resolves to in a range the request
+/// refuses (`refused`, see `resolve.rs`) is left out: only an address or a
+/// range granted as itself reaches those. Its `ranges` (`public`, and `*`,
+/// which is `public`) open every address but the ones each takes out,
+/// checked at each connection against the address itself; a connection one
+/// of them leaves out is recorded with the grant that would reach it. Which
 /// names may be looked up is held by `lookup.rs`. Listening is never opened
 /// by a network grant.
 ///
@@ -500,12 +501,11 @@ fn strings(value: &Value) -> Vec<String> {
 /// that was given nothing still says what it tried. Name lookup stays closed.
 fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>) -> Result<(), String> {
     let mode = net["mode"].as_str().unwrap_or("none");
+    let reach = resolve::Reach::of(net);
     let rules: Vec<NetRule> = match mode {
         "none" if audit.is_none() => return Ok(()),
         "none" => Vec::new(),
-        "all" => vec![NetRule { to: None, port: None, except: Vec::new() }],
         "list" => {
-            let reach = resolve::Reach::of(net);
             let mut rules = Vec::new();
             for entry in net["allow"].as_array().into_iter().flatten() {
                 rules.extend(net_rules(entry, &reach, audit.as_deref())?);
@@ -526,8 +526,17 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
             && addr.ip().is_unspecified()
             && addr.port() == 0;
         let admitted = implicit_bind || (outbound && rules.iter().any(|rule| rule.admits(&addr)));
+        // An address `public` would reach on this port but for the ranges it
+        // leaves out: the run is told how to reach it.
+        let inward = if outbound && !admitted && reach.public_on(addr.port()) { reach.refusing(addr.ip()) } else { None };
+        if let Some(range) = inward {
+            resolve::tell_inward(addr.ip(), addr.port(), range);
+        }
         if let (Some(audit), false) = (&audit, implicit_bind) {
-            audit.socket(&addr, &format!("{usage:?}"), admitted);
+            let reason = inward.map(|range| {
+                format!("{} is in {range}, which * and public do not reach: {}", addr.ip().to_canonical(), resolve::how_to_reach(addr.ip(), Some(addr.port()), range))
+            });
+            audit.socket(&addr, &format!("{usage:?}"), admitted, reason);
         }
         Box::pin(async move { admitted })
     });
@@ -540,7 +549,7 @@ fn net_rules(entry: &Value, reach: &resolve::Reach, audit: Option<&Audit>) -> Re
     if let Some(rule) = address_rule(entry)? {
         return Ok(vec![rule]);
     }
-    let host = entry["host"].as_str().unwrap_or("*");
+    let host = entry["host"].as_str().unwrap_or("");
     let port = rule_port(entry)?;
     let resolved = resolve::resolve_now(host).map_err(|error| format!("cannot resolve {host}: {error}"))?;
     let mut rules = Vec::new();
@@ -557,21 +566,19 @@ fn net_rules(entry: &Value, reach: &resolve::Reach, audit: Option<&Audit>) -> Re
     Ok(rules)
 }
 
-/// An `allow` entry that is written as addresses — `*`, one address, or a
-/// range such as `10.0.0.0/8` — as its rule; `None` for a name.
+/// An `allow` entry that is written as addresses — one address, or a range
+/// such as `10.0.0.0/8` or `0.0.0.0/0` — as its rule; `None` for a name.
 fn address_rule(entry: &Value) -> Result<Option<NetRule>, String> {
-    let host = entry["host"].as_str().unwrap_or("*");
+    let host = entry["host"].as_str().unwrap_or("");
     let port = rule_port(entry)?;
-    let to = if host == "*" {
-        None
-    } else if let Ok(ip) = host.parse::<IpAddr>() {
-        Some(Range::single(ip))
+    let to = if let Ok(ip) = host.parse::<IpAddr>() {
+        Range::single(ip)
     } else if host.contains('/') {
-        Some(Range::of(host)?)
+        Range::of(host)?
     } else {
         return Ok(None);
     };
-    Ok(Some(NetRule { to, port, except: Vec::new() }))
+    Ok(Some(NetRule { to: Some(to), port, except: Vec::new() }))
 }
 
 fn rule_port(entry: &Value) -> Result<Option<u16>, String> {

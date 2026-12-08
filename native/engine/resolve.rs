@@ -11,7 +11,9 @@
 //! handed to code that would look it up again, so a second answer
 //! (DNS rebinding) reaches nothing that was not checked. An address in a
 //! refused range is reached only when the run grants it as itself: the
-//! address, a range that holds it, or `*`.
+//! address, or a range written out that holds it (`0.0.0.0/0` and `::/0`
+//! among them). `public`, and `*`, which is `public`, reach any address
+//! outside the refused ranges, by name or as written, and none inside.
 //!
 //! For tests only, `NAUTRA_TEST_RESOLVE` answers for names instead of the
 //! system's resolver (see `hooked`). It is read from nautra's own
@@ -31,28 +33,36 @@ use hyper::body::{Body, Bytes, Frame, SizeHint};
 use serde_json::Value;
 use wasmtime_wasi_http::{Error, RequestOptions};
 
-use super::{address_rule, NetRule, Range};
+use super::{address_rule, rule_port, NetRule, Range};
 
-/// What the addresses a name resolves to are held to.
+/// What the addresses a destination leads to are held to.
 pub(super) struct Reach {
-    /// Ranges a name may not lead into.
+    /// Ranges a name, `public` and `*` may not lead into.
     refused: Vec<Range>,
-    /// The grants written as addresses (`*`, an address, a range): what may
-    /// be reached inside `refused` all the same.
+    /// The grants written as addresses (an address, a range): what may be
+    /// reached inside `refused` all the same.
     explicit: Vec<NetRule>,
+    /// The ports `public` is granted on (`None`: every port).
+    public: Vec<Option<u16>>,
 }
 
 impl Reach {
     /// From the request's `net`. An entry that cannot be read opens nothing;
     /// the run was already refused for it when its sockets were set up.
     pub(super) fn of(net: &Value) -> Arc<Reach> {
-        let explicit = match net["mode"].as_str().unwrap_or("none") {
-            "all" => vec![NetRule { to: None, port: None, except: Vec::new() }],
-            "list" => net["allow"].as_array().into_iter().flatten().filter_map(|entry| address_rule(entry).ok().flatten()).collect(),
-            _ => Vec::new(),
+        let listed = net["mode"].as_str() == Some("list");
+        let explicit = if listed {
+            net["allow"].as_array().into_iter().flatten().filter_map(|entry| address_rule(entry).ok().flatten()).collect()
+        } else {
+            Vec::new()
+        };
+        let public = if listed {
+            net["ranges"].as_array().into_iter().flatten().filter_map(|entry| rule_port(entry).ok()).collect()
+        } else {
+            Vec::new()
         };
         let refused = net["refused"].as_array().into_iter().flatten().filter_map(|range| Range::of(range.as_str()?).ok()).collect();
-        Arc::new(Reach { refused, explicit })
+        Arc::new(Reach { refused, explicit, public })
     }
 
     /// The refused range `ip` is in, if it is in one.
@@ -65,6 +75,48 @@ impl Reach {
     /// outside every refused range, or a grant names it as an address.
     pub(super) fn admits(&self, ip: IpAddr, port: Option<u16>) -> bool {
         self.refusing(ip).is_none() || self.explicit.iter().any(|rule| rule.covers(ip, port))
+    }
+
+    /// Whether `public` is granted on `port`.
+    pub(super) fn public_on(&self, port: u16) -> bool {
+        self.public.iter().any(|granted| granted.is_none_or(|granted| granted == port))
+    }
+
+    /// Whether a request to a host no grant names may go out on `port`, to be
+    /// held by the addresses it leads to: `public` is granted there, or a
+    /// range of every address (`0.0.0.0/0`, `::/0`) is.
+    pub(super) fn opens_any_host(&self, port: u16) -> bool {
+        self.public_on(port) || self.explicit.iter().any(|rule| rule.to.as_ref().is_some_and(|range| range.bits == 0) && rule.port.is_none_or(|granted| granted == port))
+    }
+
+    /// Whether a destination reached on `port` may lead to `ip`. `named`:
+    /// the destination was granted by its name, which leads where `public`
+    /// would. Otherwise `ip` itself has to be granted: by `public`, outside
+    /// the refused ranges, or by an address or a range that holds it.
+    pub(super) fn reaches(&self, ip: IpAddr, port: u16, named: bool) -> bool {
+        self.explicit.iter().any(|rule| rule.covers(ip, Some(port))) || (self.refusing(ip).is_none() && (named || self.public_on(port)))
+    }
+}
+
+/// How to reach `ip` on `port` when it is in `range`, refused to a name and to
+/// `public`: the grants that would open it, as they are written on `run`.
+pub(super) fn how_to_reach(ip: IpAddr, port: Option<u16>, range: &Range) -> String {
+    let ip = ip.to_canonical();
+    let address = if ip.is_ipv6() { format!("[{ip}]") } else { ip.to_string() };
+    let port = port.map_or("PORT".to_owned(), |port| port.to_string());
+    format!("grant the address itself, --allow-net {address}:{port}, or a range that holds it, such as --allow-net {range}:{port}")
+}
+
+/// Says once, on stderr, that `*` or `public` left `ip:port` out and how to
+/// reach it. A run that relied on `*` reaching this machine or a private
+/// network is told what changed, not only that it was refused: the guest
+/// sees a refusal with no words of the host's in it.
+pub(super) fn tell_inward(ip: IpAddr, port: u16, range: &Range) {
+    static TOLD: LazyLock<Mutex<std::collections::HashSet<SocketAddr>>> = LazyLock::new(Default::default);
+    let addr = SocketAddr::new(ip.to_canonical(), port);
+    let mut told = TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if told.insert(addr) {
+        eprintln!("nautra: {addr} is in {range}, not on the public internet, and * and public reach only the public internet: to reach it, {}", how_to_reach(ip, Some(port), range));
     }
 }
 

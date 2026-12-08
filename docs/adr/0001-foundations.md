@@ -39,6 +39,23 @@ give it away. A container image's `EXPOSE`, `VOLUME` and `USER` blur
 description and effect. Keeping them apart means the `run` line is the whole
 policy of a run, readable in one place.
 
+**The network.** `--allow-net` names what a workload may reach: a host name,
+an address, or a range of addresses, each on one port or all of them. `*`
+is the public internet, and `public` is another name for it: every address
+outside the ranges set aside for this machine, the networks around it,
+cloud metadata and other special purposes (`grants.NOT_PUBLIC`), for sockets
+and outbound HTTP alike, held at each connection by the address itself. A
+granted name is held the same way. An address in those ranges is reached
+only by a grant that writes it out — the address, or a range that holds it,
+up to `0.0.0.0/0` and `::/0` — and a refusal names that grant in the audit
+record and on stderr.
+
+*Revised 2026-12-08:* until then `*` reached every address, inward ones
+included, and `public` opened sockets only. A short word that opens this
+machine and cloud metadata is easily written without meaning it, and
+nothing in `--allow-net *` says that it does; reaching inward is now always
+written out.
+
 ## 3. Almide decides, Rust applies
 
 Everything that decides what a run may do, what an image is, and how a
