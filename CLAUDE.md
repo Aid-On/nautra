@@ -1,9 +1,10 @@
 # Nautra
 
 A container engine for WebAssembly: build, ship and run `.wasm` workloads with
-exactly the grants the `run` line names. Almide 0.70 for everything that
-decides; Rust for the engine (wasmtime). Design decisions:
-[docs/adr/](docs/adr/) — read them before proposing a change in direction.
+exactly the grants the `run` line names. Almide 0.71 (0.71.0-rc1, dialect
+epoch 18) for everything that decides; Rust for the engine (wasmtime).
+Design decisions: [docs/adr/](docs/adr/) — read them before proposing a
+change in direction.
 ADR-0001 is the foundation; ADR-0002 is how agents run here and the order
 that work is done in; ADR-0003 is hosted agent platforms and publishing
 tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
@@ -116,3 +117,14 @@ about twice as slowly. CI builds the same way.
 
 - A local binding named after a module (`option`, `list`, `string`) shadows
   it silently; do not name one that way.
+- `[permissions]` in `almide.toml` lists exactly what the program reaches:
+  Almide refuses a kind nothing uses, a kind with places but no list, and a
+  dependency that reaches anything without `[permissions.of.<package>]`.
+  After a change that reaches something new (or stops reaching it), run
+  `almide grant --dry-run` and write what it proposes; every place stays
+  `"*"`.
+- `almide test` prints a capability violation for `src/main.almd` (every
+  kind, through `value.__stringify` under `http.set_body_bytes`), runs that
+  file on the native lane instead of wasm, and passes; `check` and `grant`
+  accept the table (almide/almide#5108). Do not add the
+  `[permissions.test]` it proposes.
