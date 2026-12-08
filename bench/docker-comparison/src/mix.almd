@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+import env
+
+// xorshift64, N rounds. Each round depends on the last, and nothing about it
+// can be worked out ahead, so the compiler cannot shorten the loop.
+effect fn main() -> Unit = {
+  let n = int.parse(list.get(env.args(), 0) ?? "100000000") ?? 100000000
+  var x = 88172645463325252
+  var i = 0
+  while i < n {
+    x = int.bxor(x, int.bshl(x, 13))
+    x = int.bxor(x, int.bshr_logical(x, 7))
+    x = int.bxor(x, int.bshl(x, 17))
+    i = i + 1
+  }
+  println("mix(${n}) = ${x}")
+}

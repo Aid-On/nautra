@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+import io
+
+effect fn main() -> Unit = {
+  let input = io.read_all()
+  println("got ${string.len(input)} chars")
+}

@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Counts to the number on its stdin, then says so: a run whose length the
+// caller chooses, for trying deadlines on runs that overlap.
+import io
+
+effect fn main() -> Unit = {
+  let text = string.trim(io.read_all())
+  let goal = int.parse(text) ?? 0
+  var n = 0
+  while n < goal {
+    n = n + 1
+  }
+  println("counted to ${n}")
+}

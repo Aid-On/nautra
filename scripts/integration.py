@@ -156,6 +156,25 @@ def service_checks(n, wasm):
         expect("a service says where it listens", f"serving on http://127.0.0.1:{port}" in server.stderr.read())
 
 
+def idle_memory_checks(n, wasm):
+    """A run that waits holds little memory of its own (Linux, where it can be read)."""
+    if not sys.platform.startswith("linux"):
+        print("skip  memory of a waiting run (not Linux)")
+        return
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    waiting = subprocess.Popen([n.binary, "run", "-i", str(wasm("upper"))], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        time.sleep(1)
+        status = pathlib.Path(f"/proc/{waiting.pid}/status").read_text()
+        own = int(next(line.split()[1] for line in status.splitlines() if line.startswith("RssAnon:"))) // 1024
+        # About 7 MiB; 45 to 65 MiB where the kernel hands out transparent
+        # huge pages unasked and they are left on.
+        expect("a run that waits holds under 30 MiB of its own", own < 30, f"{own} MiB")
+    finally:
+        out, _ = waiting.communicate(b'{"text": "tide"}', timeout=30)
+    expect("the waiting run then reads its input", b"TIDE" in out, repr(out))
+
+
 def secret_checks(n, wasm, work):
     """--secret: the guest holds a placeholder; the value reaches only the bound host."""
     seen = []
@@ -644,6 +663,61 @@ def invoke_checks(n, wasm, project, model_port, tools, token):
     expect("it says where it is published", f"http://127.0.0.1:{port}/invocations" in said, said)
 
 
+def shared_engine_checks(n, wasm, work):
+    """Runs in one process share an engine and a guest compiled once; each
+    still has its own deadline, and a guest whose file changed is compiled anew."""
+    port = free_port()
+    guest = work / "shared.wasm"
+    guest.write_bytes(wasm("count").read_bytes())
+    file = work / "shared.toml"
+    file.write_text(f'[agent]\nimage = "{guest}"\ntimeout = "4s"\n\n[invoke]\nlisten = "{port}"\n')
+    url = f"http://127.0.0.1:{port}/invocations"
+
+    def ask(body):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body.encode()), timeout=30) as reply:
+                return reply.status, reply.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode()
+        except OSError as error:
+            return 0, str(error)
+
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    server = subprocess.Popen([n.binary, "run", "-f", str(file)], env=env, stderr=subprocess.PIPE, text=True)
+    try:
+        for _ in range(100):
+            if fetch(f"http://127.0.0.1:{port}/ping")[0]:
+                break
+            time.sleep(0.05)
+        expect("a published guest answers", ask("5") == (200, "counted to 5\n"), ask("5"))
+        # One run counts past its deadline. Another starts a second before that
+        # deadline and counts for about two seconds, so it is still counting when
+        # the first is stopped and ends well inside its own deadline. The count
+        # for two seconds is measured here, as runners differ in speed.
+        probe = 300_000_000
+        began = time.time()
+        ask(str(probe))
+        overlap = max(probe, int(probe * 2.0 / max(time.time() - began, 0.01)))
+        endless = {}
+        started = time.time()
+        first = threading.Thread(target=lambda: endless.update(reply=ask("1000000000000000000"), took=time.time() - started))
+        first.start()
+        time.sleep(3.0)
+        overlapping = ask(str(overlap))
+        first.join()
+        status, body = endless["reply"]
+        expect("a run past its deadline is stopped", status == 500 and json.loads(body)["exit_code"] == 124 and endless["took"] < 10, f"{status} {body} after {endless['took']:.1f} s")
+        expect("another run's deadline does not stop this one", overlapping == (200, f"counted to {overlap}\n"), overlapping)
+        guest.write_bytes(wasm("motd").read_bytes())
+        expect("a guest whose file changed is compiled anew", ask("") == (200, "the tide is in\n"), ask(""))
+    finally:
+        server.send_signal(signal.SIGTERM)
+        try:
+            server.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            server.kill()
+
+
 def platform_example_checks(n, wasm, work):
     """examples/platforms: the files a container for a hosted platform holds, laid out as the Dockerfiles lay them out."""
     repo = pathlib.Path(__file__).resolve().parent.parent
@@ -1008,6 +1082,8 @@ def run_checks(n, work):
     check("-p needs a service", n("run", "-p", free_port(), wasm("hello")), 125, err="no HTTP handler")
     check("-p takes one port, not a mapping", n("run", "-p", "8080:80", wasm("web")), 125, err="no port of its own")
     service_checks(n, wasm)
+    shared_engine_checks(n, wasm, work)
+    idle_memory_checks(n, wasm)
     secret_checks(n, wasm, work)
     compose_checks(n, wasm, work)
     background_checks(n, wasm)

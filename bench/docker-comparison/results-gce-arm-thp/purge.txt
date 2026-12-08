@@ -1,0 +1,21 @@
+nautra-lean: RssAnon: 5284 kB Threads: 18 
+MIMALLOC_PURGE_DELAY=0 nautra-lean: RssAnon: 5196 kB Threads: 18 
+MIMALLOC_ARENA_EAGER_COMMIT=0 nautra-lean: RssAnon: 5372 kB Threads: 18 
+MIMALLOC_PURGE_DELAY=0 MIMALLOC_ARENA_EAGER_COMMIT=0 nautra-lean: RssAnon: 5324 kB Threads: 18 
+Benchmark 1: lean
+  Time (mean ± σ):      47.6 ms ±   2.4 ms    [User: 167.2 ms, System: 21.7 ms]
+Benchmark 2: purge0
+  Time (mean ± σ):      50.0 ms ±   3.2 ms    [User: 168.1 ms, System: 26.4 ms]
+Benchmark 3: hello
+  Time (mean ± σ):      13.7 ms ±   3.0 ms    [User: 10.1 ms, System: 6.8 ms]
+Benchmark 4: hello-purge0
+  Time (mean ± σ):      13.5 ms ±   3.2 ms    [User: 9.7 ms, System: 7.4 ms]
+lean nautra: 50 up in 0.10 s; VM memory used +128 MiB; process RSS total 763 MiB (15.3 MiB each)
+purge0 nautra: 50 up in 0.10 s; VM memory used +197 MiB; process RSS total 736 MiB (14.7 MiB each)
+docker: 50 up in 11.61 s; VM memory used +264 MiB (includes containerd-shim and runc state per container)
+lean nautra: 50 up in 0.10 s; VM memory used +184 MiB; process RSS total 768 MiB (15.4 MiB each)
+purge0 nautra: 50 up in 0.10 s; VM memory used +242 MiB; process RSS total 756 MiB (15.1 MiB each)
+docker: 50 up in 11.72 s; VM memory used +258 MiB (includes containerd-shim and runc state per container)
+lean nautra: 50 up in 0.10 s; VM memory used +172 MiB; process RSS total 767 MiB (15.3 MiB each)
+purge0 nautra: 50 up in 0.10 s; VM memory used +162 MiB; process RSS total 751 MiB (15.0 MiB each)
+docker: 50 up in 12.36 s; VM memory used +240 MiB (includes containerd-shim and runc state per container)

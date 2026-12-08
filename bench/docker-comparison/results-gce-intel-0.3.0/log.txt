@@ -1,0 +1,70 @@
+nautra 0.3.0
+== 1. start, print one line, exit
+Benchmark 1: native
+  Time (mean ± σ):     257.0 µs ±  40.9 µs    [User: 159.4 µs, System: 44.3 µs]
+  Range (min … max):   199.0 µs … 427.8 µs    200 runs
+ 
+Benchmark 2: nautra
+  Time (mean ± σ):      11.7 ms ±   0.7 ms    [User: 14.1 ms, System: 36.8 ms]
+  Range (min … max):    10.1 ms …  14.6 ms    200 runs
+ 
+Summary
+  native ran
+   45.43 ± 7.75 times faster than nautra
+Benchmark 1: docker
+  Time (mean ± σ):     298.7 ms ±  29.3 ms    [User: 12.1 ms, System: 13.4 ms]
+  Range (min … max):   253.0 ms … 375.6 ms    60 runs
+ 
+Benchmark 1: nautra (pqc-litmus probe)
+  Time (mean ± σ):      60.5 ms ±   2.6 ms    [User: 257.9 ms, System: 56.5 ms]
+  Range (min … max):    54.6 ms …  65.9 ms    100 runs
+ 
+== 2. CPU: 300 million rounds of xorshift64
+Benchmark 1: native
+  Time (mean ± σ):     538.8 ms ±   8.1 ms    [User: 538.3 ms, System: 0.3 ms]
+  Range (min … max):   535.3 ms … 567.5 ms    15 runs
+ 
+ 
+  Warning: Statistical outliers were detected. Consider re-running this benchmark on a quiet system without any interferences from other programs. It might help to use the '--warmup' or '--prepare' options.
+Benchmark 2: nautra
+  Time (mean ± σ):      1.624 s ±  0.002 s    [User: 1.628 s, System: 0.032 s]
+  Range (min … max):    1.620 s …  1.630 s    15 runs
+ 
+Summary
+  native ran
+    3.01 ± 0.05 times faster than nautra
+Benchmark 1: docker
+  Time (mean ± σ):     818.5 ms ±   7.9 ms    [User: 12.9 ms, System: 13.8 ms]
+  Range (min … max):   807.1 ms … 838.6 ms    15 runs
+ 
+== 3. one request, one fresh isolated run
+Benchmark 1: nautra-invoke
+  Time (mean ± σ):       8.5 ms ±   0.2 ms    [User: 2.0 ms, System: 2.2 ms]
+  Range (min … max):     8.0 ms …   9.4 ms    300 runs
+ 
+Benchmark 1: docker-run
+  Time (mean ± σ):     323.1 ms ±  32.4 ms    [User: 13.5 ms, System: 13.8 ms]
+  Range (min … max):   260.9 ms … 396.9 ms    60 runs
+ 
+Benchmark 2: docker-run-no-network
+  Time (mean ± σ):     300.2 ms ±  35.3 ms    [User: 13.1 ms, System: 14.3 ms]
+  Range (min … max):   255.6 ms … 393.7 ms    60 runs
+ 
+Summary
+  docker-run-no-network ran
+    1.08 ± 0.17 times faster than docker-run
+Benchmark 1: docker-exec
+  Time (mean ± σ):      61.8 ms ±   2.8 ms    [User: 11.7 ms, System: 12.3 ms]
+  Range (min … max):    56.0 ms …  68.9 ms    60 runs
+ 
+== 4. throughput, each request a fresh isolated run
+invoke server idle: RSS 101 MiB
+nautra: 100 requests, 1 at a time: 0.48 s, 207.6 req/s, p50 4.7 ms, p95 5.3 ms, p99 10.1 ms
+nautra: 1400 requests, 14 at a time: 3.70 s, 378.6 req/s, p50 37.5 ms, p95 53.3 ms, p99 62.7 ms
+nautra: 2800 requests, 28 at a time: 7.26 s, 385.6 req/s, p50 71.7 ms, p95 129.5 ms, p99 175.0 ms
+invoke server peak RSS: 330 MiB
+docker: 56 requests, 1 at a time: 18.28 s, 3.1 req/s, p50 321.3 ms, p95 394.6 ms, p99 435.7 ms
+docker: 280 requests, 14 at a time: 144.20 s, 1.9 req/s, p50 7171.6 ms, p95 9049.3 ms, p99 9740.3 ms
+== 5. 50 idle instances held open at once
+nautra: 50 up in 0.26 s; VM memory used +2017 MiB; process RSS total 2629 MiB (52.6 MiB each)
+docker: 50 up in 15.93 s; VM memory used +297 MiB (includes containerd-shim and runc state per container)
