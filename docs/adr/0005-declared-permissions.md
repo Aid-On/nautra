@@ -161,9 +161,11 @@ grants before anything starts:
   fails.
 - **Exactly granted.** Nothing is printed.
 - **`--audit`** gets one record per compared entry, whether or not anything
-  differs: `{"kind": "declaration", "image": …, "almide": …, "manifest": …,
-  "wider": [...], "ungranted": [...]}`, or `"trusted": false` with the
-  reason when the declaration was not used (§5).
+  differs: `{"kind": "declaration", "decision": "match" | "differs",
+  "image": …, "almide": …, "manifest": …, "wider": [...], "ungranted":
+  [...]}`, or `"decision": "unused"` and `"trusted": false` with the reason
+  when the declaration was not used (§5). Every audit record has a
+  `decision`, and this one follows that.
 - **No declaration**: nothing is printed or recorded, as before.
 
 **`--declared-only`** refuses, before anything starts, a run whose grants
@@ -176,6 +178,13 @@ workload and for every tool and check the composition names.
 The comparison is Almide (`src/declaration.almd`). The engine only hands
 over the bytes of the section (`native/engine/inspect.rs`), as it hands
 over the imports.
+
+**Which table a guest declares** is the table of the manifest that governs
+its source. A guest kept inside another Almide project, with no
+`almide.toml` of its own, is checked against that project's table and
+declares it: nautra's own examples, built under nautra's manifest, declare
+nautra's permissions. A guest that should declare its own writes its own
+manifest (`examples/declared/`).
 
 ## 5. What the bytes prove, and what they do not
 
