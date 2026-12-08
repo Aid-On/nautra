@@ -10,7 +10,6 @@ import http
 import json
 import secret
 import url
-import self.engine
 import self.oci
 import self.reference
 import self.store
@@ -80,21 +79,20 @@ local effect fn authorize(challenge: String) -> String = {
   }
 }
 
-// `body_file` is the file to send as the request body, or "" for none. A
-// body goes through the engine's uploader, which sends it byte for byte.
-local effect fn exchange(token: String, method: String, target: String, headers: List[(String, String)], body_file: String) -> HttpResponse = {
+// `body` is sent byte for byte when there is one.
+local effect fn exchange(token: String, method: String, target: String, headers: List[(String, String)], body: Bytes?) -> HttpResponse = {
   let all = headers + (if token == "" then [] else [("Authorization", token)])
+  let req = http.new_request(method, target, "", all)
   let unreachable = (e: String) => "cannot reach ${string.take_while(string.drop(target, 8), (c) => c != "/")}: ${e}"
-  if body_file == "" then http.send(http.new_request(method, target, "", all)) |> result.map_err(unreachable)!
-  else engine.upload(method, target, all, body_file) |> result.map_err(unreachable)!
+  http.send(match body { some(data) => http.set_body_bytes(req, data), none => req }) |> result.map_err(unreachable)!
 }
 
 // One request, answering an authentication challenge once.
-local effect fn send(mut s: Session, method: String, target: String, headers: List[(String, String)], body_file: String) -> HttpResponse = {
-  let first = exchange(s.token, method, target, headers, body_file)!
+local effect fn send(mut s: Session, method: String, target: String, headers: List[(String, String)], body: Bytes?) -> HttpResponse = {
+  let first = exchange(s.token, method, target, headers, body)!
   if http.status(first) != 401 then first else {
     s.token = authorize(http.header(first, "www-authenticate") ?? "")!
-    exchange(s.token, method, target, headers, body_file)!
+    exchange(s.token, method, target, headers, body)!
   }
 }
 
@@ -107,11 +105,11 @@ local fn absolute(s: Session, location: String) -> String =
 // the blob is kept, and that place is not sent the registry's credentials.
 local effect fn fetch(mut s: Session, target: String, accept: List[String]) -> HttpResponse = {
   let headers = accept |> list.map((media_type) => ("Accept", media_type))
-  var resp = send(s, "GET", target, headers, "")!
+  var resp = send(s, "GET", target, headers, none)!
   var hops = 0
   while is_redirect(http.status(resp)) and hops < 5 {
     let location = http.header(resp, "location") |> option.to_result("the registry redirected nowhere")!
-    resp = exchange("", "GET", absolute(s, location), headers, "")!
+    resp = exchange("", "GET", absolute(s, location), headers, none)!
     hops = hops + 1
   }
   resp
@@ -187,15 +185,15 @@ effect fn pull(store_dir: String, r: reference.Reference) -> oci.Descriptor = {
 }
 
 local effect fn push_blob(mut s: Session, store_dir: String, d: oci.Descriptor) -> Bool = {
-  let present = send(s, "HEAD", "${s.base}/blobs/${d.digest}", [], "")!
+  let present = send(s, "HEAD", "${s.base}/blobs/${d.digest}", [], none)!
   if http.status(present) == 200 then false else {
-    let begun = send(s, "POST", "${s.base}/blobs/uploads/", [("Content-Length", "0")], "")!
+    let begun = send(s, "POST", "${s.base}/blobs/uploads/", [("Content-Length", "0")], none)!
     guard http.status(begun) == 202 else err(refusal(begun, "starting an upload"))!
     let location = absolute(s, http.header(begun, "location") |> option.to_result("the registry started an upload and named no place for it")!)
     let target = "${location}${if string.contains(location, "?") then "&" else "?"}digest=${url.encode_component(d.digest)}"
-    // Reading the blob first checks it against its digest before it leaves.
-    let _ = store.read_blob(store_dir, d.digest)!
-    let done = send(s, "PUT", target, [("Content-Type", "application/octet-stream")], store.blob_path(store_dir, d.digest))!
+    // Reading the blob checks it against its digest before it leaves.
+    let data = store.read_blob(store_dir, d.digest)!
+    let done = send(s, "PUT", target, [("Content-Type", "application/octet-stream")], some(data))!
     guard http.status(done) == 201 else err(refusal(done, "uploading blob ${d.digest}"))!
     true
   }
@@ -213,7 +211,7 @@ effect fn push(store_dir: String, r: reference.Reference) -> Int = {
       uploaded = uploaded + 1
     }
   }
-  let done = send(s, "PUT", "${s.base}/manifests/${reference.selector(r)}", [("Content-Type", manifest.mediaType ?? oci.MANIFEST)], store.blob_path(store_dir, stored.digest))!
+  let done = send(s, "PUT", "${s.base}/manifests/${reference.selector(r)}", [("Content-Type", manifest.mediaType ?? oci.MANIFEST)], some(data))!
   guard http.status(done) == 201 else err(refusal(done, "publishing the manifest"))!
   uploaded
 }

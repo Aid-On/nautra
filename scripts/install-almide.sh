@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
-# Exact published tag; move to v0.70.0 once the final release is published.
-tag="${ALMIDE_RELEASE_TAG:-v0.70.0-rc1}"
+# Exact published tag.
+tag="${ALMIDE_RELEASE_TAG:-v0.70.2}"
 case "$(uname -s)" in Darwin) os=macos ;; Linux) os=linux ;; *) exit 1 ;; esac
 case "$(uname -m)" in arm64|aarch64) arch=aarch64 ;; x86_64) arch=x86_64 ;; *) exit 1 ;; esac
 asset="almide-${os}-${arch}.tar.gz"
