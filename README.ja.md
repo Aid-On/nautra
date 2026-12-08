@@ -56,7 +56,7 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 **リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
 
 ```bash
-docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.3.0 run /w/hello.wasm
+docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.4.0 run /w/hello.wasm
 ```
 
 イメージに入っているのは、バイナリと証明書です。シェルは入っていないので、このイメージから始める Dockerfile は `COPY` でファイルを足します。それ以上のものが要る場合は、自分のベースイメージから始めて、このイメージの `/usr/local/bin/nautra` をコピーしてください。
