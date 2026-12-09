@@ -2,7 +2,9 @@
 
 A container engine for WebAssembly: build, ship and run `.wasm` workloads with
 exactly the grants the `run` line names. Almide 0.71 (0.71.0-rc1, dialect
-epoch 18) for everything that decides; Rust for the engine (wasmtime).
+epoch 18) for everything that decides, and for a run that ends, which
+Almide's `wasmhost` module runs; Rust (wasmtime) for a run that serves, until
+ADR-0006 stage 4.
 Design decisions: [docs/adr/](docs/adr/) — read them before proposing a
 change in direction.
 ADR-0001 is the foundation; ADR-0002 is how agents run here and the order
@@ -26,17 +28,21 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 | `src/compose.almd` | `nautra.toml`: a workload and its tools, read into `run` options; or, with `[mcp]`, tools published with no workload; `[invoke]`, a workload run once per request, as CGI with `cgi = true` |
 | `src/native.almd` | a native tool or check: nautra's grants turned into one request to Porta's sandbox (`porta_sandbox`, a dependency), and the hidden `__native` entry that applies it |
 | `src/auth.almd` | `--auth`: what a scheme is — the question it is asked about a request and the answer it gives |
-| `src/authenticator.almd` | the schemes there are, a grant resolved by its scheme, and the hidden `__auth` entry that answers the engine |
+| `src/authenticator.almd` | the schemes there are, a grant resolved by its scheme, and the hidden `__auth` entry that answers the engine of a served run |
 | `src/auth_sigv4.almd` | the `sigv4` scheme: its words, the host's credentials, what is signed (the signing is the `sigv4` library, a dependency). The only file that knows AWS |
 | `src/runs.almd` | background runs: the record, the log, stop and remove |
-| `src/engine.almd` | every `@extern` into the native side |
-| `native/engine.rs` | one run applied to wasmtime; the guest's view of the host, built from the request |
-| `native/engine/outbound.rs` | outbound `wasi:http`: destinations, secrets, requests authenticated as the host, the audit record |
-| `native/engine/resolve.rs` | where a granted name leads: each address it resolves to checked against the refused ranges, and the connection made to that address; the `NAUTRA_TEST_RESOLVE` test hook |
-| `native/engine/auth.rs` | starts nautra once more to say how a request is authenticated, and asks it over a pipe |
-| `native/engine/journal.rs` | `--record`: the exchanges of a run, replayed or resumed |
+| `src/engine.almd` | every `@extern` into the native side, and the request document a run is decided into |
+| `src/host.almd` | a run that ends, on Almide's `wasmhost`: the guest's settings read from the request, and what wasmhost asks about each socket, name lookup and outgoing request — grants, secrets, `--auth`, the tools endpoint at `tools.nautra`, call budgets, checks |
+| `src/reach.almd` | where a run may connect and where a granted name may lead: address ranges, the refused ranges, what a refusal says; the `NAUTRA_TEST_RESOLVE` test hook |
+| `src/audit.almd` | `--audit`: one JSON line per decision |
+| `src/journal.almd` | `--record`: the exchanges of a run, replayed or resumed |
+| `src/jsontext.almd` | JSON written as the records always were: keys sorted, serde_json's escapes |
+| `native/engine.rs` | a run that serves, applied to wasmtime; the guest's view of the host, built from the request; three stopgaps for `src/host.almd` (a flushed append, JSON Schema, a native tool) |
+| `native/engine/outbound.rs` | outbound `wasi:http` of a served run: destinations, secrets, requests authenticated as the host, the audit record |
+| `native/engine/resolve.rs` | the checks of `src/reach.almd` for a served run, and the connection made to a checked address |
+| `native/engine/auth.rs` | for a served run: starts nautra once more to say how a request is authenticated, and asks it over a pipe |
 | `native/engine/native.rs` | starts nautra once more for a native tool or check and collects its output |
-| `native/engine/tools.rs` | the MCP endpoint at `tools.nautra`; a tool call is a captured run |
+| `native/engine/tools.rs` | the MCP endpoint at `tools.nautra` of a served run; a tool call is a captured run |
 | `native/engine/invoke.rs` | `[invoke]` with a core module or a command component: the guest compiled and linked once at start, a fresh instance from wasmtime's pooling allocator for each request; the threads for runs with no deadline |
 | `native/engine/serve.rs` | an HTTP component served on a published address (`-p`); a composition's tools served as MCP (`[mcp]`); a workload run once per request (`[invoke]`) |
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |

@@ -13,7 +13,6 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-use super::journal::Journal;
 use super::outbound::Audit;
 
 /// The name a guest sends MCP requests to.
@@ -61,7 +60,6 @@ pub(super) struct Tools {
     /// Calls left across every tool, when the run has a ceiling.
     left: Mutex<Option<u64>>,
     audit: Option<Arc<Audit>>,
-    journal: Option<Arc<Journal>>,
 }
 
 /// One JSON-RPC answer: an HTTP status and a body (empty for a notification).
@@ -74,7 +72,7 @@ impl Tools {
     /// Reads the tools a run request declares; `None` when it declares none.
     /// Every input schema is compiled here, so a schema that is not one stops
     /// the run before the guest starts.
-    pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, journal: Option<Arc<Journal>>) -> Result<Option<Arc<Tools>>, String> {
+    pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>) -> Result<Option<Arc<Tools>>, String> {
         let entries: Vec<&Value> = request["tools"].as_array().into_iter().flatten().collect();
         let checks: Vec<Check> = request["checks"]
             .as_array()
@@ -106,7 +104,7 @@ impl Tools {
             });
         }
         let left = Mutex::new(request["max_tool_calls"].as_u64().filter(|max| *max > 0));
-        Ok(Some(Arc::new(Tools { tools, checks, left, audit, journal })))
+        Ok(Some(Arc::new(Tools { tools, checks, left, audit })))
     }
 
     /// Answers one MCP request.
@@ -150,19 +148,9 @@ impl Tools {
     async fn call(&self, params: &Value) -> Result<Value, (i64, String)> {
         let name = params["name"].as_str().unwrap_or("");
         if name == VERIFY && self.offers_verify() {
-            let live = async {
-                match self.finish_verdict(|request, stdin| run_tool(request, stdin)).await {
-                    None => json!({ "content": [{ "type": "text", "text": "every check passes" }], "isError": false }),
-                    Some(objection) => failed(objection),
-                }
-            };
-            let result = match &self.journal {
-                Some(journal) => journal.exchange(json!({ "kind": "tool", "name": VERIFY, "arguments": {} }), live).await,
-                None => live.await,
-            };
-            return Ok(match result["fault"].as_str() {
-                Some(fault) => failed(format!("this run has left its record: {fault}")),
-                None => result,
+            return Ok(match self.finish_verdict(|request, stdin| run_tool(request, stdin)).await {
+                None => json!({ "content": [{ "type": "text", "text": "every check passes" }], "isError": false }),
+                Some(objection) => failed(objection),
             });
         }
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
@@ -191,17 +179,7 @@ impl Tools {
             self.record(name, "deny", json!({ "reason": "the tool's calls are used up" }));
             return Ok(failed(format!("{name} has used up its calls for this run")));
         }
-        // Under a record, the tool is run once, when the run is first made;
-        // a replay is given the result it produced then.
-        let live = self.run(tool, arguments.clone());
-        let result = match &self.journal {
-            Some(journal) => journal.exchange(json!({ "kind": "tool", "name": name, "arguments": arguments }), live).await,
-            None => live.await,
-        };
-        Ok(match result["fault"].as_str() {
-            Some(fault) => failed(format!("this run has left its record: {fault}")),
-            None => result,
-        })
+        Ok(self.run(tool, arguments).await)
     }
 
     /// Whether the guest is offered `verify`: there is a finish check, and no
@@ -348,4 +326,35 @@ pub(super) async fn run_tool(request: Value, stdin: Vec<u8>) -> super::Captured 
         stdout: String::new(),
         stderr: String::new(),
     })
+}
+
+/// `{"violations": […]}`, the ways `arguments_json` does not meet the schema
+/// `schema_json` (at most eight, each saying where), or `{"schema": …}` when
+/// the schema is not one. For a run that ends (`src/host.almd`), until Almide
+/// validates JSON Schema. A schema is compiled once per process.
+pub fn nt_schema_check(schema_json: &str, arguments_json: &str) -> String {
+    use std::collections::HashMap;
+    use std::sync::LazyLock;
+    static COMPILED: LazyLock<Mutex<HashMap<String, Arc<jsonschema::Validator>>>> = LazyLock::new(Default::default);
+    let held = COMPILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(schema_json).cloned();
+    let check = match held {
+        Some(check) => check,
+        None => {
+            let schema: Value = match serde_json::from_str(schema_json) {
+                Ok(schema) => schema,
+                Err(error) => return json!({ "schema": error.to_string() }).to_string(),
+            };
+            match jsonschema::validator_for(&schema) {
+                Ok(check) => {
+                    let check = Arc::new(check);
+                    COMPILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(schema_json.to_owned(), check.clone());
+                    check
+                }
+                Err(error) => return json!({ "schema": error.to_string() }).to_string(),
+            }
+        }
+    };
+    let arguments: Value = serde_json::from_str(arguments_json).unwrap_or(Value::Null);
+    let violations: Vec<String> = check.iter_errors(&arguments).take(8).map(|error| format!("arguments{}: {error}", error.instance_path())).collect();
+    json!({ "violations": violations }).to_string()
 }

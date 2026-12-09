@@ -15,6 +15,7 @@ import self.compose
 import self.engine
 import self.grants
 import self.help
+import self.host
 import self.image
 import self.native
 import self.oci
@@ -146,7 +147,10 @@ local effect fn prepare(line: grants.RunLine, mode: String, written: List[String
   // Each --auth is given its scheme's meaning. A replay authenticates
   // nothing; any other run is refused now, not at its first request, when
   // the host lacks what a scheme needs.
-  let auths = line.grants.auths |> list.map((g) => authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!)!
+  var auths: List[authenticator.Resolved] = []
+  for g in line.grants.auths {
+    auths = auths + [authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!]
+  }
   if mode != "replay" then {
     for a in auths {
       authenticator.ready(a) |> result.map_err((e) => "--auth ${a.scheme}@${a.host.host}: ${e}")!
@@ -268,11 +272,21 @@ local effect fn invoked(composed: compose.Composition?) -> Value? = match compos
   _ => none,
 }
 
+// Applies a finished request. A run that ends is applied here, on Almide's
+// wasm host (src/host.almd); one that serves on an address is still applied
+// by the native engine (ADR-0006, stage 4).
+local effect fn apply(req: Value) -> engine.Outcome =
+  if (value.get_string(req, "listen") ?? "") != "" then engine.serve(req)!
+  else {
+    let r = host.run(req)!
+    engine.Outcome { exit_code: r.exit_code, error: r.error, replayed: r.replayed }
+  }
+
 // One run on this process, to its end: what `run` does, and what the
 // process behind a background run does.
 local effect fn run_here(line: grants.RunLine, composed: compose.Composition?, mode: String, written: List[String]) -> Int = {
   let whole = whole_request(line, composed, mode, written, 0)!
-  let outcome = engine.run(match invoked(composed)! {
+  let outcome = apply(match invoked(composed)! {
     some(door) => {
       guard mode == "" else err("[invoke] takes requests from outside, which a record cannot replay: --record is for a run that ends")!
       value.merge(whole, door)
@@ -391,7 +405,7 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
   for k in p.checks {
     checks = checks + [check_entry(k, p.audit, true)!]
   }
-  let outcome = engine.run(value.object([
+  let outcome = apply(value.object([
     ("path", value.string("")),
     ("listen", value.string(p.listen)),
     ("token", value.string(token)),
@@ -535,7 +549,10 @@ local effect fn created_now() -> String = match env.get("SOURCE_DATE_EPOCH") {
 local effect fn cmd_build(args: List[String]) -> Int = {
   let line = parse_build(args)!
   let context = if line.context == "" then "." else line.context
-  let names = line.tags |> list.map((t) => reference.parse(t)!)!
+  var names: List[reference.Reference] = []
+  for t in line.tags {
+    names = names + [reference.parse(t)!]
+  }
   let (wasm_path, r) = if line.file == "" and fs.is_file(context) then {
     (context, image.Recipe { wasm: context, description: "", config: image.empty() })
   } else {

@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// The record of what a run did at its boundary (`--audit FILE`): one JSON
+// object per line, appended, each with the time it was written. A line that
+// cannot be written is dropped rather than failing the run it describes.
+//
+// The audit names where a request went and what it carried, never a query
+// string or a header value.
+
+import fs
+import net
+import self.jsontext
+import self.reach
+
+/// Opens the file for appending, creating it, so that a run whose audit
+/// cannot be written is refused before it starts. "" is no audit.
+effect fn open(path: String) -> Unit = {
+  if path != "" then {
+    fs.append_text(path, "") |> result.map_err((e) => "cannot open ${path}: ${e}")!
+  }
+}
+
+/// One line. `fields` are the record's own; the time is added.
+effect fn record(path: String, fields: List[(String, Value)]) -> Unit = {
+  if path != "" then {
+    let line = jsontext.text(value.object(fields + [("time", value.string(datetime.to_iso(datetime.now())))]))
+    let _ = fs.append_text(path, "${line}\n")
+  }
+}
+
+local fn decision(admitted: Bool) -> Value = value.string(if admitted then "allow" else "deny")
+
+/// One socket use the guest attempted and how it was decided; `reason`, for
+/// a refusal that a grant written out would turn around.
+effect fn socket(path: String, address: String, port: Int, used: String, admitted: Bool, reason: String?) -> Unit =
+  record(path, [
+    ("kind", value.string("socket")),
+    ("decision", decision(admitted)),
+    ("use", value.string(used)),
+    ("address", value.string(address)),
+    ("port", value.int(port)),
+  ] + (match reason {
+    some(why) => [("reason", value.string(why))],
+    none => [],
+  }))!
+
+/// One name the guest asked to have looked up and how it was decided. The
+/// name is the guest's text, so only so much of it is kept.
+effect fn lookup(path: String, name: String, admitted: Bool) -> Unit =
+  record(path, [("kind", value.string("lookup")), ("decision", decision(admitted)), ("name", value.string(string.take(name, 255)))])!
+
+/// An address `name` resolved to, left out because it is in a range the run
+/// reaches only by granting the address itself.
+effect fn refused_address(path: String, name: String, ip: net.IpAddr, range: reach.Range) -> Unit =
+  record(path, [
+    ("kind", value.string("lookup")),
+    ("decision", value.string("deny")),
+    ("name", value.string(string.take(name, 255))),
+    ("address", value.string(reach.ip_text(ip))),
+    ("reason", value.string("${name} resolves to ${reach.ip_text(ip)}, in ${range.text}, which a name, * and public do not reach: ${reach.how_to_reach(ip, none, range)}")),
+  ])!

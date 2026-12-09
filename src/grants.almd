@@ -200,11 +200,12 @@ fn parse_publish(text: String) -> String! = {
 fn parse_secret(text: String) -> SecretGrant! = {
   let (name, places) = string.split_once(text, "@") |> option.to_result("'${text}' binds a secret to no host: write NAME@HOST, for example API_KEY@api.example.com")!
   guard name != "" and places != "" else err("'${text}' binds a secret to no host: write NAME@HOST, for example API_KEY@api.example.com")
-  let hosts = string.split(places, ",") |> list.map((place) => {
+  var hosts: List[NetRule] = []
+  for place in string.split(places, ",") {
     let rule = parse_net(place)!
-    guard rule.host != PUBLIC else err("a secret is bound to named hosts, not to '${place}'")
-    { ...rule, port: if rule.port == 0 then 443 else rule.port }
-  })!
+    guard rule.host != PUBLIC else err("a secret is bound to named hosts, not to '${place}'")!
+    hosts = hosts + [{ ...rule, port: if rule.port == 0 then 443 else rule.port }]
+  }
   SecretGrant { name: name, hosts: hosts }
 }
 
@@ -218,11 +219,12 @@ fn parse_auth(text: String) -> AuthGrant! = {
   let parts = string.split(rest, ",")
   let rule = parse_net(list.first(parts) ?? "")!
   guard rule.host != PUBLIC else err("requests are authenticated to a named host, not to '${list.first(parts) ?? ""}'")
-  let params = list.drop(parts, 1) |> list.map((part) => {
+  var params: List[(String, String)] = []
+  for part in list.drop(parts, 1) {
     let (key, written) = string.split_once(part, "=") |> option.to_result("'${part}' in '${text}' is not KEY=VALUE; for another host, give the option again")!
-    guard key != "" and written != "" else err("'${part}' in '${text}' is not KEY=VALUE")
-    (key, written)
-  })!
+    guard key != "" and written != "" else err("'${part}' in '${text}' is not KEY=VALUE")!
+    params = params + [(key, written)]
+  }
   let keys = params |> list.map((p) => {
     let (key, _) = p
     key

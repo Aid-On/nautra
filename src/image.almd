@@ -30,7 +30,11 @@ local fn string_list(table: Value, key: String, where: String) -> List[String]! 
   none => [],
   some(v) => {
     let items = value.as_array(v) |> result.map_err((_) => "${where}${key} must be a list of strings")!
-    items |> list.map((item) => value.as_string(item) |> result.map_err((_) => "${where}${key} must be a list of strings")!)!
+    var read: List[String] = []
+    for item in items {
+      read = read + [value.as_string(item) |> result.map_err((_) => "${where}${key} must be a list of strings")!]
+    }
+    read
   },
 }
 
@@ -46,10 +50,11 @@ local fn env_table(run: Value) -> List[EnvVar]! = match value.get(run, "env") {
   none => [],
   some(table) => {
     let entries = value.as_object(table) |> result.map_err((_) => "[run.env] must be a table of strings")!
-    entries |> list.map(((name, v)) => EnvVar {
-      name: name,
-      value: value.as_string(v) |> result.map_err((_) => "[run.env] ${name} must be a string")!,
-    })!
+    var read: List[EnvVar] = []
+    for (name, v) in entries {
+      read = read + [EnvVar { name: name, value: value.as_string(v) |> result.map_err((_) => "[run.env] ${name} must be a string")! }]
+    }
+    read
   },
 }
 
