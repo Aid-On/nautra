@@ -44,6 +44,14 @@ Releases before this file was started are described on the
   published over MCP. Each has a README with the run line it needs, and the
   integration suite runs every one. `bash scripts/build-examples.sh go rust`
   builds them.
+- Examples of SQLite and DuckDB themselves, compiled for WASI from their C
+  and C++ source ([sqlite](examples/rust/sqlite/README.md),
+  [duckdb](examples/rust/duckdb/README.md)): a database file, SQL straight
+  over CSV, Parquet and JSON files, and what it takes to build each. They
+  need [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases), named
+  by `WASI_SDK_PATH`, and are left out of the build without it. The guide on
+  [building a workload](docs/guides/workloads.md) has a section on C and
+  C++.
 - Documentation, in [docs/](docs/README.md).
 
 ### Changed

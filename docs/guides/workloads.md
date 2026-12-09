@@ -86,19 +86,58 @@ built with the same command and run with `-p`. The
 hundred lines.
 
 Crates that are Rust all the way down build as they are. One that wraps a C
-library needs a C compiler for WASI besides
-([wasi-sdk](https://github.com/WebAssembly/wasi-sdk)).
+or C++ library needs a compiler for WASI besides: see the next section.
+
+## C and C++
+
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) is clang with a
+C library for WASI. Unpack a release, and:
+
+```bash
+$WASI_SDK_PATH/bin/clang --target=wasm32-wasip2 -O2 hello.c -o hello.wasm
+nautra run hello.wasm
+```
+
+A Rust crate that compiles C in its build script finds the compiler by the
+same variable, so a library reaches a workload this way too:
+
+```bash
+WASI_SDK_PATH=~/wasi-sdk/wasi-sdk-34.0-arm64-macos cargo build --release --target wasm32-wasip2
+```
+
+The [sqlite](../../examples/rust/sqlite/README.md) and
+[duckdb](../../examples/rust/duckdb/README.md) examples are SQLite and
+DuckDB built like that. What they met on the way holds for other C and C++:
+
+- **C++ exceptions** work, compiled with
+  `-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false` and linked with
+  `-lunwind`. Without the second flag clang 23 writes the older encoding,
+  and nautra refuses the binary: *not a runnable component: failed to
+  compile*.
+- **There are no file locks.** `fcntl(F_SETLK)` is refused: *Not supported*
+  from wasi-sdk 34's C library, *Invalid argument* from the one Rust 1.98
+  links. A library that locks its files has to lock another way (SQLite
+  built for WASI makes a directory beside the database), or be given the
+  lock by the program around it (the DuckDB example).
+- **Some of POSIX is emulated, some is not there.** `mmap`, `getpid` and
+  signals are in libraries wasi-sdk has you ask for
+  (`-D_WASI_EMULATED_MMAN` and `-lwasi-emulated-mman`, and so on). The limit
+  on open files, the terminal's size, network interfaces and the path of a
+  Unix socket are not there at all, and a large program needs a stand-in for
+  each one it names. The DuckDB example's
+  [`wasi/`](../../examples/rust/duckdb/wasi) directory is that list for
+  DuckDB.
 
 ## Other languages
 
-Anything that produces a WASI module or component runs: C and C++ with
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk), Zig, TinyGo, C# and
+Anything that produces a WASI module or component runs: Zig, TinyGo, C# and
 others, and interpreters compiled to Wasm for Python, JavaScript and Ruby.
 What the integration suite runs on every change is narrower, and is what
 the statements on this page were checked with: guests written in
 [Almide](https://github.com/almide/almide), and the
-[examples](examples.md) in Go and Rust. If a binary from another toolchain
-does not run, that is a bug to report.
+[examples](examples.md) in Go and Rust, two of them over a C and a C++
+library. If a binary from another toolchain does not run, that is a bug to
+report.
 
 ## What a workload can expect
 

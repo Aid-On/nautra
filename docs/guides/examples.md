@@ -13,6 +13,8 @@ integration suite runs every one of them on each change.
 | [thumbnail](../../examples/go/thumbnail/README.md) | Go | a file converter that sees one directory to read and one to write |
 | [kv](../../examples/rust/kv/README.md) | Rust | an embedded database in one mounted directory, read-only for a run that only reads |
 | [sql](../../examples/rust/sql/README.md) | Rust | SQL over the CSV files of one directory |
+| [sqlite](../../examples/rust/sqlite/README.md) | Rust over C | SQLite itself: one database file, which the host's `sqlite3` reads too |
+| [duckdb](../../examples/rust/duckdb/README.md) | Rust over C++ | DuckDB itself: SQL over files and a database, where a container would run a server |
 | [notes-api](../../examples/rust/notes-api/README.md) | Rust | an HTTP service with `-p` that keeps its state in one directory |
 | [mcp-tools](../../examples/go/mcp-tools/README.md) | Go | three tools published as an MCP server, each with grants of its own |
 | [agent](../../examples/agent/nautra.toml) | Almide | an agent whose model key it never holds, with two tools |
@@ -54,8 +56,12 @@ bash scripts/build-examples.sh go rust     # to target/wasm/go and target/wasm/r
 |---|---|---|
 | Go | Go 1.21 or newer | WASI preview 1 modules |
 | Rust | cargo, and `rustup target add wasm32-wasip2` | WASI 0.2 components |
+| Rust over C or C++ (`sqlite`, `duckdb`) | besides, an unpacked [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) named by `WASI_SDK_PATH` | WASI 0.2 components |
 
 Each example also builds on its own with the one command its README gives.
+`export WASI_SDK_PATH="$(bash scripts/install-wasi-sdk.sh)"` fetches the
+wasi-sdk release the two were built with; without `WASI_SDK_PATH` they are
+left out.
 
 ## A database without a server
 
@@ -67,19 +73,38 @@ its data is a directory on the run line.
   [redb](https://www.redb.org), a transactional key-value store.
 - [sql](../../examples/rust/sql/README.md) uses
   [GlueSQL](https://gluesql.org) over CSV files.
+- [sqlite](../../examples/rust/sqlite/README.md) is
+  [SQLite](https://sqlite.org) itself. The file it writes is the one
+  `sqlite3` opens on the host.
+- [duckdb](../../examples/rust/duckdb/README.md) is
+  [DuckDB](https://duckdb.org) itself: SQL straight over CSV, Parquet and
+  JSON files, a database file, and answers written out as files.
 
-Both are Rust all the way down and build with cargo alone. A run that only
-reads is given the directory read-only, and then it cannot change the data
-whatever it is asked to do:
+The first two are Rust all the way down and build with cargo alone. SQLite
+is C and DuckDB is C++: they build for WASI with
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases).
+
+A run that only reads is given the directory read-only, and then it cannot
+change the data whatever it is asked to do:
 
 ```text
-$ nautra run -v ./data:/data:ro sql.wasm "INSERT INTO tides VALUES ('Nemuro', '2026-12-10', '02:10', '08:40')"
-sql: storage: Operation not permitted (os error 63)
+$ nautra run -v ./my-data:/data:ro sqlite.wasm /data/tides.db 'DELETE FROM tides'
+sqlite: attempt to write a readonly database
+
+$ nautra run -v ./my-data:/data:ro duckdb.wasm /data/tides.duckdb 'DELETE FROM tides'
+duckdb: Invalid Input Error: Cannot execute statement of type "EXECUTE" on database "tides" which is attached in read-only mode!
 ```
 
-SQLite and DuckDB are C and C++ and build for WASI with
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk). There is no example of
-either yet.
+Two things are different from a database in a container, and each
+example's README says how it deals with them:
+
+- **WASI has no file locks.** SQLite built for WASI locks with a directory
+  beside the database. DuckDB is given no lock at all, so its example takes
+  one the same way itself. Runs take turns; a program on the host that locks
+  the usual way is not kept out.
+- **A binary is compiled each time it starts.** SQLite is 1.2 MB and a query
+  takes about 0.18 s. DuckDB is 43 MB and a query takes about 6 s, nearly
+  all of it that compilation.
 
 ## See also
 

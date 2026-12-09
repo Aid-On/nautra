@@ -86,9 +86,9 @@ and 0.55 s.
 
 ## SQLite and DuckDB
 
-Both are C and C++, and build for WASI with
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk). There is no example of
-either here yet.
+Both run here too. They are C and C++, and build for WASI with
+[wasi-sdk](https://github.com/WebAssembly/wasi-sdk): see
+[sqlite](../sqlite/) and [duckdb](../duckdb/).
 
 ## As an image
 
