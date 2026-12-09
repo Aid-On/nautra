@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-// Requests the host authenticates (ADR-0004): the schemes there are, and the
-// copy of nautra that answers for them.
+// Requests the host authenticates (ADR-0004): the schemes there are, and how
+// a request is answered for.
 //
 // A destination granted with `--auth` has every request authenticated on the
-// way out. The request is in the engine, which cannot call Almide, so nautra
-// starts itself once more (`nautra __auth`) and the engine asks that copy
-// over a pipe: one line of JSON for a request, one line back saying which
-// headers to drop and which to put on.
+// way out. A run that ends asks `answer` directly (src/host.almd). A run that
+// serves is still applied by the native engine, which cannot call Almide, so
+// for it nautra starts itself once more (`nautra __auth`) and the engine asks
+// that copy over a pipe: one line of JSON for a request, one line back
+// saying which headers to drop and which to put on.
 //
-// The copy is the only part of nautra that reads the host's credentials for
-// a scheme, so the question it is asked carries no key, and neither does the
-// request document of a run.
+// Only a scheme's own file reads the host's credentials, when it answers, so
+// the question carries no key, and neither does the request document of a
+// run.
 //
 // To add a scheme: write its file after auth_sigv4.almd, and add it to the
 // three matches below. Nothing else changes — not the option, not the
@@ -44,6 +45,9 @@ effect fn ready(r: Resolved) -> Unit = match r.scheme {
   _ => err(no_scheme(r.scheme))!,
 }
 
+/// How to authenticate the request `q` describes, or why it cannot be.
+effect fn answer(q: auth.Question) -> auth.Answer = reply(q)!
+
 local effect fn reply(q: auth.Question) -> auth.Answer = match q.scheme {
   "sigv4" => auth_sigv4.reply(q)!,
   _ => err(no_scheme(q.scheme))!,
@@ -54,12 +58,14 @@ local fn field(doc: Value, key: String) -> String! =
 
 local fn pairs(doc: Value, key: String) -> List[(String, String)]! = {
   let rows = value.get(doc, key) |> option.to_result("the question has no ${key}")! |> value.as_array |> result.map_err((_) => "${key} is not a list")!
-  rows |> list.map((row) => {
+  var read: List[(String, String)] = []
+  for row in rows {
     let cells = value.as_array(row) |> result.map_err((_) => "${key} holds something that is not a pair")!
     let name = value.as_string(list.get(cells, 0) ?? value.null()) |> result.map_err((_) => "${key} holds something that is not a pair")!
     let written = value.as_string(list.get(cells, 1) ?? value.null()) |> result.map_err((_) => "${key} holds something that is not a pair")!
-    (name, written)
-  })!
+    read = read + [(name, written)]
+  }
+  read
 }
 
 /// One line from the engine, read.

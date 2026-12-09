@@ -8,9 +8,10 @@ repository = "https://github.com/Aid-On/nautra"
 
 # Exactly what nautra reaches: Almide refuses a kind nothing uses. Every place
 # is "*", because the files, hosts and environment variables nautra reaches
-# are the ones a command line or a file names when it runs.
+# are the ones a command line or a file names when it runs. `Wasm` is running
+# a guest (src/host.almd); what the guest reaches is what its run grants.
 [permissions]
-allow = ["FS.read", "FS.write", "IO", "Env.read", "Time", "Net", "Proc", "Rand", "Abort"]
+allow = ["FS.read", "FS.write", "IO.stdin", "IO.stdout", "IO.stderr", "Env.read", "Time", "Net.fetch", "Net.listen", "Proc", "Rand", "Abort", "Wasm", "KV"]
 fs = { read = ["*"], write = ["*"] }
 net = ["*"]
 env = ["*"]
@@ -18,6 +19,10 @@ env = ["*"]
 # a background run from another process that later got its pid), and signal
 # a background run to stop it.
 proc = ["ps", "kill"]
+# Stores that last as long as the process (src/reach.almd): the addresses a
+# run has been told `*` does not reach, said once, and how often the test
+# hook has answered for each name. Almide's check names none of them here.
+kv = []
 # Porta's native sandbox, built in: what confines a tool or a check that is a
 # native command. Its native code is the kernel-facing half of nautra's
 # sister project. "." is nautra's own native code, the engine.
@@ -43,9 +48,10 @@ sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
 [trust]
 owners = ["github.com/o6lvl4"]
 
-# The only native code is the engine: wasmtime, the two parsers it needs (the
-# wasm binary format for `inspect`, TOML for the Nautrafile), and JSON Schema
-# for checking a tool call's arguments. mimalloc is the allocator of a
+# The only native code is the engine of a run that serves (a run that ends is
+# Almide's `wasmhost`): wasmtime, the two parsers it needs (the wasm binary
+# format for `inspect`, TOML for the Nautrafile), and JSON Schema for checking
+# a tool call's arguments, for both kinds of run. mimalloc is the allocator of a
 # statically linked build and of no other (native/engine.rs).
 # rustls, tokio-rustls and webpki-roots are the TLS wasmtime-wasi-http already
 # carries, named here because outbound HTTP connects to the address it
@@ -62,7 +68,6 @@ tokio = { version = "1", features = ["net", "signal", "time", "rt", "macros"] }
 wasmparser = "0.258.3"
 serde_json = "1"
 sha2 = "0.10"
-base64 = "0.22"
 jsonschema = { version = "=0.56.0", default-features = false }
 toml = "0.8"
 mimalloc = { version = "0.1", default-features = false }

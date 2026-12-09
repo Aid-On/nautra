@@ -71,7 +71,11 @@ local fn strings(table: Value, key: String, where: String) -> List[String]! = ma
   none => [],
   some(v) => {
     let items = value.as_array(v) |> result.map_err((_) => "${where} ${key} must be a list of strings")!
-    items |> list.map((item) => value.as_string(item) |> result.map_err((_) => "${where} ${key} must be a list of strings")!)!
+    var read: List[String] = []
+    for item in items {
+      read = read + [value.as_string(item) |> result.map_err((_) => "${where} ${key} must be a list of strings")!]
+    }
+    read
   },
 }
 
@@ -194,6 +198,23 @@ local fn check(name: String, table: Value, base: String) -> Check! = {
   }
 }
 
+// The file's tools and its checks, each read from its own table.
+local fn tools_of(doc: Value, base: String) -> List[Tool]! = {
+  var read: List[Tool] = []
+  for (name, table) in entries(doc, "tools")! {
+    read = read + [tool(name, table, base)!]
+  }
+  read
+}
+
+local fn checks_of(doc: Value, base: String) -> List[Check]! = {
+  var read: List[Check] = []
+  for (name, table) in entries(doc, "checks")! {
+    read = read + [check(name, table, base)!]
+  }
+  read
+}
+
 local fn entries(doc: Value, key: String) -> List[(String, Value)]! = match value.get(doc, key) {
   some(table) => value.as_object(table) |> result.map_err((_) => "[${key}] must be a table")!,
   none => [],
@@ -239,9 +260,9 @@ fn parse_published(doc: Value, base: String) -> Published! = {
   let table = value.get(doc, "mcp") |> option.to_result("nautra.toml needs an [mcp] table")!
   only_keys(table, ["listen", "token", "open", "audit"], "[mcp]")!
   let (listen, token) = door(table, "[mcp]")!
-  let tools = entries(doc, "tools")! |> list.map(((name, table)) => tool(name, table, base)!)!
+  let tools = tools_of(doc, base)!
   guard not list.is_empty(tools) else err("[mcp] publishes the file's tools, and it has none")
-  let checks = entries(doc, "checks")! |> list.map(((name, table)) => check(name, table, base)!)!
+  let checks = checks_of(doc, base)!
   for c in checks {
     guard not c.finish else err("[checks.${c.name}] is a finish check, and published tools have no run that finishes; set it `before` a tool")
     for named in c.before {
@@ -266,8 +287,8 @@ fn parse(doc: Value, base: String) -> Composition! = {
   let image = text(agent, "image", "[agent]")! |> option.to_result("[agent] needs an image")!
   let publish = option.to_list(text(agent, "publish", "[agent]")!) |> list.flat_map((p) => ["-p", p])
   let audit = option.to_list(text(agent, "audit", "[agent]")!) |> list.flat_map((a) => ["--audit", beside(base, a)])
-  let tools = entries(doc, "tools")! |> list.map(((name, table)) => tool(name, table, base)!)!
-  let checks = entries(doc, "checks")! |> list.map(((name, table)) => check(name, table, base)!)!
+  let tools = tools_of(doc, base)!
+  let checks = checks_of(doc, base)!
   for c in checks {
     for named in c.before {
       guard named == "*" or list.any(tools, (t) => t.name == named) else err("[checks.${c.name}] is set before '${named}', which is not one of the tools")

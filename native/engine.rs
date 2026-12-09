@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The engine: one WebAssembly workload run under exactly the grants it was
-//! given. Everything that decides *what* a run may do lives in Almide; this
-//! file applies a finished request to wasmtime and reports how the run ended.
+//! The engine of a run that serves: an HTTP component published on an
+//! address, a composition's tools published as MCP, `[invoke]`. Everything
+//! that decides *what* a run may do lives in Almide; this file applies a
+//! finished request to wasmtime. A run that ends is applied in Almide, on its
+//! wasm host (`src/host.almd`); what is here goes the same way when serving
+//! does (ADR-0006, stage 4).
 //!
 //! A request is one JSON document (see `src/engine.almd`). A guest starts with
 //! no arguments beyond its own, an empty environment, a closed stdin, no
@@ -23,7 +26,6 @@ use wasmtime_wasi::sockets::SocketAddrUse;
 use wasmtime_wasi::{FsPerms, I32Exit, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpView};
 
-use journal::Journal;
 use lookup::Lookups;
 use outbound::{Audit, Outbound};
 use tools::Tools;
@@ -36,8 +38,6 @@ mod init;
 mod inspect;
 #[path = "engine/invoke.rs"]
 mod invoke;
-#[path = "engine/journal.rs"]
-mod journal;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
@@ -55,8 +55,10 @@ mod tools;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
+pub use native::nt_run_native;
 pub use serve::nt_serve;
 pub use spawn::nt_spawn_self;
+pub use tools::nt_schema_check;
 
 /// A statically linked build (the Linux releases, against musl) allocates
 /// with mimalloc. Compiling a guest is many small allocations from several
@@ -101,21 +103,8 @@ const EXIT_TIMEOUT: i64 = 124;
 const EXIT_REFUSED: i64 = 125;
 /// The guest ended well, and a finish check did not accept its work.
 const EXIT_NOT_ACCEPTED: i64 = 4;
-/// A replayed or resumed run that did not follow its record.
-const EXIT_LEFT_RECORD: i64 = 3;
 const EXIT_TRAPPED: i64 = 134;
 const EXIT_CEILING: i64 = 137;
-
-/// Runs one workload to completion with this process's stdout and stderr.
-/// Returns `{"exit_code": N}`, with `"error"` beside it when the run ended
-/// for a reason the guest did not choose.
-pub fn nt_run(request_json: &str) -> String {
-    let outcome = match serde_json::from_str::<Value>(request_json) {
-        Ok(request) => run(&request),
-        Err(error) => refused(format!("malformed run request: {error}")),
-    };
-    outcome.to_string()
-}
 
 /// Parses TOML and returns it as JSON text, or `{"error": …}`. The Nautrafile
 /// is TOML; the rest of nautra reads JSON values.
@@ -123,6 +112,21 @@ pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),
         Err(error) => json!({ "error": error.to_string() }).to_string(),
+    }
+}
+
+/// Appends `text` to the file at `path` and flushes it to disk: one line of
+/// a run's record (`src/journal.almd`), there before the run goes on. ""
+/// when it is written, else why not. Until Almide's `fs` can flush.
+pub fn nt_append_synced(path: &str, text: &str) -> String {
+    use std::io::Write;
+    let written = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_data()
+    });
+    match written {
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
     }
 }
 
@@ -221,14 +225,14 @@ struct ComponentCtx {
 }
 
 impl ComponentCtx {
-    fn new(mut wasi: WasiCtxBuilder, request: &Value, limits: &Limits, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>, journal: Option<Arc<Journal>>) -> ComponentCtx {
+    fn new(mut wasi: WasiCtxBuilder, request: &Value, limits: &Limits, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>) -> ComponentCtx {
         ComponentCtx {
             wasi: wasi.build(),
             table: ResourceTable::new(),
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
             lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone()),
-            outbound: Outbound::of(request, audit, tools, journal),
+            outbound: Outbound::of(request, audit, tools),
         }
     }
 }
@@ -266,10 +270,6 @@ struct Captured {
     stderr: String,
 }
 
-fn run(request: &Value) -> Value {
-    run_with(request, None)
-}
-
 /// Runs a workload with `stdin` as its input and returns what it wrote. This
 /// is how a tool or a check is called, whether it is a Wasm image or a native
 /// command handed to Porta.
@@ -304,12 +304,11 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Err(reason) => return refused(reason),
     };
     let prepared = Audit::of(request).and_then(|audit| {
-        let journal = Journal::of(request)?;
-        let tools = Tools::of(request, audit.clone(), journal.clone())?;
+        let tools = Tools::of(request, audit.clone())?;
         let wasi = wasi_builder(request, audit.clone(), capture)?;
-        Ok((audit, journal, tools, wasi))
+        Ok((audit, tools, wasi))
     });
-    let (audit, journal, tools, wasi) = match prepared {
+    let (audit, tools, wasi) = match prepared {
         Ok(prepared) => prepared,
         Err(reason) => return refused(reason),
     };
@@ -319,20 +318,14 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     }
     let deadline = Deadline::arm(limits.timeout_ms);
     let ended = if component {
-        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
+        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone()), &limits, &deadline)
     } else {
         run_module(&engine, &bytes, wasi, &limits, &deadline)
     };
-    let mut report = match ended {
+    let report = match ended {
         Ok(result) => exit_report(result, &limits),
         Err(reason) => return refused(reason),
     };
-    if let Some(journal) = &journal {
-        report["replayed"] = json!(journal.replayed());
-        if let Err(reason) = journal.finish(report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED)) {
-            return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}") });
-        }
-    }
     // A guest saying it is done is a claim; the finish checks are what
     // accept it.
     if let Some(tools) = tools.filter(|tools| report["exit_code"] == json!(0) && tools.has_finish_checks()) {

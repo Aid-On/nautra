@@ -127,8 +127,14 @@ local fn with_extra(request: porta_sandbox.Request, words: List[String]) -> port
 fn plan(e: Entry) -> Plan! = {
   let program = list.first(e.command) |> option.to_result("command is empty")!
   guard e.reads == "strict" or e.reads == "open" else err("reads is 'strict' or 'open', not '${e.reads}'")
-  let dirs = e.mounts |> list.map((m) => mount(e.base, m)!)!
-  let rules = e.net |> list.map((n) => net_rule(n)!)!
+  var dirs: List[String] = []
+  for m in e.mounts {
+    dirs = dirs + [mount(e.base, m)!]
+  }
+  var rules: List[(String, String)] = []
+  for n in e.net {
+    rules = rules + [net_rule(n)!]
+  }
   // A port on every address is granted by the two ranges together, and "*:0"
   // is every port: the network left open.
   let wholes = e.net |> list.filter_map((n) => result.to_option(grants.parse_net(n))) |> list.filter((r) => list.contains(EVERY_ADDRESS, r.host))
@@ -138,7 +144,10 @@ fn plan(e: Entry) -> Plan! = {
     guard list.any(wholes, (o) => o.host == other and o.port == r.port) else err("net = [\"${r.host}${port}\"]: the sandbox holds a native command to a port on every address, IPv4 and IPv6 alike; write ${r.host}${port} and ${other}${port} together")
   }
   let open = list.any(rules, ((_, port)) => port == "*:0")
-  let bound = e.secrets |> list.map((s) => grants.parse_secret(s)!)!
+  var bound: List[grants.SecretGrant] = []
+  for s in e.secrets {
+    bound = bound + [grants.parse_secret(s)!]
+  }
   for secret in bound {
     for place in secret.hosts {
       guard place.port == 443 and not is_address(place.host) else err("secret ${secret.name}: for a native command a secret is bound to a host name over HTTPS, not to ${place.host}:${place.port}")

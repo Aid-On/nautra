@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
-// Every call into the native engine (native/engine.rs). Policy is decided on
-// this side; the engine receives one finished request and applies it.
+// Every call into the native side (native/engine.rs), and the request
+// document a run is decided into. A run that ends is applied in Almide
+// (src/host.almd); a run that serves — an HTTP component, a composition's
+// tools, `[invoke]` — is still applied by the native engine, which receives
+// the same finished request.
 
 import json
 import secret
 import self.authenticator
 import self.grants
-
-@extern(rs, "engine", "nt_run")
-fn nt_run(request_json: String) -> String
 
 @extern(rs, "engine", "nt_serve")
 fn nt_serve(request_json: String) -> String
@@ -25,12 +25,31 @@ fn nt_inspect(path: String) -> String
 @extern(rs, "engine", "nt_toml_to_json")
 fn nt_toml_to_json(text: String) -> String
 
+// Until Almide validates JSON Schema: checks a tool's input schema, and a
+// call's arguments against it.
+@extern(rs, "engine", "nt_schema_check")
+fn nt_schema_check(schema_json: String, arguments_json: String) -> String
+
+// Until Almide can name its own executable, and start it when `[permissions]
+// proc` lists commands by name: a native tool or check, run by this
+// executable once more.
+@extern(rs, "engine", "nt_run_native")
+fn nt_run_native(args_json: String, stdin: String) -> String
+
+// Until Almide's `fs` can flush an append to disk: one line of a run's
+// record, on disk before the run goes on.
+@extern(rs, "engine", "nt_append_synced")
+fn nt_append_synced(path: String, text: String) -> String
+
 // What a .wasm file is and which names it imports and exports.
 type Surface = { kind: String, imports: List[String], exports: List[String], size: Int }
 
-// How a run ended. `error` is empty when the guest chose its own exit;
-// `replayed` counts the exchanges that were answered from a record.
+// How a served run ended. `error` is empty when nothing went wrong.
 type Outcome = { exit_code: Int, error: String, replayed: Int }
+
+// How a native tool or check ended, and what it wrote (each kept up to
+// 1 MiB).
+type NativeRun = { exit_code: Int, error: String, stdout: String, stderr: String }
 
 local fn strings(doc: Value, key: String) -> List[String] =
   (value.get_array(doc, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
@@ -130,11 +149,35 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
     ("listen", value.string(g.publish)),
   ])
 
-// Runs to completion on this process's stdout and stderr. A request that
-// names an address to listen on is served there until interrupted.
-effect fn run(req: Value) -> Outcome = {
-  let serving = (value.get_string(req, "listen") ?? "") != ""
-  let doc = json.parse(if serving then nt_serve(json.stringify(req)) else nt_run(json.stringify(req)))!
+/// The ways `arguments` do not meet `schema`, at most eight, each saying
+/// where; err when `schema` is not a schema.
+fn schema_violations(schema: Value, arguments: Value) -> List[String]! = {
+  let doc = json.parse(nt_schema_check(json.stringify(schema), json.stringify(arguments)))!
+  match value.get_string(doc, "schema") {
+    some(why) => err(why),
+    none => ok(strings(doc, "violations")),
+  }
+}
+
+/// Runs a native tool or check: this executable once more with `args`,
+/// `stdin` on its stdin.
+effect fn run_native(args: List[String], stdin: String) -> NativeRun = {
+  let doc = json.parse(nt_run_native(json.stringify(value.array(args |> list.map(value.string))), stdin))!
+  NativeRun {
+    exit_code: value.get_int(doc, "exit_code") ?? 125,
+    error: value.get_string(doc, "error") ?? "",
+    stdout: value.get_string(doc, "stdout") ?? "",
+    stderr: value.get_string(doc, "stderr") ?? "",
+  }
+}
+
+/// Appends `text` to `path` and flushes it to disk; "" when it is there,
+/// else why not.
+effect fn append_synced(path: String, text: String) -> String = nt_append_synced(path, text)
+
+// Serves a request that names an address to listen on, until interrupted.
+effect fn serve(req: Value) -> Outcome = {
+  let doc = json.parse(nt_serve(json.stringify(req)))!
   Outcome {
     exit_code: value.get_int(doc, "exit_code") ?? 125,
     error: value.get_string(doc, "error") ?? "",

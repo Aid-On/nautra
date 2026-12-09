@@ -76,7 +76,7 @@ fn serve(request: Value) -> Result<Value, String> {
     if request["journal"]["path"].as_str().is_some_and(|path| !path.is_empty()) {
         return Err("a published service takes requests from outside, which a record cannot replay: --record is for a run that ends".into());
     }
-    let tools = Tools::of(&request, audit.clone(), None)?;
+    let tools = Tools::of(&request, audit.clone())?;
     let serving = Serving { engine, pre, request, limits, audit, tools };
     wasmtime_wasi::runtime::in_tokio(listen_and_serve(address, serving))?;
     Ok(json!({ "exit_code": 0 }))
@@ -129,7 +129,7 @@ impl HandlerState for Serving {
     fn instantiate(&self) -> impl Future<Output = wasmtime::Result<Instance<ComponentCtx, Expiry, Worker>>> + Send {
         async move {
             let wasi = wasi_builder(&self.request, self.audit.clone(), None).map_err(wasmtime::Error::msg)?;
-            let mut store = Store::new(&self.engine, ComponentCtx::new(wasi, &self.request, &self.limits, self.audit.clone(), self.tools.clone(), None));
+            let mut store = Store::new(&self.engine, ComponentCtx::new(wasi, &self.request, &self.limits, self.audit.clone(), self.tools.clone()));
             store.limiter(|ctx| &mut ctx.limits);
             if self.limits.fuel > 0 {
                 store.set_fuel(self.limits.fuel)?;
@@ -270,7 +270,7 @@ enum Published {
 /// way. Requests are JSON-RPC over `POST /mcp`, answered whole.
 fn publish_tools(address: SocketAddr, request: &Value) -> Result<Value, String> {
     let audit = Audit::of(request)?;
-    let tools = Tools::of(request, audit, None)?.ok_or("there are no tools to publish")?;
+    let tools = Tools::of(request, audit)?.ok_or("there are no tools to publish")?;
     publish(address, request, Published::Tools(tools), "tools published at", "/mcp")
 }
 
@@ -280,7 +280,7 @@ fn publish_tools(address: SocketAddr, request: &Value) -> Result<Value, String> 
 fn publish_agent(address: SocketAddr, request: &Value) -> Result<Value, String> {
     // A schema that is not one, or an audit file that cannot be opened, is
     // said now rather than on the first request.
-    Tools::of(request, Audit::of(request)?, None)?;
+    Tools::of(request, Audit::of(request)?)?;
     let mut each = request.clone();
     if let Some(fields) = each.as_object_mut() {
         fields.remove("invoke");

@@ -67,3 +67,14 @@ fn read_capped(pipe: Option<impl Read>) -> String {
     }
     String::from_utf8_lossy(&kept).into_owned()
 }
+
+/// A native tool or check for a run that ends (`src/host.almd`): this
+/// executable once more with the arguments `args_json` lists, `stdin` on its
+/// stdin. Returns `{"exit_code", "error", "stdout", "stderr"}`. Until Almide
+/// can name its own executable and start it while `[permissions] proc` lists
+/// commands by name.
+pub fn nt_run_native(args_json: &str, stdin: &str) -> String {
+    let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+    let ran = run_native(&serde_json::json!({ "native": { "args": args } }), stdin.as_bytes().to_vec());
+    serde_json::json!({ "exit_code": ran.exit_code, "error": ran.error, "stdout": ran.stdout, "stderr": ran.stderr }).to_string()
+}

@@ -409,7 +409,7 @@ async fn run_module(prepared: &Prepared, pre: &InstancePre<ModuleCtx>, request: 
 async fn run_component(prepared: &Prepared, request: &Value, capture: &Capture, env: &[(String, String)]) -> Option<Value> {
     let limits = &prepared.limits;
     let built = Audit::of(request).and_then(|audit| {
-        let tools = Tools::of(request, audit.clone(), None)?;
+        let tools = Tools::of(request, audit.clone())?;
         let wasi = wasi_builder(request, audit.clone(), Some(capture))?;
         Ok((audit, tools, wasi))
     });
@@ -421,7 +421,7 @@ async fn run_component(prepared: &Prepared, request: &Value, capture: &Capture, 
         wasi.env(name, value);
     }
     let deadline = Deadline::arm(limits.timeout_ms);
-    let mut store = Store::new(&prepared.engine, ComponentCtx::new(wasi, request, limits, audit, tools.clone(), None));
+    let mut store = Store::new(&prepared.engine, ComponentCtx::new(wasi, request, limits, audit, tools.clone()));
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, &deadline, true);
     let busy = |error: &Error| error.downcast_ref::<PoolConcurrencyLimitError>().is_some();

@@ -1,0 +1,965 @@
+// SPDX-License-Identifier: Apache-2.0
+// One run of a workload, to its end, on Almide's wasm host (`wasmhost`). The
+// request document (src/engine.almd) is read into the guest's settings, and
+// what the guest reaches is decided here, one socket, one name lookup and
+// one outgoing HTTP request at a time, by the functions wasmhost asks:
+//
+// - a socket is held to the run's grants, written as addresses and as the
+//   addresses each granted name resolved to before the run started;
+// - a name lookup is refused unless the name was granted (or a grant reaches
+//   hosts it does not name), and of what the name resolves to the guest is
+//   told only the addresses a name may lead to;
+// - an outgoing request goes to a granted destination only, with secrets put
+//   in place of their placeholders where they are bound, authenticated as
+//   the host where `--auth` says so (authenticator.almd), to an address that
+//   was checked and never to the name again; a request to `tools.nautra` is
+//   answered here, by running the tool it calls;
+// - with `--record`, every exchange is written down, or answered from the
+//   record (journal.almd); with `--audit`, every decision is (audit.almd).
+//
+// A guest starts with no arguments beyond its own, an empty environment, a
+// closed stdin, no directory and no network; each field of the request opens
+// one thing.
+
+import base64
+import fs
+import hash
+import json
+import net
+import wasmhost
+import self.audit
+import self.auth
+import self.authenticator
+import self.engine
+import self.help
+import self.journal
+import self.jsontext
+import self.reach
+
+// Exit codes for runs that did not end by the guest's own choice, after the
+// conventions container users already know: 124 for a deadline, 125 for a
+// run that was refused or could not start, 137 for a resource ceiling.
+let EXIT_TIMEOUT = 124
+let EXIT_REFUSED = 125
+// The guest ended well, and a finish check did not accept its work.
+let EXIT_NOT_ACCEPTED = 4
+// A replayed or resumed run that did not follow its record.
+let EXIT_LEFT_RECORD = 3
+let EXIT_TRAPPED = 134
+let EXIT_CEILING = 137
+
+// The name a guest sends MCP requests to.
+let TOOLS_HOST = "tools.nautra"
+// The largest request the tools endpoint reads, and the most output kept
+// from a tool.
+let MAX_BYTES = 1048576
+// The MCP revision answered when the guest does not ask for one.
+let PROTOCOL = "2025-06-18"
+// The tool a guest may call to run the finish checks itself, and read what
+// they object to while it can still do something about it.
+let VERIFY = "verify"
+// The largest body read whole for a scheme that asks for its hash.
+let MAX_HASHED_BODY = 33554432
+// A body read whole for the record has no limit but this.
+let MAX_RECORDED_BODY = 1099511627776
+
+/// How a run ended. `error` is empty when the guest chose its own exit;
+/// `replayed` counts the exchanges answered from a record.
+type Report = { exit_code: Int, error: String, replayed: Int }
+
+/// How a captured run ended and what it wrote.
+type Captured = { exit_code: Int, error: String, stdout: String, stderr: String }
+
+// A secret the guest may use without ever holding it. The guest is given
+// `placeholder` in place of the value; the value is put on a request only
+// when the request goes to one of `hosts`.
+type HeldSecret = { name: String, placeholder: String, value: String, hosts: List[(String, Int)] }
+
+// A destination whose requests are authenticated on the way out, as the
+// host (ADR-0004). How is the scheme's to say (authenticator.almd); `body`
+// is whether each request's body is to be read whole and hashed.
+type AuthGrant = { scheme: String, params: List[(String, String)], host: String, port: Int, body: Bool }
+
+// A tool, offered to the guest at `tools.nautra`. `request` is the whole run
+// it is called under, prepared before the guest started. A `task` tool is
+// itself an agent: its one argument is handed to it as a command-line
+// argument instead of JSON on stdin. `max_calls` 0 is no ceiling.
+type Tool = { name: String, description: String, input: Value, prepared: Value, task: Bool, max_calls: Int }
+
+// An image the operator requires to agree: before the tools in `before`
+// (`*` is every tool) are called, or, with `finish`, before the run is
+// accepted as finished.
+type Check = { name: String, prepared: Value, before: List[String], finish: Bool }
+
+type Tools = { tools: List[Tool], checks: List[Check], max_calls: Int }
+
+// An outgoing request sent on, waiting to hear what became of it: its audit
+// record so far, and the number it is recorded under (0: not recorded).
+type Pending = { key: String, fields: List[(String, Value)], seq: Int }
+
+// What one run keeps between the questions it is asked: its record, the
+// calls its tools have left (-1: no ceiling), and the requests in flight.
+type State = { journal: journal.Journal?, left: Int, used: List[(String, Int)], pending: List[Pending] }
+
+// What was decided about one request before it was sent: why not, the
+// secrets put on it, how it is to be authenticated, and its headers as they
+// leave.
+type Verdict = { refusal: String?, secrets: List[String], auth: AuthGrant?, headers: List[(String, String)] }
+
+// The policy of one run's network, read from the request.
+type Network = {
+  audit: String,
+  mode: String,
+  reach: reach.Reach,
+  rules: List[reach.Rule],
+  any_name: Bool,
+  names: List[String],
+  granted: List[(String, Int)],
+  secrets: List[HeldSecret],
+  auths: List[AuthGrant],
+}
+
+local fn refused(reason: String) -> Report = Report { exit_code: EXIT_REFUSED, error: reason, replayed: 0 }
+
+local fn strings(doc: Value, key: String) -> List[String] =
+  (value.get_array(doc, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
+
+local fn pairs_of(doc: Value, key: String) -> List[(String, String)] =
+  (value.get_array(doc, key) ?? []) |> list.filter_map((pair) => {
+    let cells = value.as_array(pair) ?? []
+    match (list.get(cells, 0) |> option.flat_map((c) => value.as_string(c)?), list.get(cells, 1) |> option.flat_map((c) => value.as_string(c)?)) {
+      (some(name), some(written)) => some((name, written)),
+      _ => none,
+    }
+  })
+
+local fn is_object(v: Value) -> Bool = result.is_ok(value.as_object(v))
+
+local fn is_loopback(host: String) -> Bool =
+  string.to_lower(host) == "localhost" or (match net.parse_ip(host) {
+    ok(ip) => net.is_loopback(ip),
+    err(_) => false,
+  })
+
+local fn same_name(a: String, b: String) -> Bool = string.to_lower(a) == string.to_lower(b)
+
+// ── What the request grants ─────────────────────────────────────────────
+
+local fn secret_of(entry: Value) -> HeldSecret? = {
+  let hosts = (value.get_array(entry, "hosts") ?? []) |> list.filter_map((h) => match (value.get_string(h, "host"), value.get_int(h, "port")) {
+    (some(host), some(port)) if port >= 0 and port <= 65535 => some((host, port)),
+    _ => none,
+  })
+  guard let name = value.get_string(entry, "name") else none
+  guard let placeholder = value.get_string(entry, "placeholder") else none
+  guard placeholder != "" else none
+  guard let held = value.get_string(entry, "value") else none
+  some(HeldSecret { name: name, placeholder: placeholder, value: held, hosts: hosts })
+}
+
+local fn auth_of(entry: Value) -> AuthGrant? = {
+  guard let port = value.get_int(entry, "port") else none
+  guard port >= 0 and port <= 65535 else none
+  guard let scheme = value.get_string(entry, "scheme") else none
+  guard let host = value.get_string(entry, "host") else none
+  some(AuthGrant {
+    scheme: scheme,
+    params: pairs_of(entry, "params"),
+    host: host,
+    port: port,
+    body: value.get_bool(entry, "body") ?? false,
+  })
+}
+
+// The addresses one `allow` entry opens. A name is resolved now, before the
+// guest runs, so the guest cannot steer where a granted name points
+// afterwards; each address it resolves to that `r` refuses is left out and
+// recorded.
+local effect fn net_rules(entry: Value, r: reach.Reach, audit_path: String) -> List[reach.Rule] = match reach.address_rule(entry)! {
+  some(rule) => [rule],
+  none => {
+    let host = value.get_string(entry, "host") ?? ""
+    let port = reach.rule_port(entry)!
+    let resolved = reach.resolve(host) |> result.map_err((e) => "cannot resolve ${host}: ${e}")!
+    var rules: List[reach.Rule] = []
+    for ip in resolved {
+      match reach.refusing(r, ip) {
+        some(range) => audit.refused_address(audit_path, host, ip, range)!,
+        none => { rules = rules + [reach.Rule { to: some(reach.single(ip)), port: port, except: [] }] },
+      }
+    }
+    rules
+  },
+}
+
+// `"none"` (the default) leaves sockets and name lookup closed. A list opens
+// exactly the listed destinations; its `ranges` (`public`, and `*`, which is
+// `public`) open every address but the ones each takes out, checked at each
+// connection against the address itself. Listening is never opened by a
+// network grant. With no grant but an audit file, sockets are opened with no
+// rule at all, so each attempt is refused and recorded: a run that was given
+// nothing still says what it tried. Name lookup stays closed.
+local effect fn network_of(request: Value, audit_path: String) -> Network = {
+  let net_doc = value.get(request, "net") ?? value.null()
+  let mode = value.get_string(net_doc, "mode") ?? "none"
+  guard mode == "none" or mode == "list" else err("unknown network mode '${mode}'")!
+  let r = reach.of(net_doc)
+  var rules: List[reach.Rule] = []
+  if mode == "list" then {
+    for entry in value.get_array(net_doc, "allow") ?? [] {
+      rules = rules + net_rules(entry, r, audit_path)!
+    }
+    for entry in value.get_array(net_doc, "ranges") ?? [] {
+      rules = rules + [reach.range_rule(entry)!]
+    }
+  }
+  // The hosts granted by name or as addresses. The request's `ranges` are
+  // read by `reach`: they let a request to any host go out, held by the
+  // addresses it leads to.
+  let allowed = if mode == "list" then (value.get_array(net_doc, "allow") ?? []) |> list.filter_map((entry) => {
+    let port = value.get_int(entry, "port") ?? 0
+    match value.get_string(entry, "host") {
+      some(host) => some((host, if port <= 0 or port > 65535 then -1 else port)),
+      none => none,
+    }
+  }) else []
+  let secrets = (value.get_array(request, "secrets") ?? []) |> list.filter_map(secret_of)
+  let auths = (value.get_array(request, "auth") ?? []) |> list.filter_map(auth_of)
+  let lookup_doc = value.get(net_doc, "lookup") ?? value.null()
+  Network {
+    audit: audit_path,
+    mode: mode,
+    reach: r,
+    rules: rules,
+    any_name: value.get_bool(lookup_doc, "any") ?? false,
+    names: strings(lookup_doc, "names") |> list.map(reach.plain),
+    // Binding a secret to a host is also the grant to send HTTP there: a
+    // credential for a place the guest cannot reach would be no use. Naming
+    // a host to authenticate to is the same grant, for the same reason. It
+    // opens HTTP only; raw sockets to that host stay closed.
+    granted: allowed + (secrets |> list.flat_map((s) => s.hosts)) + (auths |> list.map((a) => (a.host, a.port))),
+    secrets: secrets,
+    auths: auths,
+  }
+}
+
+// ── Sockets and name lookups ────────────────────────────────────────────
+
+local fn is_unspecified(ip: net.IpAddr) -> Bool = match ip {
+  V4(0, 0, 0, 0) => true,
+  V6(groups) => list.all(groups, (g) => g == 0),
+  _ => false,
+}
+
+local effect fn socket_use(n: Network, used: String, address: String, port: Int) -> Bool = {
+  let ip = net.parse_ip(address)!
+  let outbound = list.contains(["TcpConnect", "UdpSend", "UdpReceive"], used)
+  // The implicit bind before a connect arrives as a bind to the wildcard
+  // address on port 0; without it no connection can be made.
+  let implicit_bind = list.contains(["TcpBind", "UdpBind"], used) and is_unspecified(ip) and port == 0
+  let admitted = implicit_bind or (outbound and list.any(n.rules, (rule) => reach.covers(rule, ip, some(port))))
+  // An address `public` would reach on this port but for the ranges it
+  // leaves out: the run is told how to reach it.
+  let inward = if outbound and not admitted and reach.public_on(n.reach, port) then reach.refusing(n.reach, ip) else none
+  match inward {
+    some(range) => reach.tell_inward(ip, port, range)!,
+    none => (),
+  }
+  if n.audit != "" and not implicit_bind then {
+    let reason = inward |> option.map((range) => "${reach.ip_text(reach.canonical(ip))} is in ${range.text}, which * and public do not reach: ${reach.how_to_reach(ip, some(port), range)}")
+    audit.socket(n.audit, address, port, used, admitted, reason)!
+  }
+  admitted
+}
+
+// Decides one lookup and records it. An address written out is not a
+// lookup — nothing is asked of anyone — and where it may be connected to is
+// the socket check's to say. Of the addresses a name resolves to, the guest
+// is told those a name may lead to; each one left out is recorded, and a
+// name that resolves only to addresses the guest may not be told of is
+// refused as a name that was not granted is.
+local effect fn name_lookup(n: Network, name: String) -> List[String]? = match reach.literal(name) {
+  some(ip) => some([reach.ip_text(ip)]),
+  none => {
+    let admitted = n.any_name or list.contains(n.names, reach.plain(name))
+    if n.audit != "" then audit.lookup(n.audit, name, admitted)!
+    if not admitted then none else match reach.resolve(name) {
+      err(_) => none,
+      ok(resolved) => {
+        var passed: List[String] = []
+        for ip in resolved {
+          if reach.admits(n.reach, ip, none) then {
+            passed = passed + [reach.ip_text(ip)]
+          } else if n.audit != "" then match reach.refusing(n.reach, ip) {
+            some(range) => audit.refused_address(n.audit, name, ip, range)!,
+            none => (),
+          }
+        }
+        if list.is_empty(passed) and not list.is_empty(resolved) then none else some(passed)
+      },
+    }
+  },
+}
+
+// ── Outgoing HTTP ───────────────────────────────────────────────────────
+
+// Whether the request's host is granted by its own name, or, for a host
+// written as an address, by that address or a range that holds it.
+local fn names(n: Network, host: String, port: Int) -> Bool = {
+  let address = result.to_option(net.parse_ip(host))
+  list.any(n.granted, ((granted, granted_port)) => {
+    let named = same_name(granted, host) or (match address {
+      some(ip) => string.contains(granted, "/") and (match reach.range_of(granted) {
+        ok(range) => reach.holds(range, reach.canonical(ip)),
+        err(_) => false,
+      }),
+      none => false,
+    })
+    named and (granted_port < 0 or granted_port == port)
+  })
+}
+
+// The host and port as the request's URL names them.
+local fn authority(r: wasmhost.GuestRequest) -> String = {
+  let host = if string.contains(r.host, ":") then "[${r.host}]" else r.host
+  let default_port = if r.scheme == "https" then 443 else 80
+  if r.port == default_port then host else "${host}:${r.port}"
+}
+
+local fn url_of(r: wasmhost.GuestRequest) -> String =
+  "${r.scheme}://${authority(r)}${r.path}${if r.query == "" then "" else "?${r.query}"}"
+
+// Decides one request and, where a secret's placeholder travels to a
+// destination the secret is bound to, puts the real value in its place. A
+// placeholder going anywhere else — another host, an unencrypted
+// connection, the URL itself — refuses the request: the guest is trying to
+// send a secret somewhere it was not bound to go.
+local fn decide(n: Network, r: wasmhost.GuestRequest) -> Verdict = {
+  let secure = r.scheme == "https"
+  let refuse = (why: String, secrets: List[String]) => Verdict { refusal: some(why), secrets: secrets, auth: none, headers: r.headers }
+  if not (names(n, r.host, r.port) or reach.opens_any_host(n.reach, r.port)) then refuse("the destination is not granted", [])
+  else {
+    let target = url_of(r)
+    var headers = r.headers
+    var used: List[String] = []
+    var refusal: String? = none
+    for s in n.secrets {
+      if refusal == none then {
+        let carried = list.any(headers, ((_, written)) => string.contains(written, s.placeholder))
+        let bound = list.any(s.hosts, ((host, port)) => same_name(host, r.host) and port == r.port)
+        if string.contains(target, s.placeholder) then {
+          refusal = some("secret ${s.name} may travel only in a header")
+        } else if carried and not bound then {
+          refusal = some("secret ${s.name} is not bound to this destination")
+        } else if carried and not secure and not is_loopback(r.host) then {
+          refusal = some("secret ${s.name} is not sent over an unencrypted connection")
+        } else if carried then {
+          headers = headers |> list.map(((name, written)) => (name, string.replace(written, s.placeholder, s.value)))
+          used = used + [s.name]
+        }
+      }
+    }
+    match refusal {
+      some(why) => refuse(why, used),
+      none => match list.find(n.auths, (a) => same_name(a.host, r.host) and a.port == r.port) {
+        some(_) if not secure and not is_loopback(r.host) =>
+          refuse("requests to this destination are authenticated as the host, and not sent over an unencrypted connection", used),
+        found => Verdict { refusal: none, secrets: used, auth: found, headers: headers },
+      },
+    }
+  }
+}
+
+// Why a request to `host` was not sent when none of the addresses it leads
+// to may be reached, and, for an address only a grant written out reaches,
+// that grant.
+local effect fn refusal(host: String, refused_ips: List[net.IpAddr], port: Int, named: Bool, r: reach.Reach) -> String = match list.first(refused_ips) {
+  none => "${host} resolves to no address",
+  some(ip) => {
+    let listed = refused_ips |> list.map(reach.ip_text) |> list.join(", ")
+    let at = if result.is_ok(net.parse_ip(host)) then listed else "${host} resolves to ${listed}"
+    let by = if named then "a name" else if reach.public_on(r, port) then "* and public" else ""
+    match reach.refusing(r, ip) {
+      some(range) if by != "" => {
+        if not named then reach.tell_inward(ip, port, range)!
+        "${at}, in ${range.text}, which ${by} cannot reach: ${reach.how_to_reach(ip, some(port), range)}"
+      },
+      _ => "${at}, which no grant of this run reaches on port ${port}",
+    }
+  },
+}
+
+// Authenticates a request as `grant` says: asks the scheme which headers to
+// drop — its own, so that a guest cannot bring credentials made elsewhere
+// through a host nautra answers for — and which to put on.
+local effect fn authenticate(grant: AuthGrant, r: wasmhost.GuestRequest, headers: List[(String, String)]) -> List[(String, String)] = {
+  let digest = if not grant.body then "" else match r.body {
+    BodyRead(body) if bytes.len(body) <= MAX_HASHED_BODY => hash.sha256_hex(body),
+    _ => err("${grant.scheme} covers the whole body, and this one could not be read, or is over ${MAX_HASHED_BODY / 1048576} MiB")!,
+  }
+  let host = match list.find(headers, ((name, _)) => string.to_lower(name) == "host") {
+    some((_, written)) => written,
+    none => authority(r),
+  }
+  let answer = authenticator.answer(auth.Question {
+    scheme: grant.scheme,
+    params: grant.params,
+    method: r.method,
+    host: host,
+    path: r.path,
+    query: r.query,
+    headers: headers,
+    body_sha256: digest,
+  })!
+  let dropped = answer.remove |> list.map(string.to_lower)
+  let set_names = answer.set |> list.map(((name, _)) => string.to_lower(name))
+  let kept = headers |> list.filter(((name, _)) => not list.contains(dropped, string.to_lower(name)) and not list.contains(set_names, string.to_lower(name)))
+  kept + answer.set
+}
+
+local fn request_key(r: wasmhost.GuestRequest) -> String =
+  jsontext.text(value.array([
+    value.string(r.method), value.string(r.scheme), value.string(r.host), value.int(r.port), value.string(r.path), value.string(r.query),
+    value.array(r.headers |> list.map(((name, written)) => value.array([value.string(name), value.string(written)]))),
+  ]))
+
+// What becomes of a request that is carried out: refused here, with the
+// answer the record keeps for it, or sent on to the checked addresses.
+type Carried = | Stopped(wasmhost.GuestReply, Value) | Sending(List[String], List[(String, String)], List[(String, Value)])
+
+// A request decided, resolved, authenticated, and either refused (recorded
+// in the audit) or let go to the addresses that were checked. The host is
+// resolved once, here, and every address it resolves to is checked; the
+// request goes to a checked address, never to the name again.
+local effect fn carry_out(n: Network, r: wasmhost.GuestRequest, v: Verdict, fields: List[(String, Value)], recorded: Bool) -> Carried =
+  match (if v.refusal == none then some(reach.resolve(r.host)) else none) {
+    some(err(e)) => {
+      audit.record(n.audit, fields + [("error", value.string("cannot resolve ${r.host}: ${e}"))])!
+      Stopped(if recorded then Fail("DNS error") else NameNotFound, value.object([("error", value.string("DNS error"))]))
+    },
+    some(ok(resolved)) => {
+      let named = names(n, r.host, r.port)
+      let admitted = resolved |> list.filter((ip) => reach.reaches(n.reach, ip, r.port, named))
+      if list.is_empty(admitted) then {
+        let shut = resolved |> list.filter((ip) => not reach.reaches(n.reach, ip, r.port, named))
+        let why = refusal(r.host, shut, r.port, named, n.reach)!
+        settle(n, r, v, fields + [("addresses", listed(shut))], some(why), [])!
+      } else settle(n, r, v, fields + [("addresses", listed(admitted))], none, admitted)!
+    },
+    none => settle(n, r, v, fields, v.refusal, [])!,
+  }
+
+local fn listed(ips: List[net.IpAddr]) -> Value = value.array(ips |> list.map((ip) => value.string(reach.ip_text(ip))))
+
+// Authenticated last, so that a request refused for anything else asks for
+// nothing. A request that cannot be authenticated is not sent.
+local effect fn settle(n: Network, r: wasmhost.GuestRequest, v: Verdict, record: List[(String, Value)], refused_why: String?, addresses: List[net.IpAddr]) -> Carried = {
+  let signed: Result[List[(String, String)], String] = match (refused_why, v.auth) {
+    (none, some(grant)) => authenticate(grant, r, v.headers) |> result.map_err((why) => "the request could not be authenticated: ${why}"),
+    _ => ok(v.headers),
+  }
+  match (refused_why, signed) {
+    (none, ok(headers)) => Sending(addresses |> list.map(reach.ip_text), headers, record),
+    (some(why), _) => deny(n, record, why)!,
+    (none, err(why)) => deny(n, record, why)!,
+  }
+}
+
+local effect fn deny(n: Network, record: List[(String, Value)], why: String) -> Carried = {
+  let denied = record |> list.filter(((key, _)) => key != "decision")
+  audit.record(n.audit, denied + [("decision", value.string("deny")), ("reason", value.string(why))])!
+  Stopped(Refuse, value.object([("denied", value.bool(true))]))
+}
+
+// ── The tools endpoint ──────────────────────────────────────────────────
+
+local effect fn tools_of(request: Value) -> Tools? = {
+  let entries = value.get_array(request, "tools") ?? []
+  let checks = (value.get_array(request, "checks") ?? []) |> list.map((entry) => Check {
+    name: value.get_string(entry, "name") ?? "check",
+    prepared: value.get(entry, "request") ?? value.null(),
+    before: strings(entry, "before"),
+    finish: value.get_bool(entry, "finish") ?? false,
+  })
+  if list.is_empty(entries) and list.is_empty(checks) then none else {
+    var tools: List[Tool] = []
+    for entry in entries {
+      let name = value.get_string(entry, "name") |> option.to_result("a tool has no name")!
+      let given = value.get(entry, "input") ?? value.null()
+      let input = if is_object(given) then given else value.object([("type", value.string("object"))])
+      // Every input schema is checked here, so a schema that is not one
+      // stops the run before the guest starts.
+      let checked = engine.schema_violations(input, value.object([]))
+      match checked {
+        err(why) => err("tool ${name}: its input schema is not valid: ${why}")!,
+        ok(_) => (),
+      }
+      tools = tools + [Tool {
+        name: name,
+        description: value.get_string(entry, "description") ?? "",
+        input: input,
+        prepared: value.get(entry, "request") ?? value.null(),
+        task: value.get_bool(entry, "task") ?? false,
+        max_calls: int.max(value.get_int(entry, "max_calls") ?? 0, 0),
+      }]
+    }
+    some(Tools { tools: tools, checks: checks, max_calls: int.max(value.get_int(request, "max_tool_calls") ?? 0, 0) })
+  }
+}
+
+local fn offers_verify(t: Tools) -> Bool =
+  list.any(t.checks, (c) => c.finish) and not list.any(t.tools, (tool) => tool.name == VERIFY)
+
+local fn has_finish_checks(t: Tools) -> Bool = list.any(t.checks, (c) => c.finish and c.prepared != value.null())
+
+local effect fn tool_record(audit_path: String, name: String, decision: String, more: List[(String, Value)]) -> Unit =
+  audit.record(audit_path, more + [("kind", value.string("tool")), ("decision", value.string(decision)), ("name", value.string(name))])!
+
+/// What a run that did not succeed had to say for itself.
+fn said(c: Captured) -> String = {
+  let parts = [c.error, string.trim_end(c.stderr), string.trim_end(c.stdout)] |> list.filter((text) => text != "")
+  if list.is_empty(parts) then "it ended with exit code ${c.exit_code}" else list.join(parts, "\n")
+}
+
+// A tool result that says the call did not work, as the caller's own data
+// rather than a protocol error, so that a model can read it and try again.
+local fn failed(text: String) -> Value =
+  value.object([("content", value.array([value.object([("type", value.string("text")), ("text", value.string(text))])])), ("isError", value.bool(true))])
+
+local fn succeeded(text: String) -> Value =
+  value.object([("content", value.array([value.object([("type", value.string("text")), ("text", value.string(text))])])), ("isError", value.bool(false))])
+
+// Runs the finish checks in order and returns the first objection, or none
+// when every one agrees.
+local effect fn finish_verdict(t: Tools, audit_path: String) -> String? = {
+  var objection: String? = none
+  for c in t.checks |> list.filter((c) => c.finish and c.prepared != value.null()) {
+    if objection == none then {
+      let outcome = run_captured(c.prepared, jsontext.text(value.object([("event", value.string("finish"))])))!
+      let passed = outcome.exit_code == 0
+      tool_record(audit_path, c.name, if passed then "allow" else "deny", [("check", value.string("finish")), ("exit_code", value.int(outcome.exit_code))])!
+      if not passed then {
+        objection = some("check ${c.name} does not accept this yet:\n${said(outcome)}")
+      }
+    }
+  }
+  objection
+}
+
+// Runs the tool's image and turns how it ended into an MCP result. The
+// checks set before this tool are consulted first; one refusal and the tool
+// is not run.
+local effect fn run_tool(t: Tools, tool: Tool, arguments: Value, audit_path: String) -> Value = {
+  let name = tool.name
+  var refusal: Value? = none
+  for c in t.checks |> list.filter((c) => c.prepared != value.null() and list.any(c.before, (b) => b == "*" or b == name)) {
+    if refusal == none then {
+      let asked = value.object([("event", value.string("tool")), ("tool", value.string(name)), ("arguments", arguments)])
+      let outcome = run_captured(c.prepared, jsontext.text(asked))!
+      if outcome.exit_code != 0 then {
+        tool_record(audit_path, name, "deny", [("reason", value.string("refused by check ${c.name}"))])!
+        refusal = some(failed("${name} was not run: check ${c.name} refused it:\n${said(outcome)}"))
+      }
+    }
+  }
+  match refusal {
+    some(answer) => answer,
+    none => {
+      // An agent takes its task as an argument, as it does from a shell.
+      let (request, stdin) = if tool.task then {
+        let args = (value.get_array(tool.prepared, "args") ?? []) + [value.string(value.get_string(arguments, "task") ?? "")]
+        (value.merge(tool.prepared, value.object([("args", value.array(args))])), "")
+      } else (tool.prepared, jsontext.text(arguments))
+      let outcome = run_captured(request, stdin)!
+      tool_record(audit_path, name, "allow", [("exit_code", value.int(outcome.exit_code))])!
+      if outcome.exit_code == 0 then succeeded(string.trim_end(outcome.stdout)) else failed(said(outcome))
+    },
+  }
+}
+
+// Takes one call from a budget (-1: none); none when it is used up.
+local fn spend(left: Int) -> Int? = if left < 0 then some(left) else if left == 0 then none else some(left - 1)
+
+// An exchange carried out under the run's record, when it has one.
+local effect fn exchanged(st: State, begin: Value, live: effect () -> Value) -> (State, Value) = match st.journal {
+  none => (st, live()!),
+  some(j) => {
+    let (moved, step) = journal.next(j, begin)!
+    match step {
+      Recorded(answer) => ({ ...st, journal: some(moved) }, answer),
+      Left(why) => ({ ...st, journal: some(moved) }, value.object([("fault", value.string(why))])),
+      Live(seq) => {
+        let answer = live()!
+        journal.ended(moved, seq, answer)!
+        ({ ...st, journal: some(moved) }, answer)
+      },
+    }
+  },
+}
+
+local fn left_record(result: Value) -> Value = match value.get_string(result, "fault") {
+  some(fault) => failed("this run has left its record: ${fault}"),
+  none => result,
+}
+
+local effect fn call_tool(st: State, t: Tools, params: Value, audit_path: String) -> (State, Result[Value, (Int, String)]) = {
+  let name = value.get_string(params, "name") ?? ""
+  if name == VERIFY and offers_verify(t) then {
+    let live: effect () -> Value = () => match finish_verdict(t, audit_path)! {
+      none => succeeded("every check passes"),
+      some(objection) => failed(objection),
+    }
+    let (moved, result) = exchanged(st, value.object([("kind", value.string("tool")), ("name", value.string(VERIFY)), ("arguments", value.object([]))]), live)!
+    (moved, ok(left_record(result)))
+  } else match list.find(t.tools, (tool) => tool.name == name) {
+    none => {
+      tool_record(audit_path, name, "deny", [("reason", value.string("no such tool"))])!
+      (st, err((-32602, "no tool named '${name}'")))
+    },
+    some(tool) => {
+      let given = value.get(params, "arguments") ?? value.null()
+      let arguments = if given == value.null() then value.object([]) else given
+      // What is wrong with the arguments is said in full: the caller
+      // already has the schema, and a refusal that only says "invalid" gets
+      // the same call sent again.
+      let violations = engine.schema_violations(tool.input, arguments) ?? []
+      let used = list.find(st.used, ((named, _)) => named == name) |> option.map(((_, n)) => n) ?? (if tool.max_calls > 0 then tool.max_calls else -1)
+      if not list.is_empty(violations) then {
+        tool_record(audit_path, name, "deny", [("reason", value.string("invalid arguments"))])!
+        (st, ok(failed("invalid arguments for ${name}:\n${list.join(violations, "\n")}")))
+      } else match spend(st.left) {
+        none => {
+          tool_record(audit_path, name, "deny", [("reason", value.string("the run's tool calls are used up"))])!
+          (st, ok(failed("this run has used up its tool calls")))
+        },
+        some(left) => match spend(used) {
+          none => {
+            tool_record(audit_path, name, "deny", [("reason", value.string("the tool's calls are used up"))])!
+            ({ ...st, left: left }, ok(failed("${name} has used up its calls for this run")))
+          },
+          some(tool_left) => {
+            let spent = { ...st, left: left, used: (st.used |> list.filter(((named, _)) => named != name)) + [(name, tool_left)] }
+            // Under a record, the tool is run once, when the run is first
+            // made; a replay is given the result it produced then.
+            let live: effect () -> Value = () => run_tool(t, tool, arguments, audit_path)!
+            let (moved, result) = exchanged(spent, value.object([("kind", value.string("tool")), ("name", value.string(name)), ("arguments", arguments)]), live)!
+            (moved, ok(left_record(result)))
+          },
+        },
+      }
+    },
+  }
+}
+
+// Answers one MCP request: an HTTP status and a body (empty for a
+// notification).
+local effect fn answer_tools(st: State, t: Tools, body: Bytes, audit_path: String) -> (State, Int, String) = {
+  let reply = (id: Value, result: Result[Value, (Int, String)]) => jsontext.text(match result {
+    ok(r) => value.object([("jsonrpc", value.string("2.0")), ("id", id), ("result", r)]),
+    err((code, message)) => value.object([("jsonrpc", value.string("2.0")), ("id", id), ("error", value.object([("code", value.int(code)), ("message", value.string(message))]))]),
+  })
+  match json.parse(bytes.to_string_lossy(body)) {
+    err(_) => (st, 200, reply(value.null(), err((-32700, "the request is not JSON")))),
+    ok(message) => {
+      let id = value.get(message, "id") ?? value.null()
+      if id == value.null() then (st, 202, "") else {
+        let params = value.get(message, "params") ?? value.null()
+        match value.get_string(message, "method") ?? "" {
+          "initialize" => (st, 200, reply(id, ok(value.object([
+            ("protocolVersion", value.string(value.get_string(params, "protocolVersion") ?? PROTOCOL)),
+            ("capabilities", value.object([("tools", value.object([]))])),
+            ("serverInfo", value.object([("name", value.string("nautra")), ("version", value.string(help.VERSION))])),
+          ])))),
+          "ping" => (st, 200, reply(id, ok(value.object([])))),
+          "tools/list" => {
+            let listed = t.tools |> list.map((tool) => value.object([("name", value.string(tool.name)), ("description", value.string(tool.description)), ("inputSchema", tool.input)]))
+            let verify = if offers_verify(t) then [value.object([
+              ("name", value.string(VERIFY)),
+              ("description", value.string("Run the checks this work must pass to be accepted, and return what they object to. Call it before you give your final answer; if it reports a problem, fix the problem and call it again.")),
+              ("inputSchema", value.object([("type", value.string("object")), ("additionalProperties", value.bool(false))])),
+            ])] else []
+            (st, 200, reply(id, ok(value.object([("tools", value.array(listed + verify))]))))
+          },
+          "tools/call" => {
+            let (moved, result) = call_tool(st, t, params, audit_path)!
+            (moved, 200, reply(id, result))
+          },
+          other => (st, 200, reply(id, err((-32601, "unknown method '${other}'")))),
+        }
+      }
+    },
+  }
+}
+
+// ── A run ───────────────────────────────────────────────────────────────
+
+// A response from the record, as the guest gets it.
+local fn recorded_reply(answer: Value) -> wasmhost.GuestReply =
+  if value.get_bool(answer, "denied") == some(true) or (value.get(answer, "fault") ?? value.null()) != value.null() then Refuse
+  else match value.get_string(answer, "error") {
+    some(error) => Fail(error),
+    none => Answer(wasmhost.GuestResponse {
+      status: value.get_int(answer, "status") ?? 200,
+      headers: pairs_of(answer, "headers"),
+      body: base64.decode(value.get_string(answer, "body") ?? "") ?? bytes.new(),
+    }),
+  }
+
+local fn report_of(ended: wasmhost.GuestEnd, timeout_ms: Int, fuel: Int) -> Report = match ended {
+  Exited(code) => Report { exit_code: code, error: "", replayed: 0 },
+  PastDeadline => Report { exit_code: EXIT_TIMEOUT, error: "stopped: the run passed its ${timeout_ms} ms deadline", replayed: 0 },
+  OutOfFuel => Report { exit_code: EXIT_CEILING, error: "stopped: the run used up its fuel (${fuel})", replayed: 0 },
+  Trapped(why) => Report { exit_code: EXIT_TRAPPED, error: "trapped: ${why}", replayed: 0 },
+}
+
+// Why a run could not start, as nautra has always said it.
+local fn not_started(reason: String) -> String = {
+  let bare = string.strip_prefix(reason, "wasmhost.run: ") ?? reason
+  match string.strip_prefix(bare, "cannot open the directory ") {
+    some(rest) => "cannot mount ${rest}",
+    none => string.replace(bare, "the module exports no `_start`; a guest is a WASI command", "the module exports no `_start`; nautra runs WASI commands"),
+  }
+}
+
+// The run's record as it stands. (Read through a call: a match on a field
+// of a captured `var` is compiled to a borrow where a value is wanted.)
+local fn journal_now(s: State) -> journal.Journal? = s.journal
+
+local fn not_read(b: wasmhost.GuestBody) -> Bool = match b {
+  BodyNotRead => true,
+  _ => false,
+}
+
+local fn is_component(wasm: Bytes) -> Bool =
+  bytes.len(wasm) >= 8 and bytes.slice(wasm, 0, 8) == bytes.from_list([0, 97, 115, 109, 13, 0, 1, 0])
+
+// A run made ready: its guest, its settings, its network and its tools.
+type Ready = { wasm: Bytes, command: wasmhost.GuestCommand, network: Network, tools: Tools?, journal: journal.Journal?, open: Bool }
+
+local effect fn ready(request: Value, given: String?) -> Ready = {
+  let path = value.get_string(request, "path") |> option.to_result("run request has no path")!
+  let wasm = fs.read_bytes(path) |> result.map_err((e) => "cannot read ${path}: ${e}")!
+  let audit_path = value.get_string(request, "audit") ?? ""
+  audit.open(audit_path)!
+  let opened = journal.open(request)!
+  let tools = tools_of(request)!
+  var dirs: List[wasmhost.GuestDir] = []
+  for mount in value.get_array(request, "mounts") ?? [] {
+    match (value.get_string(mount, "host"), value.get_string(mount, "guest")) {
+      (some(host), some(guest)) => { dirs = dirs + [wasmhost.GuestDir { host: host, guest: guest, readonly: value.get_bool(mount, "readonly") ?? false }] },
+      _ => err("a mount needs a host and a guest path")!,
+    }
+  }
+  let network = network_of(request, audit_path)!
+  guard tools == none or is_component(wasm) else err("tools are reached over wasi:http, which a core module does not have: build the workload as a component")!
+  let command = wasmhost.GuestCommand {
+    args: strings(request, "args"),
+    env: pairs_of(request, "env"),
+    stdin: given |> option.map(bytes.from_string),
+    inherit_stdin: given == none and (value.get_bool(request, "stdin") ?? false),
+    capture: if given == none then 0 else MAX_BYTES,
+    dirs: dirs,
+    memory_bytes: int.max(value.get_int(request, "memory_bytes") ?? 0, 0),
+    fuel: int.max(value.get_int(request, "fuel") ?? 0, 0),
+    timeout_ms: int.max(value.get_int(request, "timeout_ms") ?? 0, 0),
+  }
+  // A run that reaches nothing, records nothing and has no tools needs no
+  // policy: wasmhost refuses its sockets, lookups and requests itself.
+  let closed = network.mode == "none" and audit_path == "" and tools == none and opened == none and list.is_empty(network.secrets) and list.is_empty(network.auths)
+  Ready { wasm: wasm, command: command, network: network, tools: tools, journal: opened, open: not closed }
+}
+
+// The guest run under the policy that decides what it reaches. Returns how
+// it ended, what it wrote when captured, and what the run kept.
+local effect fn guest(r: Ready) -> (wasmhost.GuestRun, State) = {
+  let n = r.network
+  var st = State { journal: r.journal, left: match r.tools {
+    some(t) if t.max_calls > 0 => t.max_calls,
+    _ => -1,
+  }, used: [], pending: [] }
+  if not r.open then (wasmhost.run(r.wasm, r.command)!, st) else {
+    let socket: effect (String, String, Int) -> Bool = (used, address, port) => socket_use(n, used, address, port)!
+    let lookup: effect (String) -> List[String]? = (name) => name_lookup(n, name)!
+    let request: effect (wasmhost.GuestRequest) -> wasmhost.GuestReply = (asked) => {
+      if same_name(asked.host, TOOLS_HOST) then match r.tools {
+        // A request to the tools endpoint is answered here, never sent
+        // anywhere. A guest that was given no tools is refused, as for
+        // any host that was not granted.
+        none => Refuse,
+        some(t) => match asked.body {
+          BodyNotRead => ReadBody(MAX_BYTES),
+          BodyTooLarge => Refuse,
+          BodyRead(body) => {
+            let (moved, status, text) = answer_tools(st, t, body, n.audit)!
+            st = moved
+            Answer(wasmhost.GuestResponse { status: status, headers: [("content-type", "application/json")], body: bytes.from_string(text) })
+          },
+        },
+      } else {
+        let v = decide(n, asked)
+        // A request under a record is read whole, to say exactly what was
+        // asked; one a scheme signs is read whole to hash it.
+        let wanted = if st.journal != none then MAX_RECORDED_BODY
+          else match v.auth {
+            some(grant) if v.refusal == none and grant.body => MAX_HASHED_BODY,
+            _ => 0,
+          }
+        if wanted > 0 and not_read(asked.body) then ReadBody(wanted) else {
+          let fields = [
+            ("kind", value.string("http")),
+            ("decision", value.string(if v.refusal == none then "allow" else "deny")),
+            ("method", value.string(asked.method)),
+            ("scheme", value.string(if asked.scheme == "https" then "https" else "http")),
+            ("host", value.string(asked.host)),
+            ("port", value.int(asked.port)),
+            ("path", value.string(asked.path)),
+            ("secrets", value.array(v.secrets |> list.map(value.string))),
+          ] + (match v.auth {
+            some(grant) => [("auth", value.string(grant.scheme))],
+            none => [],
+          })
+          let recording = journal_now(st)
+          match recording {
+            none => match carry_out(n, asked, v, fields, false)! {
+              Stopped(reply, _) => reply,
+              Sending(addresses, headers, record) => {
+                st = { ...st, pending: st.pending + [Pending { key: request_key(asked), fields: record, seq: 0 }] }
+                Forward(wasmhost.GuestForward { addresses: addresses, headers: headers, keep: false })
+              },
+            },
+            some(j) => {
+              // What was asked is the method, the URL and a digest of the
+              // body; headers are not part of it, so no secret is.
+              let body = match asked.body {
+                BodyRead(read) => read,
+                _ => bytes.new(),
+              }
+              let begin = value.object([("kind", value.string("http")), ("method", value.string(asked.method)), ("url", value.string(url_of(asked))), ("body_sha256", value.string(hash.sha256_hex(body)))])
+              let (moved, step) = journal.next(j, begin)!
+              st = { ...st, journal: some(moved) }
+              match step {
+                Recorded(answer) => recorded_reply(answer),
+                Left(_) => Refuse,
+                Live(seq) => match carry_out(n, asked, v, fields, true)! {
+                  Stopped(reply, answer) => {
+                    journal.ended(moved, seq, answer)!
+                    reply
+                  },
+                  Sending(addresses, headers, record) => {
+                    st = { ...st, pending: st.pending + [Pending { key: request_key(asked), fields: record, seq: seq }] }
+                    Forward(wasmhost.GuestForward { addresses: addresses, headers: headers, keep: true })
+                  },
+                },
+              }
+            },
+          }
+        }
+      }
+    }
+    let sent: effect (wasmhost.GuestRequest, wasmhost.GuestSent) -> Unit = (asked, outcome) => {
+      let key = request_key(asked)
+      match list.find(st.pending, (p) => p.key == key) {
+        none => (),
+        some(p) => {
+          let at = list.find_index(st.pending, (q) => q.key == key) ?? 0
+          st = { ...st, pending: list.take(st.pending, at) + list.drop(st.pending, at + 1) }
+          let (more, answer) = match outcome {
+            Received(got) => (
+              [("address", value.string(got.address)), ("status", value.int(got.status))],
+              value.object([
+                ("status", value.int(got.status)),
+                ("headers", value.array(got.headers |> list.map(((name, written)) => value.array([value.string(name), value.string(written)])))),
+                ("body", value.string(base64.encode(got.body ?? bytes.new()))),
+              ]),
+            ),
+            NotSent(why) => ([("error", value.string(why))], value.object([("error", value.string(why))])),
+          }
+          audit.record(n.audit, p.fields + more)!
+          if p.seq > 0 then {
+            let recording = journal_now(st)
+            match recording {
+              some(j) => journal.ended(j, p.seq, answer)!,
+              none => (),
+            }
+          }
+        },
+      }
+    }
+    let policy = wasmhost.GuestPolicy {
+      sockets: n.mode == "list" or n.audit != "",
+      lookups: n.mode != "none",
+      socket: socket,
+      lookup: lookup,
+      request: request,
+      sent: sent,
+    }
+    let ran = wasmhost.run_with(r.wasm, r.command, policy)!
+    (ran, st)
+  }
+}
+
+// Runs a request to its end. `given`: the run is captured, with this as its
+// stdin; otherwise it has this process's stdout and stderr.
+local effect fn run_request(request: Value, given: String?) -> (Report, Bytes, Bytes) = match ready(request, given) {
+  err(reason) => (refused(reason), bytes.new(), bytes.new()),
+  ok(r) => match guest(r) {
+    err(reason) => (refused(not_started(reason)), bytes.new(), bytes.new()),
+    ok((ran, st)) => {
+      var report = report_of(ran.ended, r.command.timeout_ms, r.command.fuel)
+      match st.journal {
+        some(j) => {
+          report = { ...report, replayed: j.replayed }
+          match journal.finish(j, report.exit_code) {
+            err(why) => { report = Report { exit_code: EXIT_LEFT_RECORD, error: "the run left its record: ${why}", replayed: j.replayed } },
+            ok(_) => (),
+          }
+        },
+        none => (),
+      }
+      // A guest saying it is done is a claim; the finish checks are what
+      // accept it.
+      match r.tools {
+        some(t) if report.exit_code == 0 and report.error == "" and has_finish_checks(t) => match finish_verdict(t, r.network.audit)! {
+          some(objection) => { report = Report { exit_code: EXIT_NOT_ACCEPTED, error: "the run ended, but its work is not accepted: ${objection}", replayed: report.replayed } },
+          none => (),
+        },
+        _ => (),
+      }
+      (report, ran.stdout, ran.stderr)
+    },
+  },
+}
+
+/// Runs one workload to its end with this process's stdout and stderr.
+effect fn run(request: Value) -> Report = {
+  let (report, _, _) = run_request(request, none)!
+  report
+}
+
+/// Runs a workload with `stdin` as its input and returns what it wrote. This
+/// is how a tool or a check is called, whether it is a Wasm image or a
+/// native command handed to Porta.
+effect fn run_captured(request: Value, stdin: String) -> Captured = {
+  let native = value.get(request, "native") ?? value.null()
+  if is_object(native) then {
+    let c = engine.run_native(strings(native, "args"), stdin)!
+    Captured { exit_code: c.exit_code, error: c.error, stdout: c.stdout, stderr: c.stderr }
+  } else {
+    let (report, out, errors) = run_request(request, some(stdin))!
+    Captured { exit_code: report.exit_code, error: report.error, stdout: bytes.to_string_lossy(out), stderr: bytes.to_string_lossy(errors) }
+  }
+}
+
+test "a request's URL is written back as the guest wrote it, the default port left out" {
+  let r = wasmhost.GuestRequest { method: "GET", scheme: "http", host: "::1", port: 8080, path: "/v1", query: "a=b", headers: [], body: BodyNotRead }
+  assert_eq(url_of(r), "http://[::1]:8080/v1?a=b")
+  assert_eq(url_of({ ...r, scheme: "https", host: "api.example.com", port: 443, query: "" }), "https://api.example.com/v1")
+}
+
+test "how a guest's ending is reported" {
+  assert_eq(report_of(Exited(3), 0, 0).exit_code, 3)
+  assert_eq(report_of(PastDeadline, 50, 0), Report { exit_code: 124, error: "stopped: the run passed its 50 ms deadline", replayed: 0 })
+  assert_eq(report_of(OutOfFuel, 0, 9), Report { exit_code: 137, error: "stopped: the run used up its fuel (9)", replayed: 0 })
+  assert_eq(report_of(Trapped("wasm trap: unreachable"), 0, 0).error, "trapped: wasm trap: unreachable")
+  assert_eq(not_started("wasmhost.run: cannot open the directory /x: gone"), "cannot mount /x: gone")
+}

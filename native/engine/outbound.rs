@@ -19,7 +19,6 @@ use hyper::body::Bytes;
 use serde_json::{json, Value};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
-use super::journal::Journal;
 use super::auth;
 use super::resolve::{self, Reach};
 use super::Range;
@@ -223,7 +222,6 @@ pub(super) struct Outbound {
     auths: Vec<AuthGrant>,
     audit: Option<Arc<Audit>>,
     tools: Option<Arc<Tools>>,
-    journal: Option<Arc<Journal>>,
 }
 
 /// What was decided about one request before it was sent.
@@ -235,7 +233,7 @@ struct Verdict {
 }
 
 impl Outbound {
-    pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>, journal: Option<Arc<Journal>>) -> Outbound {
+    pub(super) fn of(request: &Value, audit: Option<Arc<Audit>>, tools: Option<Arc<Tools>>) -> Outbound {
         let net = &request["net"];
         // The hosts granted by name or as addresses. The request's `ranges`
         // (`public`, and `*`) are read by `Reach`: they let a request to any
@@ -264,7 +262,7 @@ impl Outbound {
         // reason.
         let auths: Vec<AuthGrant> = request["auth"].as_array().into_iter().flatten().filter_map(AuthGrant::of).collect();
         rules.extend(auths.iter().map(|grant| (grant.host.clone(), Some(grant.port))));
-        Outbound { rules, reach: Reach::of(net), secrets, auths, audit, tools, journal }
+        Outbound { rules, reach: Reach::of(net), secrets, auths, audit, tools }
     }
 
     /// Whether the request's host is granted by its own name, or, for a host
@@ -473,72 +471,6 @@ fn refusal(host: &str, refused: &[IpAddr], port: u16, named: bool, reach: &Reach
     }
 }
 
-/// A request under a record. The request and the response are read whole —
-/// the request to say exactly what was asked, the response to keep it — so a
-/// streamed response arrives at the guest all at once. What was asked is the
-/// method, the URL and a digest of the body; headers are not part of it, so
-/// no secret is.
-async fn send_recorded(journal: Arc<Journal>, request: http::Request<WasiBody>, options: Option<RequestOptions>, verdict: Verdict, record: Value, out: Destination) -> Sent {
-    use base64::Engine as _;
-    use http_body_util::BodyExt;
-    use sha2::Digest;
-    let (parts, body) = request.into_parts();
-    let body = body.collect().await?.to_bytes();
-    let digest: String = sha2::Sha256::digest(&body).iter().map(|byte| format!("{byte:02x}")).collect();
-    let begin = json!({ "kind": "http", "method": parts.method.as_str(), "url": parts.uri.to_string(), "body_sha256": digest });
-    let live = async {
-        let request = http::Request::from_parts(parts, whole(body));
-        match send_live(request, options, verdict, record, out).await {
-            Err(Error::HttpRequestDenied) => json!({ "denied": true }),
-            Err(error) => json!({ "error": error.to_string() }),
-            Ok((response, io)) => {
-                let (parts, body) = response.into_parts();
-                // The connection is driven by `io`, which an ordinary run
-                // hands to the guest's side to poll. Here the body is read
-                // whole before the guest sees any of it, so it is driven
-                // here: left alone, the body arrives only as far as the
-                // first read happened to bring it.
-                let mut io = Box::into_pin(io);
-                let mut io_ended = false;
-                let collected = body.collect();
-                tokio::pin!(collected);
-                let read = loop {
-                    tokio::select! {
-                        read = &mut collected => break read,
-                        _ = &mut io, if !io_ended => io_ended = true,
-                    }
-                };
-                match read {
-                    Err(error) => json!({ "error": error.to_string() }),
-                    Ok(body) => json!({
-                        "status": parts.status.as_u16(),
-                        "headers": parts.headers.iter().filter_map(|(name, value)| Some(json!([name.as_str(), value.to_str().ok()?]))).collect::<Vec<_>>(),
-                        "body": base64::engine::general_purpose::STANDARD.encode(body.to_bytes()),
-                    }),
-                }
-            }
-        }
-    };
-    let end = journal.exchange(begin, live).await;
-    if end["denied"] == json!(true) || !end["fault"].is_null() {
-        return Err(Error::HttpRequestDenied);
-    }
-    if let Some(error) = end["error"].as_str() {
-        return Err(Error::InternalError(Some(error.to_owned())));
-    }
-    let body = base64::engine::general_purpose::STANDARD.decode(end["body"].as_str().unwrap_or("")).unwrap_or_default();
-    let mut response = http::Response::new(whole(Bytes::from(body)));
-    *response.status_mut() = http::StatusCode::from_u16(end["status"].as_u64().unwrap_or(200) as u16).unwrap_or(http::StatusCode::OK);
-    for pair in end["headers"].as_array().into_iter().flatten() {
-        if let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_str()) {
-            if let (Ok(name), Ok(value)) = (http::HeaderName::from_bytes(name.as_bytes()), HeaderValue::from_str(value)) {
-                response.headers_mut().append(name, value);
-            }
-        }
-    }
-    Ok((response, Box::new(async { Ok(()) }) as Box<dyn Future<Output = _> + Send>))
-}
-
 impl WasiHttpHooks for Outbound {
     fn send_request(
         &mut self,
@@ -570,9 +502,6 @@ impl WasiHttpHooks for Outbound {
         }
         let named = self.names(&host, port);
         let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named };
-        match self.journal.clone() {
-            Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),
-            None => Box::new(send_live(request, options, verdict, record, out)),
-        }
+        Box::new(send_live(request, options, verdict, record, out))
     }
 }
