@@ -2126,6 +2126,7 @@ def listen_checks(n, work, built, examples):
     check("listen: a run is published or listens itself", n("run", "-p", port, "--allow-listen", other, wasm), 125, err="a run is one or the other")
     check("listen: connections from outside are not in a record", n("run", "--record", work / "listen-record.jsonl", "--allow-listen", port, wasm), 125, err="which a record cannot replay")
     check("listen: an HTTP service is still published", n("run", "--allow-listen", port, built / "notes-api.wasm"), 125, err="this is an HTTP service: publish it with -p PORT")
+    check("listen: and what is not one is told the grant it wants", n("run", "-p", port, wasm), 125, err=f"this image is not one; a workload that listens itself is given the address with --allow-listen {here}")
     check("listen: an image that declares no listening is told the run is wider", n("run", "--allow-listen", port, WASM / "declared.wasm"), 1, err=f"this run grants more than the image declares: --allow-listen {here}")
 
     # In a composition file, and in what an image asks for.
@@ -2282,7 +2283,7 @@ def run_checks(n, work):
 
     # HTTP in: a service is published where -p says, and nowhere otherwise.
     check("a service needs -p", n("run", wasm("web")), 125, err="publish it with -p")
-    check("-p needs a service", n("run", "-p", free_port(), wasm("hello")), 125, err="no HTTP handler")
+    check("-p needs a service, and says what a workload that listens itself is given", n("run", "-p", free_port(), wasm("hello")), 125, err="-p publishes an HTTP service, which nautra listens for, and this image is not one; a workload that listens itself is given the address with --allow-listen 127.0.0.1:")
     check("-p takes one port, not a mapping", n("run", "-p", "8080:80", wasm("web")), 125, err="no port of its own")
     service_checks(n, wasm)
     shared_engine_checks(n, wasm, work)

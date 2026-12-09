@@ -188,7 +188,10 @@ local effect fn prepare(line: grants.RunLine, mode: String, written: List[String
   // An HTTP service exports a handler instead of a `run`; it has to be told
   // where to listen.
   let service = surface.exports |> list.any((name) => string.starts_with(name, "wasi:http/handler") or string.starts_with(name, "wasi:http/incoming-handler"))
-  guard not service or line.grants.publish != "" else err("this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 ${line.image}`")!  // A replay sends nothing anywhere, so it needs no secret's value.
+  guard not service or line.grants.publish != "" else err("this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 ${line.image}`")!
+  // And the other way round: what holds its own socket is given the address
+  // to listen on, which is not `-p` (ADR-0007).
+  guard service or line.grants.publish == "" else err("-p publishes an HTTP service, which nautra listens for, and this image is not one; a workload that listens itself is given the address with --allow-listen ${line.grants.publish}")!  // A replay sends nothing anywhere, so it needs no secret's value.
   let secrets = bind_secrets(line.grants.secrets, mode != "replay")!
   // Each --auth is given its scheme's meaning. A replay authenticates
   // nothing; any other run is refused now, not at its first request, when
