@@ -137,8 +137,13 @@ local fn inside(path: String, place: String) -> Bool = {
 
 local fn within(path: String, places: List[String]) -> Bool = every(places) or list.any(places, (place) => inside(path, place))
 
+// A declared `*` is every host. nautra reads `*` in a grant as `public`, so a
+// declared one is kept apart here.
 local fn net_places(d: Declaration) -> List[grants.NetRule] =
-  tables(d) |> list.flat_map((t) => t.net) |> list.filter_map((place) => grants.parse_net(place)?)
+  tables(d) |> list.flat_map((t) => t.net) |> list.filter_map((place) => match grants.parse_net(place) {
+    ok(rule) => some(if string.starts_with(place, "*") then grants.NetRule { host: "*", port: rule.port } else rule),
+    err(_) => none,
+  })
 
 local fn same_host(a: String, b: String) -> Bool = string.to_lower(a) == string.to_lower(b)
 
@@ -149,11 +154,12 @@ local fn covered(places: List[grants.NetRule], rule: grants.NetRule) -> Bool =
   list.any(places, (place) => place.host == "*"
     or (opens_names(rule.host) and same_host(place.host, rule.host) and (place.port == 0 or place.port == rule.port)))
 
-// Whether a declared place is reached by a granted destination.
-local fn admitted(rules: List[grants.NetRule], net_all: Bool, place: grants.NetRule) -> Bool =
-  if place.host == "*" then net_all
-  else net_all or list.any(rules, (rule) =>
-    (rule.host == "*" or same_host(rule.host, place.host)) and (rule.port == 0 or rule.port == place.port))
+// Whether a declared place is reached by a granted destination. Every host
+// (`*`) is reached by `public` on its port.
+local fn admitted(rules: List[grants.NetRule], place: grants.NetRule) -> Bool =
+  list.any(rules, (rule) =>
+    (not opens_names(rule.host) or (place.host != "*" and same_host(rule.host, place.host)))
+      and (rule.port == 0 or rule.port == place.port))
 
 local fn spelled_rule(rule: grants.NetRule) -> String =
   if rule.port == 0 then rule.host else if string.contains(rule.host, ":") then "[${rule.host}]:${rule.port}" else "${rule.host}:${rule.port}"
@@ -187,13 +193,12 @@ fn compare(d: Declaration, g: grants.Grants, image_env: List[String]) -> Compari
   // destinations, which are grants to send HTTP there.
   let secret_hosts = g.secrets |> list.flat_map((s) => s.hosts)
   let auth_hosts = g.auths |> list.map((a) => a.host)
-  let wide_all = if g.net_all and not every(tables(d) |> list.flat_map((t) => t.net)) then ["--allow-net *"] else []
   let wide_net = g.net |> list.filter((rule) => not covered(places, rule)) |> list.map((rule) => "--allow-net ${spelled_rule(rule)}")
   let wide_secret_hosts = g.secrets
     |> list.flat_map((s) => s.hosts |> list.filter((rule) => not covered(places, rule)) |> list.map((rule) => "--secret ${s.name}@${spelled_rule(rule)}"))
   let wide_auth = g.auths |> list.filter((a) => not covered(places, a.host)) |> list.map((a) => "--auth ${a.scheme}@${spelled_rule(a.host)}")
   let closed_net = places
-    |> list.filter((place) => not admitted(g.net + secret_hosts + auth_hosts, g.net_all, place))
+    |> list.filter((place) => not admitted(g.net + secret_hosts + auth_hosts, place))
     |> list.map((place) => "--allow-net ${spelled_rule(place)}")
 
   // The environment, by name.
@@ -209,12 +214,12 @@ fn compare(d: Declaration, g: grants.Grants, image_env: List[String]) -> Compari
   let wide_kinds = (if g.stdin and not declares(d, "IO.stdin") then ["-i"] else [])
     + (if g.publish != "" and not declares(d, "Net.listen") then ["-p ${g.publish}"] else [])
   let closed_kinds = (if declares(d, "IO.stdin") and not g.stdin then ["-i"] else [])
-    + (if declares(d, "Net.listen") and g.publish == "" and not g.net_all and list.is_empty(g.net) then ["-p PORT"] else [])
+    + (if declares(d, "Net.listen") and g.publish == "" and list.is_empty(g.net) then ["-p PORT"] else [])
     + (if declares(d, "Proc") then ["Proc (no run can give it)"] else [])
     + (if declares(d, "KV") then ["KV (no run can give it)"] else [])
 
   Comparison {
-    wider: (wide_mounts + wide_all + wide_net + wide_secret_hosts + wide_auth + wide_env + wide_kinds) |> list.map(image.printable) |> list.unique,
+    wider: (wide_mounts + wide_net + wide_secret_hosts + wide_auth + wide_env + wide_kinds) |> list.map(image.printable) |> list.unique,
     ungranted: (closed_reads + closed_writes + closed_net + closed_env + closed_kinds) |> list.map(image.printable) |> list.unique,
   }
 }
@@ -324,12 +329,11 @@ test "a grant past the declaration is wider, each as its option" {
   let g = {
     ...grants.nothing(),
     mounts: [grants.Mount { host: ".", guest: "/", readonly: true }, grants.Mount { host: "./d", guest: "/data", readonly: false }],
-    net_all: true,
-    net: [grants.NetRule { host: "API.example.com", port: 443 }, grants.NetRule { host: "api.example.com", port: 0 }, grants.NetRule { host: grants.PUBLIC, port: 443 }],
+    net: [grants.NetRule { host: grants.PUBLIC, port: 0 }, grants.NetRule { host: "API.example.com", port: 443 }, grants.NetRule { host: "api.example.com", port: 0 }, grants.NetRule { host: grants.PUBLIC, port: 443 }],
     env: [grants.EnvGrant { name: "GREETING", value: none }, grants.EnvGrant { name: "HOME", value: none }],
     stdin: true,
   }
-  assert_eq(compare(sample(), g, []).wider, ["-v .:/:ro", "-v ./d:/data", "--allow-net *", "--allow-net api.example.com", "--allow-net public:443", "-e HOME", "-i"])
+  assert_eq(compare(sample(), g, []).wider, ["-v .:/:ro", "-v ./d:/data", "--allow-net public", "--allow-net api.example.com", "--allow-net public:443", "-e HOME", "-i"])
 }
 
 test "a declared place no grant reaches is named" {
@@ -355,7 +359,7 @@ test "a secret's and an authenticated destination's hosts are network grants" {
 test "every place is written as *" {
   let d = sample()
   let open = { ...d, program: { ...d.program, fs_read: ["*"], net: ["*"], env: ["*"] } }
-  let g = { ...grants.nothing(), mounts: [grants.Mount { host: ".", guest: "/", readonly: true }], net_all: true, env: [grants.EnvGrant { name: "ANY", value: none }] }
+  let g = { ...grants.nothing(), mounts: [grants.Mount { host: ".", guest: "/", readonly: true }], net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "ANY", value: none }] }
   assert_eq(compare(open, g, []), Comparison { wider: [], ungranted: [] })
 }
 

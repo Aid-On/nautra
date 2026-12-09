@@ -1468,8 +1468,8 @@ def declared_checks(n, wasm, work):
     # Granted wider: said, audited, and refused under --declared-only.
     wider = ["-v", f"{work}:/:ro", "-v", f"{data}:/data:ro", "-e", "GREETING=hi", "-e", "HOME", "--allow-net", "*"]
     audit = work / "declared-wider.jsonl"
-    check("a wider run is told so, grant by grant", n("run", "--audit", audit, *wider, guest), 0, out="hi, tide", err=f"this run grants more than the image declares: -v {work}:/:ro  --allow-net *  -e HOME")
-    expect("the audit records what was wider", decided_declaration(audit, wider=[f"-v {work}:/:ro", "--allow-net *", "-e HOME"]), audit.read_text() if audit.exists() else "")
+    check("a wider run is told so, grant by grant", n("run", "--audit", audit, *wider, guest), 0, out="hi, tide", err=f"this run grants more than the image declares: -v {work}:/:ro  --allow-net public  -e HOME")
+    expect("the audit records what was wider", decided_declaration(audit, wider=[f"-v {work}:/:ro", "--allow-net public", "-e HOME"]), audit.read_text() if audit.exists() else "")
     check("--declared-only refuses a wider run before it starts", n("run", "--declared-only", *wider, guest), 125, err="--declared-only: this run grants more than the image declares", absent="hi, tide")
     check("a read-write mount of a place declared for reading is wider", n("run", "-v", f"{data}:/data", "-e", "GREETING=hi", guest), 0, err="grants more than the image declares: -v ")
 
