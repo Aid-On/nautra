@@ -12,6 +12,7 @@ import random
 import secret
 import self.authenticator
 import self.compose
+import self.credentials
 import self.declaration
 import self.engine
 import self.grants
@@ -359,7 +360,7 @@ local effect fn follow_record(file: String, mode: String) -> Int = {
   let written = (value.get_array(header, "run") ?? []) |> list.filter_map((arg) => value.as_string(arg)?)
   let made_in = value.get_string(header, "cwd") ?? ""
   guard made_in == "" or made_in == env.cwd()! else err("this run was recorded in ${made_in}; run this from there, so its paths mean the same")!
-  let (expanded, composed) = compose.expand(written)!
+  let (expanded, composed) = compose.expand(env_files(written)!)!
   let parsed = grants.parse_run(expanded)!
   let line = { ...parsed, grants: { ...parsed.grants, record: file } }
   run_here(line, composed, mode, written)!
@@ -368,7 +369,7 @@ local effect fn follow_record(file: String, mode: String) -> Int = {
 // Starts a run in the background and prints its id. Everything that can be
 // refused is refused here, in front of the person asking; the background
 // process then does the same run again with no terminal.
-local effect fn start_detached(args: List[String], line: grants.RunLine) -> Int = {
+local effect fn start_detached(args: List[String], line: grants.RunLine, listens: String) -> Int = {
   for mount in line.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
@@ -381,31 +382,67 @@ local effect fn start_detached(args: List[String], line: grants.RunLine) -> Int 
   // The background process is given the line as it was written — a
   // composition file and all — less the options that ask for the background.
   let options = grants.option_count(args)
-  let pid = engine.spawn_self(["run", "--run-id", id] + runs.child_options(list.take(args, options)) + list.drop(args, options), runs.log_path(id)!)!
-  runs.save(runs.Run {
+  launch(runs.Run {
     id: id,
     name: name,
     image: line.image,
-    pid: pid,
-    born: runs.born(pid)! ?? "",
-    started: datetime.to_iso(datetime.now()),
-    publish: line.grants.publish,
+    pid: 0,
+    born: "",
+    started: "",
+    publish: listens,
     args: line.args,
-  })!
-  // A run that fails at once (a port already taken, say) is reported now
-  // rather than left to be found in `ps`.
+    line: some(runs.child_options(list.take(args, options)) + list.drop(args, options)),
+    cwd: some(env.cwd()!),
+  }, id)!
+}
+
+// Starts the process behind a background run, writes down which process it
+// is, and prints `said` — unless the run ends at once (a port already taken,
+// say), which is reported now rather than left to be found in `ps`.
+local effect fn launch(r: runs.Run, said: String) -> Int = {
+  let log = runs.log_path(r.id)!
+  let before = bytes.len(fs.read_bytes(log) ?? bytes.new())
+  let pid = engine.spawn_self(["run", "--run-id", r.id] + (r.line ?? []), log)!
+  runs.save({ ...r, pid: pid, born: runs.born(pid)! ?? "", started: datetime.to_iso(datetime.now()) })!
   env.sleep_ms(300)
-  match runs.exit_code(id)! {
+  match runs.exit_code(r.id)! {
     some(code) if code != 0 => {
-      eprintln(string.trim_end(fs.read_text(runs.log_path(id)!) ?? ""))
-      eprintln("nautra: ${name} ended at once with exit code ${code}")
+      // What this start wrote, not what an earlier one left in the log.
+      eprintln(string.trim_end(bytes.to_string_lossy(bytes.drop(fs.read_bytes(log) ?? bytes.new(), before))))
+      eprintln("nautra: ${r.name} ended at once with exit code ${code}")
       code
     },
     _ => {
-      println(id)
+      println(said)
       0
     },
   }
+}
+
+// Starts an ended background run again: the same line, in the same
+// directory, under the same name and id, its log carried on. With `again`,
+// a run that is still running is stopped first.
+local effect fn start_again(text: String, again: Bool, grace_ms: Int) -> Int = {
+  let r = runs.find(text)!
+  let running = runs.alive(r)!
+  guard again or not running else err("${r.name} is running; `nautra restart ${r.name}` stops it and starts it again")!
+  let line = r.line |> option.to_result("${r.name} was started by a nautra that did not keep its line, so it cannot be started again: remove it with `nautra rm ${r.name}` and run it anew")!
+  // A path on the line means what it meant when the line was written.
+  let made_in = r.cwd ?? ""
+  guard made_in == "" or made_in == env.cwd()! else err("${r.name} was started in ${made_in}; start it again from there, so its paths mean the same")!
+  // Everything that can be refused is refused here, as when it was first
+  // started, and before the run that is there is stopped: the line is read
+  // again as a run line.
+  let (expanded, _) = compose.expand(env_files(line)!)!
+  let parsed = grants.parse_run(expanded)!
+  for mount in parsed.grants.mounts {
+    guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
+  }
+  if running then {
+    let _ = runs.stop(r, grace_ms)!
+  }
+  runs.clear_exit(r.id)!
+  launch({ ...r, line: some(line) }, r.name)!
 }
 
 local effect fn cmd_run(args: List[String]) -> Int = match args {
@@ -447,12 +484,48 @@ local effect fn start_run(args: List[String]) -> Int = match compose.published(a
   none => run_line(args)!,
 }
 
+// `--env-file FILE` stands for one `-e` for each line of the file: NAME=VALUE
+// sets a variable, a bare NAME copies the host's, and a line that is empty or
+// starts with `#` says nothing. The file is read where the line is read, so
+// a background run and a replay read it again.
+local effect fn env_files(args: List[String]) -> List[String] = {
+  let n = grants.option_count(args)
+  var out: List[String] = []
+  var i = 0
+  while i < n {
+    let arg = list.get(args, i) ?? ""
+    i = i + 1
+    let named = if arg == "--env-file" then {
+      i = i + 1
+      some(list.get(args, i - 1) ?? "")
+    } else string.strip_prefix(arg, "--env-file=")
+    match named {
+      some(file) => {
+        let text = fs.read_text(file) |> result.map_err((e) => "cannot read --env-file ${file}: ${e}")!
+        for entry in string.lines(text) |> list.map((l) => string.trim(l)) |> list.filter((l) => l != "" and not string.starts_with(l, "#")) {
+          out = out + ["-e", entry]
+        }
+      },
+      none => {
+        // An option's value is passed on with it, whatever it looks like.
+        let valued = grants.wants_value(arg) and not string.contains(arg, "=") and i < n
+        out = out + (if valued then [arg, list.get(args, i) ?? ""] else [arg])
+        if valued then { i = i + 1 }
+      },
+    }
+  }
+  out + list.drop(args, n)
+}
+
 local effect fn run_line(args: List[String]) -> Int = {
-  let (expanded, composed) = compose.expand(args)!
+  let (expanded, composed) = compose.expand(env_files(args)!)!
   let line = grants.parse_run(expanded)!
   let mode = if line.grants.record == "" then "" else "record"
   let written = written_line(args)
-  if line.detach then start_detached(args, line)!
+  // Where the run takes requests, for `ps` to show: the port a service is
+  // published on, or the one its file's [invoke] listens on.
+  let listens = if line.grants.publish != "" then line.grants.publish else match composed { some(c) => c.invoke, none => "" }
+  if line.detach then start_detached(args, line, listens)!
   else if line.run_id == "" then run_here(line, composed, mode, written)!
   else {
     // This process is a background run: it reports to its record.
@@ -469,28 +542,133 @@ local effect fn run_line(args: List[String]) -> Int = {
   }
 }
 
-local effect fn cmd_ps(args: List[String]) -> Int = {
-  let everything = list.contains(args, "-a") or list.contains(args, "--all")
-  guard list.all(args, (a) => a == "-a" or a == "--all") else err("ps takes only -a")!
-  var rows = [["ID", "NAME", "IMAGE", "STATUS", "PORT", "STARTED"]]
-  for r in runs.all()! {
-    let state = runs.status(r)!
-    if everything or state == "running" then {
-      rows = rows + [[r.id, r.name, image.printable(r.image), state, if r.publish == "" then "-" else r.publish, r.started]]
+// The words after a command: its switches, its options that take a value,
+// and the names it is given.
+type Words = { flags: List[String], values: List[(String, String)], names: List[String] }
+
+// Reads the words after a command. `switches` are the options it has that
+// stand alone, `valued` the ones that take the next word (or `--option=word`).
+// A word that looks like an option and is neither is a mistake, and is
+// refused, not passed over. After `--`, every word is a name.
+fn words(args: List[String], switches: List[String], valued: List[String], command: String) -> Words! = {
+  var read = Words { flags: [], values: [], names: [] }
+  var i = 0
+  var open = true
+  while i < list.len(args) {
+    let arg = list.get(args, i) ?? ""
+    i = i + 1
+    let (flag, inline) = match string.split_once(arg, "=") {
+      some((o, v)) if string.starts_with(arg, "--") => (o, some(v)),
+      _ => (arg, none),
+    }
+    if not open or arg == "-" or not string.starts_with(arg, "-") then {
+      read = { ...read, names: read.names + [arg] }
+    } else if arg == "--" then {
+      open = false
+    } else if list.contains(valued, flag) then {
+      let text = match inline {
+        some(v) => v,
+        none => {
+          i = i + 1
+          list.get(args, i - 1) |> option.to_result("${flag} needs a value")!
+        },
+      }
+      read = { ...read, values: read.values + [(flag, text)] }
+    } else if list.contains(switches, arg) then {
+      read = { ...read, flags: read.flags + [arg] }
+    } else {
+      err("${command} has no option '${arg}'; see `nautra help ${command}`")!
     }
   }
-  println(table(rows))
+  read
+}
+
+local fn has(w: Words, spellings: List[String]) -> Bool = list.any(w.flags, (f) => list.contains(spellings, f))
+
+// The last value given for an option, by any of its spellings.
+local fn valued(w: Words, spellings: List[String]) -> String? =
+  w.values |> list.filter(((flag, _)) => list.contains(spellings, flag)) |> list.last |> option.map(((_, text)) => text)
+
+// Whether a listing is asked for as JSON, one object to a line: `--json`, or
+// `--format json` as the tools this one sits beside spell it. Nautra has no
+// templates, so any other format is refused.
+local fn as_json(w: Words) -> Bool! = match valued(w, ["--format"]) {
+  some("json") => true,
+  some(other) => err("--format takes only json, got '${other}': without it nautra prints a table, with it one JSON object to a line"),
+  none => has(w, ["--json"]),
+}
+
+local fn json_lines(rows: List[Value]) -> String = rows |> list.map((row) => json.stringify(row)) |> list.join("\n")
+
+// A run's state as a word, and the exit code when it ended by itself.
+local effect fn run_state(r: runs.Run) -> (String, Int?) = match runs.exit_code(r.id)! {
+  some(code) => ("exited", some(code)),
+  none => (if runs.alive(r)! then "running" else "stopped", none),
+}
+
+local effect fn run_doc(r: runs.Run) -> Value = {
+  let (state, code) = run_state(r)!
+  value.object([
+    ("id", value.string(r.id)),
+    ("name", value.string(r.name)),
+    ("image", value.string(image.printable(r.image))),
+    ("status", value.string(state)),
+  ] + (match code { some(c) => [("exit_code", value.int(c))], none => [] }) + [
+    ("pid", value.int(r.pid)),
+    ("publish", value.string(r.publish)),
+    ("started", value.string(r.started)),
+    ("args", value.array(r.args |> list.map((a) => value.string(image.printable(a))))),
+    ("line", value.array((r.line ?? []) |> list.map((a) => value.string(image.printable(a))))),
+    ("cwd", value.string(r.cwd ?? "")),
+    ("log", value.string(runs.log_path(r.id)!)),
+  ])
+}
+
+local effect fn cmd_ps(args: List[String]) -> Int = {
+  let w = words(args, ["-a", "--all", "-q", "--quiet", "--json"], ["--format"], "ps")!
+  guard list.is_empty(w.names) else err("ps takes no name; `nautra inspect ${list.first(w.names) ?? ""}` shows one run")!
+  let everything = has(w, ["-a", "--all"])
+  var shown: List[runs.Run] = []
+  for r in runs.all()! {
+    let (state, _) = run_state(r)!
+    if everything or state == "running" then {
+      shown = shown + [r]
+    }
+  }
+  if as_json(w)! then {
+    var docs: List[Value] = []
+    for r in shown {
+      docs = docs + [run_doc(r)!]
+    }
+    if not list.is_empty(docs) then println(json_lines(docs))
+  } else if has(w, ["-q", "--quiet"]) then {
+    if not list.is_empty(shown) then println(shown |> list.map((r) => r.id) |> list.join("\n"))
+  } else {
+    var rows = [["ID", "NAME", "IMAGE", "STATUS", "PORT", "STARTED"]]
+    for r in shown {
+      rows = rows + [[r.id, r.name, image.printable(r.image), runs.status(r)!, if r.publish == "" then "-" else r.publish, r.started]]
+    }
+    println(table(rows))
+  }
   0
 }
 
 // Prints what a run has written so far; with -f, keeps printing until it ends.
 local effect fn cmd_logs(args: List[String]) -> Int = {
-  let follow = list.contains(args, "-f") or list.contains(args, "--follow")
-  let names = args |> list.filter((a) => not string.starts_with(a, "-"))
-  guard list.len(names) == 1 and list.len(args) <= 2 else err("logs takes one run: nautra logs [-f] NAME")!
-  let r = runs.find(list.get(names, 0) ?? "")!
+  let w = words(args, ["-f", "--follow"], ["-n", "--tail"], "logs")!
+  let follow = has(w, ["-f", "--follow"])
+  guard list.len(w.names) == 1 else err("logs takes one run: nautra logs [-f] [-n LINES] RUN")!
+  let r = runs.find(list.get(w.names, 0) ?? "")!
   let file = runs.log_path(r.id)!
-  var seen = 0
+  // With -n, what was written before the last LINES lines counts as seen.
+  var seen = match valued(w, ["-n", "--tail"]) {
+    some(text) => {
+      let lines = int.parse(text) |> result.map_err((_) => "'${text}' is not a number of lines")!
+      guard lines >= 0 else err("'${text}' is not a number of lines")!
+      before_last_lines(fs.read_bytes(file) ?? bytes.new(), lines)
+    },
+    none => 0,
+  }
   var running = true
   while running {
     // Whether it is running is read before the log, so that the last lines
@@ -508,14 +686,35 @@ local effect fn cmd_logs(args: List[String]) -> Int = {
   0
 }
 
-local effect fn cmd_stop(args: List[String]) -> Int = {
-  let (grace_ms, names) = match args {
-    ["-t", seconds, ..rest] => (grants.parse_duration(seconds)!, rest),
-    _ => (10000, args),
+// How many bytes of a log come before its last `lines` lines.
+fn before_last_lines(data: Bytes, lines: Int) -> Int = {
+  let total = bytes.len(data)
+  // A last line that does not end in a newline is a line all the same.
+  var at = if total > 0 and bytes.get(data, total - 1) == some(10) then total - 1 else total
+  var left = lines
+  while left > 0 and at > 0 {
+    at = at - 1
+    while at > 0 and bytes.get(data, at - 1) != some(10) {
+      at = at - 1
+    }
+    left = left - 1
   }
-  guard not list.is_empty(names) else err("stop needs at least one run")!
+  if lines == 0 then total else at
+}
+
+// How long `stop` and `restart` wait between asking a run to end and ending
+// it: `-t`, a duration, a plain number being seconds.
+local fn grace(w: Words) -> Int! = match valued(w, ["-t", "--time"]) {
+  some(text) => grants.parse_duration(text),
+  none => ok(10000),
+}
+
+local effect fn cmd_stop(args: List[String]) -> Int = {
+  let w = words(args, [], ["-t", "--time"], "stop")!
+  let grace_ms = grace(w)!
+  guard not list.is_empty(w.names) else err("stop needs at least one run")!
   var idle = 0
-  for text in names {
+  for text in w.names {
     let r = runs.find(text)!
     if runs.stop(r, grace_ms)! then println(r.name) else {
       eprintln("nautra: ${r.name} is not running")
@@ -525,10 +724,89 @@ local effect fn cmd_stop(args: List[String]) -> Int = {
   if idle == 0 then 0 else 1
 }
 
+// Sends runs a signal, KILL unless another is named, and does not wait.
+local effect fn cmd_kill(args: List[String]) -> Int = {
+  let w = words(args, [], ["-s", "--signal"], "kill")!
+  let number = runs.signal(valued(w, ["-s", "--signal"]) ?? "KILL")!
+  guard not list.is_empty(w.names) else err("kill needs at least one run")!
+  var idle = 0
+  for text in w.names {
+    let r = runs.find(text)!
+    if runs.send(r, number)! then println(r.name) else {
+      eprintln("nautra: ${r.name} is not running")
+      idle = idle + 1
+    }
+  }
+  if idle == 0 then 0 else 1
+}
+
+// Waits for runs to end, and prints how each did: its exit code, or
+// `stopped` for one that was ended from outside before it could say.
+local effect fn cmd_wait(args: List[String]) -> Int = {
+  let w = words(args, [], [], "wait")!
+  guard not list.is_empty(w.names) else err("wait needs at least one run")!
+  var found: List[runs.Run] = []
+  for text in w.names {
+    found = found + [runs.find(text)!]
+  }
+  for r in found {
+    runs.await_end(r)!
+    println(match runs.exit_code(r.id)! { some(code) => int.to_string(code), none => "stopped" })
+  }
+  0
+}
+
+// `start` starts ended runs again; `restart` also stops the ones still
+// running first.
+local effect fn cmd_start(args: List[String], again: Bool) -> Int = {
+  let command = if again then "restart" else "start"
+  let w = words(args, [], if again then ["-t", "--time"] else [], command)!
+  let grace_ms = grace(w)!
+  guard not list.is_empty(w.names) else err("${command} needs at least one run")!
+  var worst = 0
+  for text in w.names {
+    let code = start_again(text, again, grace_ms)!
+    if code != 0 then { worst = code }
+  }
+  worst
+}
+
+// Forgets every run that has ended and removes every blob no stored name
+// reaches. Without -f it only says what would go.
+local effect fn cmd_prune(args: List[String]) -> Int = {
+  let w = words(args, ["-f", "--force"], [], "prune")!
+  guard list.is_empty(w.names) else err("prune takes no name: it forgets every ended run and removes every blob no image uses")!
+  let force = has(w, ["-f", "--force"])
+  var ended: List[runs.Run] = []
+  for r in runs.all()! {
+    if not runs.alive(r)! then {
+      ended = ended + [r]
+    }
+  }
+  let store_dir = store.open()!
+  if force then {
+    for r in ended {
+      runs.remove(r)!
+    }
+    let blobs = store.prune(store_dir)!
+    println("removed ${counted(list.len(ended), "ended run")} and ${counted(blobs, "unused blob")}")
+  } else {
+    let blobs = list.len(store.unreached(store_dir)!)
+    println("would remove ${counted(list.len(ended), "ended run")}${if list.is_empty(ended) then "" else " (" + list.join(ended |> list.map((r) => r.name), ", ") + ")"} and ${counted(blobs, "unused blob")}")
+    if not list.is_empty(ended) or blobs > 0 then {
+      println("run `nautra prune -f` to remove them")
+    }
+  }
+  0
+}
+
+local fn counted(n: Int, what: String) -> String = "${n} ${what}${if n == 1 then "" else "s"}"
+
 // Forgets runs that have ended; -f stops one that has not.
 local effect fn cmd_rm(args: List[String]) -> Int = {
-  let force = list.contains(args, "-f") or list.contains(args, "--force")
-  let names = args |> list.filter((a) => a != "-f" and a != "--force")
+  let w = words(args, ["-f", "--force"], [], "rm")!
+  let force = has(w, ["-f", "--force"])
+  let names = w.names
   guard not list.is_empty(names) else err("rm needs at least one run")!
   for text in names {
     let r = runs.find(text)!
@@ -595,20 +873,49 @@ local effect fn cmd_build(args: List[String]) -> Int = {
   0
 }
 
-local effect fn cmd_images() -> Int = {
+// When an image was made: its manifest says, or else the standard config
+// that other tools write.
+local fn created_of(m: oci.Manifest, config: Value) -> String? =
+  option.or_else(oci.annotation(m.annotations, oci.CREATED), () => value.get_string(config, "created"))
+
+local effect fn cmd_images(args: List[String]) -> Int = {
+  let w = words(args, ["-q", "--quiet", "--json"], ["--format"], "images")!
+  guard list.is_empty(w.names) else err("images takes no name; `nautra inspect ${list.first(w.names) ?? ""}` shows one image")!
   let store_dir = store.open()!
-  var rows = [["NAME", "DIGEST", "KIND", "SIZE", "CREATED"]]
-  for (name, d) in store.list_refs(store_dir)! |> list.sort_by(((n, _)) => n) {
-    let row = match store.read_manifest(store_dir, d.digest) {
-      ok(m) => {
-        let size = oci.wasm_layer(m) |> option.map((layer) => human_size(layer.size))
-        [name, short(d.digest), kind_of(config_doc(store_dir, m)!), size ?? "-", image.printable(oci.annotation(m.annotations, oci.CREATED) ?? "-")]
-      },
-      err(_) => [name, short(d.digest), "damaged", "-", "-"],
+  let stored = store.list_refs(store_dir)! |> list.sort_by(((n, _)) => n)
+  if as_json(w)! then {
+    var docs: List[Value] = []
+    for (name, d) in stored {
+      let about = match store.read_manifest(store_dir, d.digest) {
+        ok(m) => {
+          let config = config_doc(store_dir, m)!
+          [("kind", value.string(kind_of(config)))]
+            + (match oci.wasm_layer(m) { some(layer) => [("size", value.int(layer.size))], none => [] })
+            + (match created_of(m, config) { some(at) => [("created", value.string(image.printable(at)))], none => [] })
+        },
+        err(_) => [("kind", value.string("damaged"))],
+      }
+      docs = docs + [value.object([("name", value.string(name)), ("digest", value.string(d.digest))] + about)]
     }
-    rows = rows + [row]
+    if not list.is_empty(docs) then println(json_lines(docs))
+  } else if has(w, ["-q", "--quiet"]) then {
+    // An image is handled by its name, so the names are what a script wants.
+    if not list.is_empty(stored) then println(stored |> list.map(((name, _)) => name) |> list.join("\n"))
+  } else {
+    var rows = [["NAME", "DIGEST", "KIND", "SIZE", "CREATED"]]
+    for (name, d) in stored {
+      let row = match store.read_manifest(store_dir, d.digest) {
+        ok(m) => {
+          let config = config_doc(store_dir, m)!
+          let size = oci.wasm_layer(m) |> option.map((layer) => human_size(layer.size))
+          [name, short(d.digest), kind_of(config), size ?? "-", image.printable(created_of(m, config) ?? "-")]
+        },
+        err(_) => [name, short(d.digest), "damaged", "-", "-"],
+      }
+      rows = rows + [row]
+    }
+    println(table(rows))
   }
-  println(table(rows))
   0
 }
 
@@ -626,34 +933,57 @@ local fn surface_lines(kind: String, size: Int, imports: List[String]) -> List[S
 
 // The permissions an Almide artifact declares (ADR-0005), or why they are
 // not used; nothing when it declares none.
-local fn declared_lines(surface: engine.Surface) -> List[String] = match declaration.of(surface) {
+local fn declared(surface: engine.Surface) -> List[String] = match declaration.of(surface) {
   ok(none) => [],
-  ok(some(d)) => declaration.lines(d) |> list.enumerate |> list.map(((i, line)) => if i == 0 then "declared  ${line}" else "          ${line}"),
-  err(why) => ["declared  not used: ${image.printable(why)}"],
+  ok(some(d)) => declaration.lines(d),
+  err(why) => ["not used: ${image.printable(why)}"],
 }
+
+// The same under its label, as `inspect` prints it.
+local fn declared_lines(surface: engine.Surface) -> List[String] =
+  declared(surface) |> list.enumerate |> list.map(((i, line)) => if i == 0 then "declared  ${line}" else "          ${line}")
+
+local fn texts(items: List[String]) -> Value = value.array(items |> list.map((item) => value.string(image.printable(item))))
+
+// What `inspect` found, twice over: the lines a person reads, and the same
+// as one JSON object.
+type View = { lines: List[String], doc: Value }
 
 // What a record holds, read without running anything: the workload, the
 // line it was run with, and how far the run got.
-local effect fn record_lines(file: String) -> List[String] = {
+local effect fn record_view(file: String) -> View = {
   let entries = string.lines(fs.read_text(file)!) |> list.filter_map((line) => json.parse(line)?)
   let header = list.first(entries) ?? value.null()
   let begun = entries |> list.filter_map((e) => value.get(e, "begin"))
   let ended = entries |> list.count((e) => option.is_some(value.get(e, "end")))
   let of_kind = (kind: String) => begun |> list.count((b) => value.get_string(b, "kind") == some(kind))
   let exit = entries |> list.find_map((e) => value.get_int(e, "exit"))
+  let in_flight = ended < list.len(begun)
   let state = match exit {
     some(code) => "finished, exit code ${code}",
-    none => if ended < list.len(begun) then "stopped with an exchange in flight; it cannot be resumed past that point" else "stopped after ${ended} exchange(s); `nautra run --resume ${file}` continues it",
+    none => if in_flight then "stopped with an exchange in flight; it cannot be resumed past that point" else "stopped after ${ended} exchange(s); `nautra run --resume ${file}` continues it",
   }
   let written = (value.get_array(header, "run") ?? []) |> list.filter_map((arg) => value.as_string(arg)?)
-  [
-    "record    ${file}",
-    "wasm      ${value.get_string(header, "wasm") ?? "?"}",
-    "run       ${image.printable(list.join(written, " "))}",
-    "in        ${image.printable(value.get_string(header, "cwd") ?? "?")}",
-    "exchanges ${list.len(begun)} (${of_kind("http")} http, ${of_kind("tool")} tool)",
-    "state     ${state}",
-  ]
+  View {
+    lines: [
+      "record    ${file}",
+      "wasm      ${value.get_string(header, "wasm") ?? "?"}",
+      "run       ${image.printable(list.join(written, " "))}",
+      "in        ${image.printable(value.get_string(header, "cwd") ?? "?")}",
+      "exchanges ${list.len(begun)} (${of_kind("http")} http, ${of_kind("tool")} tool)",
+      "state     ${state}",
+    ],
+    doc: value.object([
+      ("record", value.string(file)),
+      ("wasm", value.string(value.get_string(header, "wasm") ?? "")),
+      ("run", texts(written)),
+      ("cwd", value.string(image.printable(value.get_string(header, "cwd") ?? ""))),
+      ("exchanges", value.int(list.len(begun))),
+      ("http", value.int(of_kind("http"))),
+      ("tool", value.int(of_kind("tool"))),
+      ("state", value.string(match exit { some(_) => "finished", none => if in_flight then "in flight" else "stopped" })),
+    ] + (match exit { some(code) => [("exit_code", value.int(code))], none => [] })),
+  }
 }
 
 local effect fn cmd_replay(args: List[String]) -> Int = match args {
@@ -661,34 +991,98 @@ local effect fn cmd_replay(args: List[String]) -> Int = match args {
   _ => err("replay takes one record: nautra replay FILE")!,
 }
 
-local effect fn cmd_inspect(args: List[String]) -> Int = {
-  let text = list.get(args, 0) |> option.to_result("inspect needs an image, a .wasm file or a record")!
-  if option.is_some(record_header(text)!) then {
-    println(list.join(record_lines(text)!, "\n"))
-  } else if fs.is_file(text) then {
-    let surface = engine.inspect(text)!
-    println((["file      ${text}"] + surface_lines(surface.kind, surface.size, surface.imports) + declared_lines(surface)) |> list.join("\n"))
-  } else {
-    let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
-    let store_dir = store.open()!
-    let stored = store.resolve(store_dir, reference.key(r))! |> option.to_result("no image named ${reference.key(r)}")!
-    let m = store.read_manifest(store_dir, stored.digest)!
-    let layer = oci.wasm_layer(m) |> option.to_result("${reference.key(r)} has no WebAssembly layer")!
-    let surface = engine.inspect(store.blob_path(store_dir, layer.digest))!
-    let config = image.config_of(m)
-    let wants = (config.wants.mounts |> list.map((dir) => "-v <dir>:${dir}"))
-      + (config.wants.net |> list.map((destination) => "--allow-net ${destination}"))
-      + (config.wants.env |> list.map((name) => "-e ${name}"))
-    let lines = ["name      ${reference.key(r)}", "digest    ${stored.digest}", "wasm      ${layer.digest}"]
+local effect fn file_view(file: String) -> View = {
+  let surface = engine.inspect(file)!
+  View {
+    lines: ["file      ${file}"] + surface_lines(surface.kind, surface.size, surface.imports) + declared_lines(surface),
+    doc: value.object([
+      ("file", value.string(file)),
+      ("kind", value.string(surface.kind)),
+      ("size", value.int(surface.size)),
+      ("reach", texts(image.reach(surface.imports))),
+      ("declared", texts(declared(surface))),
+      ("imports", texts(surface.imports)),
+      ("exports", texts(surface.exports)),
+    ]),
+  }
+}
+
+local effect fn image_view(store_dir: String, r: reference.Reference, stored: oci.Descriptor) -> View = {
+  let m = store.read_manifest(store_dir, stored.digest)!
+  let layer = oci.wasm_layer(m) |> option.to_result("${reference.key(r)} has no WebAssembly layer")!
+  let surface = engine.inspect(store.blob_path(store_dir, layer.digest))!
+  let config = image.config_of(m)
+  let created = created_of(m, config_doc(store_dir, m)!)
+  let about = oci.annotation(m.annotations, oci.DESCRIPTION)
+  let wants = (config.wants.mounts |> list.map((dir) => "-v <dir>:${dir}"))
+    + (config.wants.net |> list.map((destination) => "--allow-net ${destination}"))
+    + (config.wants.env |> list.map((name) => "-e ${name}"))
+  View {
+    lines: ["name      ${reference.key(r)}", "digest    ${stored.digest}", "wasm      ${layer.digest}"]
       + surface_lines(surface.kind, surface.size, surface.imports)
       + declared_lines(surface)
-      + listed("created   ", option.to_list(oci.annotation(m.annotations, oci.CREATED)))
-      + listed("about     ", option.to_list(oci.annotation(m.annotations, oci.DESCRIPTION)))
+      + listed("created   ", option.to_list(created))
+      + listed("about     ", option.to_list(about))
       + listed("args      ", config.args)
       + listed("env       ", config.env |> list.map((e) => "${e.name}=${e.value}"))
-      + listed("asks for  ", wants)
-    println(list.join(lines, "\n"))
+      + listed("asks for  ", wants),
+    doc: value.object([
+      ("name", value.string(reference.key(r))),
+      ("digest", value.string(stored.digest)),
+      ("wasm", value.string(layer.digest)),
+      ("kind", value.string(surface.kind)),
+      ("size", value.int(surface.size)),
+      ("reach", texts(image.reach(surface.imports))),
+      ("declared", texts(declared(surface))),
+      ("imports", texts(surface.imports)),
+      ("exports", texts(surface.exports)),
+      ("created", value.string(image.printable(created ?? ""))),
+      ("description", value.string(image.printable(about ?? ""))),
+      ("args", texts(config.args)),
+      ("env", value.object(config.env |> list.map((e) => (image.printable(e.name), value.string(image.printable(e.value)))))),
+      ("wants", value.object([("mounts", texts(config.wants.mounts)), ("net", texts(config.wants.net)), ("env", texts(config.wants.env))])),
+    ]),
   }
+}
+
+local effect fn run_view(r: runs.Run) -> View = View {
+  lines: ["run       ${r.name}", "id        ${r.id}", "image     ${image.printable(r.image)}", "status    ${runs.status(r)!}", "pid       ${r.pid}"]
+    + listed("port      ", if r.publish == "" then [] else [r.publish])
+    + ["started   ${r.started}"]
+    + listed("line      ", match r.line { some(line) => [list.join(line, " ")], none => [] })
+    + listed("in        ", option.to_list(r.cwd))
+    + ["log       ${runs.log_path(r.id)!}"],
+  doc: run_doc(r)!,
+}
+
+// A name that is not a file is an image when one is stored under it, and
+// otherwise a background run.
+local effect fn named_view(text: String) -> View = {
+  let store_dir = store.open()!
+  let found = match reference.parse(text) {
+    ok(r) => store.resolve(store_dir, reference.key(r))! |> option.map((stored) => (r, stored)),
+    err(_) => none,
+  }
+  match found {
+    some((r, stored)) => image_view(store_dir, r, stored)!,
+    none => match runs.find(text) {
+      ok(r) => run_view(r)!,
+      err(_) => err("nothing to inspect named '${image.printable(text)}': no file, no stored image (see `nautra images`) and no background run (see `nautra ps -a`)")!,
+    },
+  }
+}
+
+local effect fn cmd_inspect(args: List[String]) -> Int = {
+  let w = words(args, ["--json"], ["--format"], "inspect")!
+  let wanted = as_json(w)!
+  let text = match w.names {
+    [one] => one,
+    _ => err("inspect takes one thing: an image, a .wasm file, a record or a background run")!,
+  }
+  let view = if option.is_some(record_header(text)!) then record_view(text)!
+    else if fs.is_file(text) then file_view(text)!
+    else named_view(text)!
+  println(if wanted then json.stringify(view.doc) else list.join(view.lines, "\n"))
   0
 }
 
@@ -736,32 +1130,97 @@ local effect fn cmd_push(args: List[String]) -> Int = {
   0
 }
 
+// Stores a login for one registry, once the registry has taken it. The
+// password is read from stdin or from NAUTRA_PASSWORD, never from the
+// command line, where it would be left in the shell's history and shown to
+// every user of the machine.
+local effect fn cmd_login(args: List[String]) -> Int = {
+  let w = words(args, ["--password-stdin"], ["-u", "--username"], "login")!
+  let registry_name = match w.names {
+    [one] => one,
+    [] => err("login needs a registry: nautra login [-u USER] [--password-stdin] REGISTRY, for example ghcr.io")!,
+    _ => err("login takes one registry")!,
+  }
+  guard credentials.is_registry(registry_name) else err("'${registry_name}' is not a registry: write its host as it stands at the front of an image name, for example ghcr.io or localhost:5000")!
+  let user = option.or_else(valued(w, ["-u", "--username"]), () => env.get("NAUTRA_USERNAME")) ?? ""
+  guard user != "" else err("login needs a user: -u USER, or NAUTRA_USERNAME")!
+  let password = if has(w, ["--password-stdin"]) then {
+    let typed = io.read_all()
+    string.strip_suffix(string.strip_suffix(typed, "\n") ?? typed, "\r") ?? (string.strip_suffix(typed, "\n") ?? typed)
+  } else match env.secret("NAUTRA_PASSWORD")! {
+    some(held) => secret.reveal(held),
+    none => err("login needs a password on stdin, so it stays out of the shell's history: `echo \"$TOKEN\" | nautra login -u ${user} --password-stdin ${registry_name}` (or set NAUTRA_PASSWORD); a registry token works as the password")!,
+  }
+  guard password != "" else err("the password is empty")!
+  registry.check_login(registry_name, user, password)!
+  credentials.remember(registry_name, user, password)!
+  println("logged in to ${registry_name} as ${user}")
+  0
+}
+
+// Forgets the login stored for a registry.
+local effect fn cmd_logout(args: List[String]) -> Int = {
+  let w = words(args, [], [], "logout")!
+  let registry_name = match w.names {
+    [one] => one,
+    _ => err("logout takes one registry: nautra logout REGISTRY")!,
+  }
+  if credentials.forget(registry_name)! then {
+    println("logged out of ${registry_name}")
+    0
+  } else {
+    eprintln("nautra: there is no login for ${registry_name}")
+    1
+  }
+}
+
 local effect fn dispatch(args: List[String]) -> Int = {
   let rest = list.drop(args, 1)
   let command = list.get(args, 0) ?? "help"
   // `--help` after a command shows the usage, as it does on its own. On a
   // `run` line it is looked for among the options only: after the image it
   // is the workload's.
-  let first = list.get(rest, 0) ?? ""
-  let asked = not string.starts_with(command, "__")
-    and (if command == "run" then grants.asks_for_help(rest) else first == "--help" or first == "-h")
-  match (if asked then "help" else command) {
-    "run" => cmd_run(rest)!,
-    "build" => cmd_build(rest)!,
-    "images" | "image" | "ls" => cmd_images()!,
-    "inspect" => cmd_inspect(rest)!,
-    "replay" => cmd_replay(rest)!,
-    "tag" => cmd_tag(rest)!,
-    "rmi" => cmd_rmi(rest)!,
-    "ps" => cmd_ps(rest)!,
-    "logs" => cmd_logs(rest)!,
-    "stop" => cmd_stop(rest)!,
-    "rm" => cmd_rm(rest)!,
-    "pull" => cmd_pull(rest)!,
-    "push" => cmd_push(rest)!,
+  let asked = not string.starts_with(command, "__") and command != "help"
+    and (if command == "run" then grants.asks_for_help(rest) else list.contains(rest, "--help") or list.contains(rest, "-h"))
+  // The usage shown is the command's own, when it is a command.
+  let (word, said) = if asked then ("help", [command] + (rest |> list.filter((a) => a != "--help" and a != "-h"))) else (command, rest)
+  match word {
+    "run" => cmd_run(said)!,
+    "build" => cmd_build(said)!,
+    "images" | "ls" => cmd_images(said)!,
+    // The spellings with a noun in front, as the container tools have them.
+    "image" => match said {
+      [] => cmd_images([])!,
+      ["ls", ..more] => cmd_images(more)!,
+      ["rm", ..more] => cmd_rmi(more)!,
+      [verb, ..more] if list.contains(["build", "inspect", "tag", "pull", "push", "prune"], verb) => dispatch([verb] + more)!,
+      [other, ..] => err("unknown command 'image ${other}'; see `nautra help`")!,
+    },
+    "container" => match said {
+      ["ls", ..more] => cmd_ps(more)!,
+      [verb, ..more] if list.contains(["run", "inspect", "logs", "stop", "kill", "start", "restart", "wait", "rm", "prune"], verb) => dispatch([verb] + more)!,
+      _ => err("unknown command 'container ${list.first(said) ?? ""}'; see `nautra help`")!,
+    },
+    "inspect" => cmd_inspect(said)!,
+    "replay" => cmd_replay(said)!,
+    "tag" => cmd_tag(said)!,
+    "rmi" => cmd_rmi(said)!,
+    "prune" => cmd_prune(said)!,
+    "ps" => cmd_ps(said)!,
+    "logs" => cmd_logs(said)!,
+    "stop" => cmd_stop(said)!,
+    "kill" => cmd_kill(said)!,
+    "start" => cmd_start(said, false)!,
+    "restart" => cmd_start(said, true)!,
+    "wait" => cmd_wait(said)!,
+    "rm" => cmd_rm(said)!,
+    "pull" => cmd_pull(said)!,
+    "push" => cmd_push(said)!,
+    "login" => cmd_login(said)!,
+    "logout" => cmd_logout(said)!,
     // Not a command for a person: nautra starts itself with this to run one
     // native tool or check confined (see native.almd).
-    "__native" => native.run(list.get(rest, 0) ?? "")!,
+    "__native" => native.run(list.get(said, 0) ?? "")!,
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
@@ -769,12 +1228,34 @@ local effect fn dispatch(args: List[String]) -> Int = {
       println("nautra ${help.VERSION}")
       0
     },
-    "help" | "--help" | "-h" => {
-      println(help.usage())
-      0
+    "help" | "--help" | "-h" => match said {
+      [] => {
+        println(help.usage())
+        0
+      },
+      [topic, ..] => {
+        // `image` and `container` in front of a command change nothing in it.
+        let named = match said {
+          ["image", "ls", ..] => "images",
+          ["image", "rm", ..] => "rmi",
+          ["container", "ls", ..] => "ps",
+          ["image", verb, ..] => verb,
+          ["container", verb, ..] => verb,
+          _ => if topic == "ls" then "images" else topic,
+        }
+        println(help.of(named) |> option.to_result(unknown(named))!)
+        0
+      },
     },
-    other => err("unknown command '${other}'; see `nautra help`")!,
+    other => err(unknown(other))!,
   }
+}
+
+// What is said of a word that is not a command: for one the container tools
+// have and nautra has nothing to stand for, what there is instead.
+local fn unknown(command: String) -> String = match help.elsewhere(command) {
+  some(instead) => "there is no '${command}' here: ${instead}",
+  none => "unknown command '${image.printable(command)}'; see `nautra help`",
 }
 
 // 125 is a run nautra itself refused or could not start, as in the tools

@@ -281,7 +281,7 @@ fn option_count(args: List[String]) -> Int = {
     let arg = list.get(args, i) ?? ""
     if not string.starts_with(arg, "-") then {
       more = false
-    } else if not string.contains(arg, "=") and (takes_value(arg) or list.contains(["--name", "--run-id", "-f", "--file"], arg)) then {
+    } else if not string.contains(arg, "=") and wants_value(arg) then {
       i = i + 2
     } else {
       i = i + 1
@@ -292,6 +292,36 @@ fn option_count(args: List[String]) -> Int = {
 
 local fn takes_value(flag: String) -> Bool =
   list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "-p", "--publish", "--secret", "--auth", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
+
+// Whether an option of a `run` line takes the word after it: a grant with a
+// value, or one of the options that are read before the grants are (`-f`,
+// `--env-file`) or that are about the run itself.
+fn wants_value(flag: String) -> Bool =
+  takes_value(flag) or list.contains(["--name", "--run-id", "-f", "--file", "--env-file"], flag)
+
+// An option the container tools have and a Wasm workload has nothing to
+// stand for: what there is instead. A refusal that only said "unknown"
+// would leave a person to guess whether it was misspelled.
+fn elsewhere(flag: String) -> String? = match flag {
+  "-t" | "--tty" | "-it" | "-ti" => some("a workload writes to this terminal as it is, so there is nothing to allocate; -i gives it this terminal's stdin"),
+  "-w" | "--workdir" => some("a workload has no directory of its own to start in; it sees the directories it is given with -v, where they are mounted"),
+  "--entrypoint" => some("an image is one Wasm binary, which is its own entry point; its arguments go after the image"),
+  "-u" | "--user" | "--group-add" => some("a workload runs as no user: there are none inside it, only its grants"),
+  "--privileged" | "--cap-add" | "--cap-drop" | "--security-opt" | "--device" => some("a workload has only what the run grants, so there is nothing to add or to drop"),
+  "--network" | "--net" | "--link" | "--add-host" | "--dns" => some("a workload has no network of its own; name each destination it may reach with --allow-net HOST:PORT"),
+  "-P" | "--publish-all" | "--expose" => some("an image exposes no ports; an HTTP service is published with -p PORT"),
+  "--cpus" | "--cpu-shares" | "--cpuset-cpus" => some("--fuel N is a ceiling on executed instructions, and --timeout a deadline"),
+  "--mount" | "--tmpfs" | "--volumes-from" => some("a directory is given with -v HOST:GUEST[:ro], and nothing else is mounted"),
+  "--restart" => some("nothing restarts a run; `nautra restart RUN` starts a background run again, and the host's own supervisor (systemd, launchd) can keep one running"),
+  "--pull" => some("an image that names a registry is pulled when it is not stored yet; `nautra pull IMAGE` fetches it again"),
+  "--hostname" | "--platform" | "--init" | "--ipc" | "--pid" | "--uts" | "--shm-size" | "--ulimit" | "--sysctl" => some("it describes a Linux container, and a Wasm workload has no such thing"),
+  _ => none,
+}
+
+local fn unknown(flag: String) -> String = match elsewhere(flag) {
+  some(instead) => "unknown option '${flag}': ${instead}",
+  none => "unknown option '${flag}'",
+}
 
 // Options come before the image; everything after it belongs to the guest.
 fn is_run_name(text: String) -> Bool =
@@ -313,7 +343,7 @@ fn asks_for_help(args: List[String]) -> Bool = {
       reading = false
     } else if not string.starts_with(arg, "-") then {
       reading = false
-    } else if takes_value(arg) or arg == "--name" or arg == "--run-id" then {
+    } else if wants_value(arg) then {
       // The next word is this option's value, whatever it looks like.
       i = i + 1
     }
@@ -368,7 +398,7 @@ fn parse_run(args: List[String]) -> RunLine! = {
           // A foreground run leaves nothing behind; a background one leaves
           // its record and log until removed, unless this is given.
           "--rm" => { remove = true },
-          _ => err("unknown option '${flag}'")!,
+          _ => err(unknown(flag))!,
         }
       }
     }

@@ -1,6 +1,44 @@
 // SPDX-License-Identifier: Apache-2.0
+// What nautra says about itself: the overview, and each command's own usage.
 
 let VERSION = "0.4.0"
+
+// The grants of `run`, as the overview and `run`'s own usage both print them.
+let GRANTS = list.join([
+  "  -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it",
+  "  -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's",
+  "      --env-file FILE            a variable for each line of FILE: NAME=VALUE or NAME",
+  "      --allow-net HOST:PORT      one destination; HOST alone is any port. *:PORT",
+  "                                 (or public:PORT; * alone, every port) is any",
+  "                                 address on the public internet. Neither a name",
+  "                                 nor * leads to this machine, a private or",
+  "                                 link-local network or cloud metadata: grant such",
+  "                                 an address as itself, 127.0.0.1:PORT, or a range",
+  "                                 such as 10.0.0.0/8:PORT; 0.0.0.0/0:PORT and",
+  "                                 ::/0:PORT are every address",
+  "      --secret NAME@HOST         a host variable, put on HTTP requests to HOST only; the",
+  "                                 workload holds a placeholder, never the value",
+  "      --auth SCHEME@HOST[,KEY=VALUE]",
+  "                                 HTTP requests to HOST are authenticated by nautra as the",
+  "                                 host; the workload holds nothing. Schemes: sigv4 (AWS and",
+  "                                 S3-compatible; region= and service= where HOST does not",
+  "                                 say them, env= for the variables' prefix)",
+  "      --audit FILE               append every network decision of the run to FILE",
+  "  -p, --publish [ADDRESS:]PORT   serve an HTTP component there (this machine only by default)",
+  "  -i, --interactive              this terminal's stdin",
+  "  -m, --memory SIZE              a memory ceiling (64m, 1g)",
+  "      --timeout DURATION         a deadline (500ms, 30s, 2m)",
+  "      --fuel N                   a ceiling on executed instructions",
+], "\n")
+
+// What an Almide artifact declares, and the option that holds a run to it
+// (ADR-0005): said wherever the grants are.
+let DECLARED = list.join([
+  "An Almide artifact declares the permissions its compiler checked; the run",
+  "says which grants are wider and which declared places it leaves closed.",
+  "      --declared-only            refuse to run wider than the declaration, or",
+  "                                 an image that declares nothing usable",
+], "\n")
 
 fn usage() -> String = """
   nautra — build, ship and run WebAssembly workloads
@@ -14,49 +52,32 @@ fn usage() -> String = """
     replay FILE                             re-run a recorded run from FILE; nothing is sent
     run -d [--name NAME] …                  the same, in the background; prints the run's id
     ps [-a]                                 list background runs (-a: ended ones too)
-    logs [-f] RUN                           what a background run has written (-f: keep following)
+    logs [-f] [-n LINES] RUN                what a background run has written (-f: keep following)
     stop [-t DURATION] RUN…                 ask a background run to end, then end it
+    kill [-s SIGNAL] RUN…                   send a background run a signal (KILL unless named)
+    start RUN…                              start an ended background run again, as it was
+    restart [-t DURATION] RUN…              stop a background run and start it again
+    wait RUN…                               wait for background runs to end; prints their exit codes
     rm [-f] RUN…                            forget a background run and its log
     build [-t NAME] [-f Nautrafile] [PATH]  package a .wasm file as an image
     images                                  list stored images
-    inspect IMAGE|FILE.wasm|RECORD          what it is: an image's reach and wants, a record's run
+    inspect IMAGE|FILE.wasm|RECORD|RUN      what it is: an image's reach and wants, a record's run
     tag SOURCE NAME                         give a stored image another name
     rmi IMAGE…                              remove stored images
+    prune [-f]                              forget ended runs, remove blobs no image uses
     pull IMAGE                              fetch an image from an OCI registry
     push IMAGE                              publish an image to an OCI registry
+    login [-u USER] REGISTRY                store a login for a registry
+    logout REGISTRY                         forget a registry's login
     version                                 print the version
+    help [COMMAND]                          this, or one command's usage
 
   A workload starts with nothing: no directory, no network, no environment,
   a closed stdin. Each grant on `run` opens one thing:
 
-    -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it
-    -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's
-        --allow-net HOST:PORT      one destination; HOST alone is any port. *:PORT
-                                   (or public:PORT; * alone, every port) is any
-                                   address on the public internet. Neither a name
-                                   nor * leads to this machine, a private or
-                                   link-local network or cloud metadata: grant such
-                                   an address as itself, 127.0.0.1:PORT, or a range
-                                   such as 10.0.0.0/8:PORT; 0.0.0.0/0:PORT and
-                                   ::/0:PORT are every address
-        --secret NAME@HOST         a host variable, put on HTTP requests to HOST only; the
-                                   workload holds a placeholder, never the value
-        --auth SCHEME@HOST[,KEY=VALUE]
-                                   HTTP requests to HOST are authenticated by nautra as the
-                                   host; the workload holds nothing. Schemes: sigv4 (AWS and
-                                   S3-compatible; region= and service= where HOST does not
-                                   say them, env= for the variables' prefix)
-        --audit FILE               append every network decision of the run to FILE
-    -p, --publish [ADDRESS:]PORT   serve an HTTP component there (this machine only by default)
-    -i, --interactive              this terminal's stdin
-    -m, --memory SIZE              a memory ceiling (64m, 1g)
-        --timeout DURATION         a deadline (500ms, 30s, 2m)
-        --fuel N                   a ceiling on executed instructions
+  ${GRANTS}
 
-  An Almide artifact declares the permissions its compiler checked; the run
-  says which grants are wider and which declared places it leaves closed.
-        --declared-only            refuse to run wider than the declaration, or
-                                   an image that declares nothing usable
+  ${DECLARED}
 
   Grants come before the image; everything after it is the workload's own.
   In nautra.toml, [invoke] listen = "PORT" publishes the workload: each POST is
@@ -66,6 +87,244 @@ fn usage() -> String = """
   A RUN is a background run's name, its id, or the start of its id.
 
   An image is named [REGISTRY/]NAME[:TAG][@DIGEST]. A name with no registry is
-  local. Images live in $NAUTRA_HOME (default ~/.nautra). Registry logins are
-  read from NAUTRA_USERNAME and NAUTRA_PASSWORD.
+  local. Images live in $NAUTRA_HOME (default ~/.nautra). A registry's login
+  is the one `nautra login` stored for it, or NAUTRA_USERNAME and
+  NAUTRA_PASSWORD when they are set.
   """
+
+// One command's own usage, or none when there is no such command.
+fn of(command: String) -> String? = match command {
+  "run" => some("""
+  Usage: nautra run [grants] IMAGE|FILE.wasm [args…]
+         nautra run [grants] -f nautra.toml [args…]
+         nautra run --resume FILE
+
+  Runs a workload: a .wasm file as it is, or an image from the store, pulled
+  first when it names a registry and is not stored yet. The workload starts
+  with nothing, and each grant opens one thing:
+
+  ${GRANTS}
+
+  ${DECLARED}
+
+  About the run itself:
+
+    -f, --file nautra.toml         the workload, its grants and its tools, from a file
+    -d, --detach                   run in the background and print the run's id
+        --name NAME                a background run's name
+        --rm                       forget a background run when it ends
+        --record FILE              also write the run's exchanges to FILE
+        --resume FILE              continue a recorded run that stopped
+
+  Grants come before the image; everything after it is the workload's own.
+  The workload's exit code is nautra's. 124: the deadline passed. 137: the
+  fuel ran out. 125: nautra refused the run or could not start it. 3: a
+  replay left its record. 4: a finish check did not accept the work.
+  """),
+  "replay" => some("""
+  Usage: nautra replay FILE
+
+  Runs a recorded run again from FILE (written by `run --record FILE`). Every
+  exchange is answered from the record: nothing is sent, no tool is started,
+  no secret is needed. Exit code 3 if the workload asks for anything the
+  record does not have next. Run it from the directory the record was made in.
+  """),
+  "build" => some("""
+  Usage: nautra build [-t NAME]… [-f Nautrafile] [PATH]
+
+  Packages one .wasm file as an image in the local store, and prints each
+  name with the image's digest.
+
+    PATH                a directory holding a Nautrafile (default: .), or a .wasm file
+    -t, --tag NAME      a name for the image, [REGISTRY/]NAME[:TAG]; may be given again
+    -f, --file FILE     the Nautrafile, when it is not PATH/Nautrafile
+
+  A Nautrafile is TOML: wasm = "app.wasm", description = "…", [run] args and
+  [run.env], and [wants] mounts, net, env: what a run needs to be granted,
+  which is shown and never applied. With SOURCE_DATE_EPOCH set, the same
+  inputs build the same digest.
+  """),
+  "images" => some("""
+  Usage: nautra images [-q] [--json]
+
+  Lists the images in the local store.
+
+    -q, --quiet         only the names, one to a line
+        --json          one JSON object to a line (also --format json)
+  """),
+  "inspect" => some("""
+  Usage: nautra inspect [--json] IMAGE|FILE.wasm|RECORD|RUN
+
+  Says what something is, without running it: a stored image (its digest,
+  what it can reach, what it asks to be granted), a .wasm file, a record
+  written by `run --record`, or a background run.
+
+        --json          one JSON object (also --format json)
+
+  `reach` is read from the binary's imports: the outer bound of what it can
+  ever use, whatever it is granted.
+  """),
+  "tag" => some("""
+  Usage: nautra tag SOURCE NAME
+
+  Gives a stored image another name. Naming it REGISTRY/NAME[:TAG] is how an
+  image is made ready to push.
+  """),
+  "rmi" => some("""
+  Usage: nautra rmi IMAGE…
+
+  Removes names from the local store, and every blob no name reaches any
+  more. Exit code 1 if a name was not stored.
+  """),
+  "prune" => some("""
+  Usage: nautra prune [-f]
+
+  Forgets every background run that has ended, with its log, and removes
+  every blob no stored image uses. Without -f it only says what would go.
+
+    -f, --force         remove them
+  """),
+  "pull" => some("""
+  Usage: nautra pull REGISTRY/NAME[:TAG][@DIGEST]
+
+  Fetches an image from an OCI registry into the local store. Everything is
+  checked against its digest before it is stored, and an image with no Wasm
+  layer (a Linux container image) is refused. `run` pulls an image that names
+  a registry and is not stored yet; `pull` fetches it again, for a tag that
+  has moved.
+  """),
+  "push" => some("""
+  Usage: nautra push REGISTRY/NAME[:TAG]
+
+  Publishes a stored image to an OCI registry. The image is stored under the
+  name it is pushed as: `nautra tag app:v1 ghcr.io/you/app:v1` first.
+  """),
+  "login" => some("""
+  Usage: nautra login [-u USER] [--password-stdin] REGISTRY
+
+  Stores a login for one registry, after the registry has taken it. It is
+  offered to that registry only.
+
+    -u, --username USER   the user (or NAUTRA_USERNAME)
+        --password-stdin  read the password, or a registry token, from stdin
+                          (or set NAUTRA_PASSWORD)
+
+    echo "$TOKEN" | nautra login -u you --password-stdin ghcr.io
+
+  Logins are kept in $NAUTRA_HOME/auth.json, readable by you alone, as
+  base64 and not encrypted. NAUTRA_USERNAME and NAUTRA_PASSWORD, when both
+  are set, are used for one command in place of a stored login.
+  """),
+  "logout" => some("""
+  Usage: nautra logout REGISTRY
+
+  Forgets the login stored for a registry. Exit code 1 if there was none.
+  """),
+  "ps" => some("""
+  Usage: nautra ps [-a] [-q] [--json]
+
+  Lists background runs.
+
+    -a, --all           the ones that have ended too, with how they ended
+    -q, --quiet         only the ids, one to a line
+        --json          one JSON object to a line (also --format json)
+
+  STATUS is `running`, `exited (N)` for a run that ended by itself, or
+  `stopped` for one that was ended from outside.
+  """),
+  "logs" => some("""
+  Usage: nautra logs [-f] [-n LINES] RUN
+
+  Prints what a background run has written to stdout and stderr.
+
+    -f, --follow        keep printing until the run ends
+    -n, --tail LINES    only the last LINES lines
+  """),
+  "stop" => some("""
+  Usage: nautra stop [-t DURATION] RUN…
+
+  Asks background runs to end (SIGTERM), waits, then ends them (SIGKILL).
+  Exit code 1 if one was not running.
+
+    -t, --time DURATION   how long to wait: 10s unless said; a plain number is seconds
+  """),
+  "kill" => some("""
+  Usage: nautra kill [-s SIGNAL] RUN…
+
+  Sends background runs a signal and does not wait. Exit code 1 if one was
+  not running.
+
+    -s, --signal SIGNAL   KILL unless said: KILL, TERM, INT, HUP, QUIT, or a number
+  """),
+  "start" => some("""
+  Usage: nautra start RUN…
+
+  Starts ended background runs again: the same line, under the same name and
+  id, the log carried on. Run it from the directory the run was started in.
+  What the line reads from the host (-e NAME, --secret, --env-file) is read
+  again, now.
+  """),
+  "restart" => some("""
+  Usage: nautra restart [-t DURATION] RUN…
+
+  Stops background runs, as `stop` does, and starts them again, as `start`
+  does. One that has already ended is only started.
+
+    -t, --time DURATION   how long `stop` waits: 10s unless said
+  """),
+  "wait" => some("""
+  Usage: nautra wait RUN…
+
+  Waits until background runs have ended, and prints each one's exit code,
+  or `stopped` for one that was ended from outside.
+  """),
+  "rm" => some("""
+  Usage: nautra rm [-f] RUN…
+
+  Forgets background runs that have ended, and their logs.
+
+    -f, --force         stop one that is still running first
+  """),
+  "version" => some("""
+  Usage: nautra version
+
+  Prints nautra's version.
+  """),
+  "help" => some("""
+  Usage: nautra help [COMMAND]
+
+  Prints the overview, or one command's usage. `nautra COMMAND --help` is
+  the same.
+  """),
+  _ => none,
+}
+
+// A command of the tools nautra sits beside that has nothing to stand for
+// here: what there is instead.
+fn elsewhere(command: String) -> String? = match command {
+  "exec" | "attach" => some("a workload is one Wasm instance, with no shell and no second process to enter; `nautra logs -f RUN` follows what a background run writes"),
+  "cp" => some("a workload has no filesystem of its own: what it reads and writes is in the directories it was given with -v"),
+  "compose" | "up" | "down" => some("a workload and its tools are written in nautra.toml and run with `nautra run -f nautra.toml`; several services side by side are each their own `nautra run -d`"),
+  "network" | "volume" => some("there is nothing to create: a run is granted destinations with --allow-net and directories with -v"),
+  "search" => some("nautra has no registry of its own to search; an image is named with its registry, REGISTRY/NAME"),
+  "save" | "load" | "export" | "import" => some("an image moves through a registry (`nautra push`, `nautra pull`); the store at $NAUTRA_HOME/store is a standard OCI image layout"),
+  "commit" | "diff" => some("an image is one Wasm binary and never changes; `nautra build` makes a new one"),
+  "top" | "stats" | "pause" | "unpause" => some("`nautra ps` lists background runs and `nautra inspect RUN` says which process one is"),
+  _ => none,
+}
+
+test "every command the overview names has a usage of its own" {
+  for command in ["run", "replay", "build", "images", "inspect", "tag", "rmi", "prune", "pull", "push", "login", "logout", "ps", "logs", "stop", "kill", "start", "restart", "wait", "rm", "version", "help"] {
+    assert(option.is_some(of(command)))
+    assert(string.contains(usage(), "\n  ${command} "))
+  }
+  assert_eq(of("frob"), none)
+}
+
+test "the grants are said once, in the overview and in run's usage alike" {
+  assert(string.contains(usage(), "--allow-net HOST:PORT"))
+  assert(string.contains(of("run") ?? "", "--allow-net HOST:PORT"))
+  assert(string.contains(of("run") ?? "", "run [grants]"))
+  assert(string.contains(usage(), "--declared-only"))
+  assert(string.contains(of("run") ?? "", "--declared-only"))
+}
