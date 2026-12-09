@@ -82,8 +82,12 @@ def main():
     scratch = pathlib.Path(tempfile.mkdtemp(prefix="nautra-host-check-")).resolve()
     port, reached = door()
 
+    # The guests' directory differs from run to run too: an audit record names
+    # the image it read a declaration from.
+    guests = str(pathlib.Path(options.wasm).resolve())
+
     def plain(text):
-        return text.replace(str(scratch), "$SCRATCH").replace(str(port), "$PORT")
+        return text.replace(str(scratch), "$SCRATCH").replace(guests, "$WASM").replace(str(port), "$PORT")
 
     def plain_record(record):
         return {key: "$PORT" if key == "port" and value == port else plain(value) if isinstance(value, str) else value for key, value in record.items()}
