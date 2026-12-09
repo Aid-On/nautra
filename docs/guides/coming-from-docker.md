@@ -1,6 +1,6 @@
-# Coming from a container engine
+# Coming from Docker
 
-If you use Docker or Podman, most of what your hands know carries over:
+If you use Docker, or Podman, most of what your hands know carries over:
 `run`, `build`, `images`, `ps`, `logs`, `stop`, `rm`, `pull`, `push` and
 `login` are here and take the options you expect. This page maps each
 command and option to what nautra has, and says where the two differ.
@@ -170,6 +170,19 @@ nautra run -d --name web -p 8080 --allow-net 127.0.0.1:9000 -e API=http://127.0.
 
 There are no service names to resolve and no network between runs to join.
 A file that starts several services together is not there yet.
+
+## What goes away
+
+Some of what running containers asks of you has nothing to stand for here.
+
+- **The hardening flags.** A workload starts where `--network none
+  --read-only --cap-drop ALL` would leave a container, and a grant is the
+  only way anything is opened.
+- **A base image to keep patched.** There is none: an image is the one
+  binary.
+- **An image for each processor.** The same binary runs on all of them.
+- **A daemon, and a group that may talk to it.** `nautra run` is an
+  ordinary process of an ordinary user.
 
 ## What a container does that a workload here cannot
 

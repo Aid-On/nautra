@@ -50,7 +50,7 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 
 開発元は [Aid-On](https://github.com/Aid-On) です。[Almide](https://github.com/almide/almide) で書かれ、[wasmtime](https://wasmtime.dev) の上で動きます。Nautra は [Porta](https://github.com/almide/porta) から派生しました。Porta はホストのカーネルでネイティブプロセスを閉じ込めます。Nautra が扱う単位は Wasm バイナリです。
 
-このページは要約です。詳しくはドキュメント（英語）にあります。サイトは **<https://aid-on.github.io/nautra/>**、元の Markdown は [docs/](docs/README.md) です。[クイックスタート](docs/get-started/quickstart.md)、[コンテナエンジンを使ってきた人向けの対応表](docs/guides/coming-from-containers.md)、Go や Rust での[ワークロードの作り方](docs/guides/workloads.md)、コマンドとファイルごとの[リファレンス](docs/reference/cli/README.md)があります。
+このページは要約です。詳しくはドキュメント（英語）にあります。サイトは **<https://aid-on.github.io/nautra/>**、元の Markdown は [docs/](docs/README.md) です。[クイックスタート](docs/get-started/quickstart.md)、[Docker から来た人向けの対応表](docs/guides/coming-from-docker.md)、Go や Rust での[ワークロードの作り方](docs/guides/workloads.md)、コマンドとファイルごとの[リファレンス](docs/reference/cli/README.md)があります。
 
 ## クイックスタート
 
