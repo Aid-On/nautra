@@ -78,16 +78,27 @@ $ nautra run --allow-net 127.0.0.1:8080 app.wasm 127.0.0.1:8080
 connected to 127.0.0.1:8080: HTTP/1.0 200 OK
 ```
 
+An HTTP service is a library, not a program with a `main`: a crate of type
+`cdylib` that exports the `wasi:http` handler, which the
+[`wasi`](https://crates.io/crates/wasi) crate gives the types for. It is
+built with the same command and run with `-p`. The
+[notes-api example](../../examples/rust/notes-api/README.md) is one in a
+hundred lines.
+
+Crates that are Rust all the way down build as they are. One that wraps a C
+library needs a C compiler for WASI besides
+([wasi-sdk](https://github.com/WebAssembly/wasi-sdk)).
+
 ## Other languages
 
 Anything that produces a WASI module or component runs: C and C++ with
 [wasi-sdk](https://github.com/WebAssembly/wasi-sdk), Zig, TinyGo, C# and
 others, and interpreters compiled to Wasm for Python, JavaScript and Ruby.
-The examples in this repository are written in
-[Almide](https://github.com/almide/almide). The integration suite runs the
-Almide examples; Go and Rust are the other two the statements on this page
-were checked with. If a binary from another toolchain does not run, that is
-a bug to report.
+What the integration suite runs on every change is narrower, and is what
+the statements on this page were checked with: guests written in
+[Almide](https://github.com/almide/almide), and the
+[examples](examples.md) in Go and Rust. If a binary from another toolchain
+does not run, that is a bug to report.
 
 ## What a workload can expect
 
@@ -95,6 +106,13 @@ a bug to report.
 it was given. There is no working directory, no `/tmp` and no home unless
 one is mounted. A path that leaves a mount with `..` or through a symlink is
 refused.
+
+On a read-only mount every change is refused, and that includes making a
+directory that is already there: the answer is *not permitted*, where a
+read-only disk would say *exists*. A program that makes its data directory
+when it starts (Rust's `fs::create_dir_all`, `mkdir -p` in C) therefore
+fails on a read-only mount; have it look whether the directory is there
+first. Go's `os.MkdirAll` already does.
 
 **Network.** Outbound sockets and HTTP to granted destinations. A workload
 cannot listen on a socket: a service exports an HTTP handler instead, and
@@ -127,10 +145,14 @@ the command to the workload's exit:
 | a Rust `wasm32-wasip1` module | 2.2 MB | 21 ms |
 | a Rust `wasm32-wasip2` component | 2.8 MB | 25 ms |
 | a Go `wasip1` module | 2.7 MB | 126 ms |
+| a Rust component with a SQL engine in it (the [sql example](../../examples/rust/sql/README.md)) | 4.0 MB | 300 ms |
 
-For a command that is run often, build with optimisation and leave out what
-is not needed. A service is compiled once, when it starts, and not again
-for each request.
+For a command that is run often, build for size and leave out what is not
+needed. In Rust, `opt-level = "s"`, `lto = true`, `codegen-units = 1`,
+`panic = "abort"` and `strip = true` in the release profile took that last
+binary from 11.7 MB and 550 ms, which is what cargo's own release profile
+gives, to the 4.0 MB and 300 ms in the table. A service is compiled once,
+when it starts, and not again for each request.
 
 ## Next
 

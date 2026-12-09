@@ -44,7 +44,8 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
 | `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
-| `examples/` | guest programs in Almide, built to `target/wasm` |
+| `examples/` | guest programs in Almide, built to `target/wasm`: what the integration suite runs |
+| `examples/go/`, `examples/rust/` | examples in those languages, one directory each with a README and a Nautrafile, built by `scripts/build-examples.sh go rust` to `target/wasm/<language>`; `scripts/integration.py` holds each to what its README shows |
 | `docs/` | the documentation: `get-started/`, `guides/`, `manuals/`, `reference/` (one page per command in `reference/cli/`), and the ADRs |
 | `site/` | the documentation as a site (Astro Starlight, as Almide's is), published to <https://aid-on.github.io/nautra/> by `.github/workflows/docs.yml`. It holds no page but the front page: `site/scripts/sync-docs.mjs` copies the pages from `docs/` at build time, turning each first line into a title and each link between `.md` files into a route |
 | `scripts/install.sh` | installs a release: the archive for this machine, checked against the release's checksum list |
