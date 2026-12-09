@@ -9,6 +9,10 @@ There are two ways to answer HTTP requests with a workload:
 
 Either way the workload opens no port. Nautra listens, and decides where.
 
+A third kind speaks whatever it likes: a **workload that listens itself**,
+on an address the run gives it with `--allow-listen`. It is
+[further down](#a-workload-that-listens-itself).
+
 ## A service
 
 A component that exports a `wasi:http` handler (0.2 or 0.3) is a service.
@@ -119,9 +123,56 @@ cgi = true
 | a request is | a call to the handler | a whole run |
 | written for HTTP | yes | no: stdin to stdout |
 
+## A workload that listens itself
+
+A server that is not an HTTP handler holds its own socket: one that speaks a
+database's protocol, Redis's, or lines of text, or that keeps a connection
+open. The run gives it the address:
+
+```text
+$ nautra run --allow-listen 6379 kv-server.wasm
+kv-server: listening on 127.0.0.1:6379; no /data: keys are kept in memory, until the run ends
+```
+
+`--allow-listen PORT` is `127.0.0.1:PORT`, this machine only, as `-p PORT`
+is. Another address is written out, and `0.0.0.0:PORT` or `[::]:PORT` is
+every one. The option repeats, one address each time.
+
+**The workload binds the address it is given.** There is no second port to
+map to, and nautra does not move a socket somewhere other than where the
+workload asked. A server that binds every address by habit is refused under
+a grant of this machine alone, and nautra says what would let it:
+
+```text
+$ nautra run --allow-listen 6379 kv-server.wasm 0.0.0.0:6379
+nautra: the workload asked to listen on 0.0.0.0:6379, and this run lets it listen on 127.0.0.1:6379: have it bind 127.0.0.1, or grant --allow-listen 0.0.0.0:6379
+```
+
+**It opens nothing else.** A run with only `--allow-listen` can take a
+connection and cannot make one: where it may go is still `--allow-net`.
+
+**Who may connect** is whoever reaches the socket. Nautra does not know the
+protocol and asks no caller who it is, so on an address beyond this machine
+that is the workload's to do. With `--audit`, the bind, the listen and each
+connection are on record, the connection with the address it came from.
+
+| | `-p` | `--allow-listen` |
+|---|---|---|
+| who holds the socket | nautra | the workload |
+| the workload is | a `wasi:http` component | a command that binds, listens and accepts |
+| it speaks | HTTP | anything over TCP |
+| requests side by side | handled by nautra | one thread: one loop over sockets that do not block |
+| with `--record` | no | no |
+
+What it does not do yet: UDP. A workload is a WASI 0.2 component here (Rust's
+`wasm32-wasip2`); Go's `wasip1` has no sockets to listen with. The
+[kv-server example](../../examples/rust/kv-server/README.md) is a server of
+this kind, and [ADR-0007](../adr/0007-a-workload-that-listens.md) is why it
+is this way.
+
 ## In the background, and kept running
 
-Both run in the background with `-d` like any run: see
+All of these run in the background with `-d` like any run: see
 [Background runs](background-runs.md). To keep one running across crashes
 and reboots, see [Running an HTTP service](../guides/http-service.md#keeping-it-running).
 

@@ -24,6 +24,7 @@ mounts nothing.
 | `--secret NAME@HOST` | a host variable, used on requests to `HOST` and never held | [Secrets](secrets.md) |
 | `--auth SCHEME@HOST` | requests to `HOST`, authenticated by nautra as the host | [Secrets](secrets.md) |
 | `-p [ADDRESS:]PORT` | where an HTTP service listens | [Services](services.md) |
+| `--allow-listen [ADDRESS:]PORT` | one address the workload may listen on itself, over TCP | [Services](services.md#a-workload-that-listens-itself) |
 | `-i` | this terminal's stdin | below |
 
 And three ceilings, which open nothing and bound what the workload may use:

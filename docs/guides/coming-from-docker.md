@@ -86,6 +86,7 @@ These have nothing to stand for, and nautra says so when you type them:
 | `--env-file FILE` | the same | |
 | `-p 8080:80` | `-p 8080` | one port: a Wasm service has no port of its own to map to |
 | `-p 0.0.0.0:8080:80` | `-p 0.0.0.0:8080` | `-p 8080` alone listens on this machine only |
+| `-p 6379:6379` for a server that is not HTTP | `--allow-listen 6379` | the workload binds `127.0.0.1:6379` itself; `-p` is for an HTTP component, which nautra listens for |
 | `-i` | `-i` | |
 | `-t`, `-it` | none | the workload writes to your terminal as it is |
 | `-m 64m` | `-m 64m` | a ceiling on the workload's linear memory |
@@ -197,9 +198,10 @@ and for many programs a container is the right tool.
   look around inside a running workload.
 - **Processes and threads.** A workload is one instance. It cannot start
   another program, fork, or start a thread.
-- **Listening sockets.** A workload cannot accept connections itself. An
-  HTTP service exports a handler and nautra listens for it; other protocols
-  have no counterpart.
+- **Any port, mapped anywhere.** An HTTP service exports a handler and
+  nautra listens for it. A workload that speaks another protocol listens
+  itself, over TCP, on the one address `--allow-listen` names; there is no
+  mapping of one port to another, and no UDP yet.
 - **Several services from one file.** Nothing starts a set of services
   together or lets them find each other by name.
 - **Restarting.** Nothing restarts a run, or starts it after a reboot. That

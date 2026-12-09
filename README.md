@@ -133,6 +133,7 @@ it belongs to the workload.
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
 | `-p [ADDRESS:]PORT` | where an HTTP service listens; this machine only unless an address is named |
+| `--allow-listen [ADDRESS:]PORT` | one address the workload may listen on itself, over TCP, for a server that is not an HTTP handler; this machine only unless an address is named |
 | `-i` | this terminal's stdin |
 | `-m 64m` | a memory ceiling |
 | `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |

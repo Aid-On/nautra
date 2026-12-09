@@ -496,14 +496,30 @@ fn strings(value: &Value) -> Vec<String> {
 /// names may be looked up is held by `lookup.rs`. Listening is never opened
 /// by a network grant.
 ///
+/// It is opened by `bind`, the addresses the run lets the guest listen on
+/// itself over TCP (ADR-0007). A socket is bound and listened on at one of
+/// those and nowhere else, and only a run that has one accepts a connection.
+/// Each bind, listen and accept is recorded like any other socket. Nothing
+/// here lets the guest go anywhere: a connection it accepts is one somebody
+/// made to it.
+///
 /// With no grant but an audit file, sockets are opened with no rule at all,
 /// so each attempt reaches the check, is refused there and is recorded: a run
 /// that was given nothing still says what it tried. Name lookup stays closed.
 fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>) -> Result<(), String> {
     let mode = net["mode"].as_str().unwrap_or("none");
     let reach = resolve::Reach::of(net);
+    let binds = net["bind"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let written = entry.as_str().unwrap_or("");
+            written.parse::<SocketAddr>().map_err(|_| format!("'{written}' is not an address and a port to listen on"))
+        })
+        .collect::<Result<Vec<SocketAddr>, String>>()?;
     let rules: Vec<NetRule> = match mode {
-        "none" if audit.is_none() => return Ok(()),
+        "none" if audit.is_none() && binds.is_empty() => return Ok(()),
         "none" => Vec::new(),
         "list" => {
             let mut rules = Vec::new();
@@ -525,7 +541,22 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
         let implicit_bind = matches!(usage, SocketAddrUse::TcpBind | SocketAddrUse::UdpBind)
             && addr.ip().is_unspecified()
             && addr.port() == 0;
-        let admitted = implicit_bind || (outbound && rules.iter().any(|rule| rule.admits(&addr)));
+        // Listening: a bind and a listen at an address the run named, and
+        // then whoever connects there. An accept names the one connecting,
+        // and no socket listens that was not granted, so any is admitted.
+        let placing = matches!(usage, SocketAddrUse::TcpBind | SocketAddrUse::TcpListen) && !implicit_bind;
+        let taken = match usage {
+            SocketAddrUse::TcpBind | SocketAddrUse::TcpListen => binds.iter().any(|granted| listens_at(granted, &addr)),
+            SocketAddrUse::TcpAccept => !binds.is_empty(),
+            _ => false,
+        };
+        let admitted = implicit_bind || taken || (outbound && rules.iter().any(|rule| rule.admits(&addr)));
+        if placing && !admitted {
+            tell_listen(&addr, &binds);
+        }
+        if matches!(usage, SocketAddrUse::UdpBind) && !implicit_bind {
+            tell_udp(&addr);
+        }
         // An address `public` would reach on this port but for the ranges it
         // leaves out: the run is told how to reach it.
         let inward = if outbound && !admitted && reach.public_on(addr.port()) { reach.refusing(addr.ip()) } else { None };
@@ -541,6 +572,39 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
         Box::pin(async move { admitted })
     });
     Ok(())
+}
+
+/// Whether a socket at `addr` is at the address `granted` to listen on: that
+/// address and port, or that port on any address of the same family when the
+/// grant is of every one (`0.0.0.0`, `[::]`).
+fn listens_at(granted: &SocketAddr, addr: &SocketAddr) -> bool {
+    let (granted_ip, ip) = (granted.ip().to_canonical(), addr.ip().to_canonical());
+    granted.port() == addr.port() && (granted_ip == ip || (granted_ip.is_unspecified() && granted_ip.is_ipv4() == ip.is_ipv4()))
+}
+
+/// Says once, on stderr, that the guest asked to listen where the run does
+/// not let it, and what would: the guest sees a refusal with no words of the
+/// host's in it, and a server that binds every address by habit is refused
+/// under a grant of this machine alone.
+fn tell_listen(addr: &SocketAddr, binds: &[SocketAddr]) {
+    static TOLD: LazyLock<Mutex<std::collections::HashSet<SocketAddr>>> = LazyLock::new(Default::default);
+    let mut told = TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if !told.insert(*addr) {
+        return;
+    }
+    match binds.iter().find(|granted| granted.port() == addr.port()) {
+        Some(granted) => eprintln!("nautra: the workload asked to listen on {addr}, and this run lets it listen on {granted}: have it bind {}, or grant --allow-listen {addr}", granted.ip()),
+        None => eprintln!("nautra: the workload asked to listen on {addr}, which this run does not let it: grant --allow-listen {addr}"),
+    }
+}
+
+/// Says once, on stderr, that a UDP socket cannot be placed at an address: no
+/// grant gives that yet (ADR-0007), and the guest is only told it was refused.
+fn tell_udp(addr: &SocketAddr) {
+    static TOLD: LazyLock<Mutex<std::collections::HashSet<SocketAddr>>> = LazyLock::new(Default::default);
+    if TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(*addr) {
+        eprintln!("nautra: the workload asked for a UDP socket at {addr}, and no run can give it one yet: --allow-listen is for TCP");
+    }
 }
 
 /// The addresses one `allow` entry opens. A name is resolved, and each address

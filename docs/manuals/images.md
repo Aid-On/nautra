@@ -70,7 +70,7 @@ upper:v1  sha256:1c3ac94c0743ccd08b2be77d3bf610cab3e1c9abc8a4eca0729e45db3941557
 | `description` | one line for whoever inspects the image |
 | `[run] args` | the arguments a run gets when its line gives none |
 | `[run.env]` | variables the workload starts with; a run's `-e` of the same name replaces one |
-| `[wants]` | what the author says a run needs: guest directories, destinations, variable names |
+| `[wants]` | what the author says a run needs: guest directories, destinations, variable names, addresses to listen on |
 
 A key nautra does not know is an error, so a typo cannot silently drop a
 setting. Every key is in the [Nautrafile reference](../reference/nautrafile.md).

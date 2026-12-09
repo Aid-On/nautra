@@ -272,9 +272,12 @@ fn parse(doc: Value, base: String) -> Composition! = {
   guard not publishes(doc) else err("this file publishes its tools ([mcp]) and has no agent to run; give it to `nautra run -f` on its own")
   only_keys(doc, ["agent", "tools", "checks", "invoke"], "nautra.toml")!
   let agent = value.get(doc, "agent") |> option.to_result("nautra.toml needs an [agent] table")!
-  only_keys(agent, ["image", "args", "publish", "audit", "max_tool_calls"] + GRANT_KEYS, "[agent]")!
+  only_keys(agent, ["image", "args", "publish", "listen", "audit", "max_tool_calls"] + GRANT_KEYS, "[agent]")!
   let image = text(agent, "image", "[agent]")! |> option.to_result("[agent] needs an image")!
   let publish = option.to_list(text(agent, "publish", "[agent]")!) |> list.flat_map((p) => ["-p", p])
+  // Where the workload listens itself. A tool is a call that ends, and has
+  // no such key.
+  let listening = strings(agent, "listen", "[agent]")! |> list.flat_map((l) => ["--allow-listen", l])
   let audit = option.to_list(text(agent, "audit", "[agent]")!) |> list.flat_map((a) => ["--audit", beside(base, a)])
   let tools = entries(doc, "tools")! |> list.map(((name, table)) => tool(name, table, base)!)!
   let checks = entries(doc, "checks")! |> list.map(((name, table)) => check(name, table, base)!)!
@@ -287,6 +290,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
   let (invoke, invoke_token, invoke_cgi, invoke_here_only) = match value.get(doc, "invoke") {
     some(table) => {
       only_keys(table, ["listen", "token", "open", "cgi"], "[invoke]")!
+      guard list.is_empty(listening) else err("[agent] listen is for a workload that stays and takes connections itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
       guard list.is_empty(publish) else err("[agent] publish is for an HTTP service, which answers requests itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
       let (listen, token, here_only) = door(table, "[invoke]")!
       let cgi = match value.get(table, "cgi") {
@@ -299,7 +303,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
   }
   Composition {
     image: image_at(base, image),
-    options: grant_options(agent, base, "[agent]")! + publish + audit,
+    options: grant_options(agent, base, "[agent]")! + publish + listening + audit,
     args: strings(agent, "args", "[agent]")!,
     tools: tools,
     checks: checks,

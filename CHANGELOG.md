@@ -34,6 +34,17 @@ Releases before this file was started are described on the
 - `nautra ps -q` and `nautra images -q` print ids and names alone; `--json`
   (or `--format json`) prints one JSON object to a line.
 - `nautra logs -n LINES` (or `--tail LINES`).
+- `nautra run --allow-listen [ADDRESS:]PORT`: the workload may listen on
+  that address itself, over TCP, and take whoever connects. It is for a
+  server that is not an HTTP handler, one that speaks a protocol of its own
+  or keeps a connection open; until now a workload could take no connection
+  at all. `PORT` alone is this machine only. The workload binds the address
+  it is given, there is no mapping of one port to another, and nothing else
+  is opened by it. In a composition file it is `[agent] listen`, and an
+  image asks for it with `[wants] listen`
+  ([ADR-0007](docs/adr/0007-a-workload-that-listens.md)).
+  [`examples/rust/kv-server`](examples/rust/kv-server/README.md) is a
+  key-value server that speaks the Redis protocol.
 - `nautra run --env-file FILE`: one `-e` for each line of the file.
 - `nautra help COMMAND`, and a usage of its own for every command.
 - `scripts/install.sh`: installs a release for this machine after checking

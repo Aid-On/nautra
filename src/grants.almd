@@ -81,6 +81,9 @@ type Grants = {
   stdin: Bool,
   // The address an HTTP service is published on, or "" for an ordinary run.
   publish: String,
+  // The addresses the workload may listen on itself, each `ADDRESS:PORT`
+  // (ADR-0007). None, and it can take no connection.
+  listen: List[String],
   secrets: List[SecretGrant],
   auths: List[AuthGrant],
   // A file every decision at the run's boundary is appended to, or "".
@@ -115,6 +118,7 @@ fn nothing() -> Grants = Grants {
   fuel: 0,
   stdin: false,
   publish: "",
+  listen: [],
   secrets: [],
   auths: [],
   audit: "",
@@ -199,6 +203,33 @@ fn parse_publish(text: String) -> String! = {
   "${address}:${port}"
 }
 
+// Whether a word is an address as it is written before a port: four numbers
+// with dots between them, or an IPv6 address in brackets. The engine reads
+// it for good; this only tells an address from a name.
+local fn is_address(text: String) -> Bool = {
+  let numbers = string.split(text, ".")
+  let v4 = list.len(numbers) == 4 and list.all(numbers, (part) => is_number(part) and string.len(part) <= 3)
+  let inner = string.strip_suffix(string.strip_prefix(text, "[") ?? "", "]") ?? ""
+  let v6 = string.contains(inner, ":") and string.to_list(inner) |> list.all((c) => string.contains("0123456789abcdefABCDEF:.", c))
+  v4 or v6
+}
+
+// Where the workload may listen itself, for connections over TCP: `PORT`
+// (this machine only) or `ADDRESS:PORT`. The workload binds the address, so
+// it is an address of this machine and not a name; and it listens on the
+// port it is given, so there is no second port to map to (ADR-0007).
+fn parse_listen(text: String) -> String! = {
+  let (address, port) = match string.last_index_of(text, ":") {
+    some(i) => (string.take(text, i), string.drop(text, i + 1)),
+    none => ("127.0.0.1", text),
+  }
+  guard not is_number(address) else err("'${text}' maps one port to another, but a workload listens on the port it is given: write --allow-listen ${address}")
+  guard address != "" else err("'${text}' names no address")
+  let _ = parse_port(port, text)!
+  guard is_address(address) else err("'${text}' names '${address}', which is not an address: a workload listens on an address of this machine, such as 127.0.0.1, 0.0.0.0 or [::1]")
+  "${address}:${port}"
+}
+
 // `NAME@HOST[:PORT][,HOST…]`. The port is 443 unless written.
 fn parse_secret(text: String) -> SecretGrant! = {
   let (name, places) = string.split_once(text, "@") |> option.to_result("'${text}' binds a secret to no host: write NAME@HOST, for example API_KEY@api.example.com")!
@@ -257,6 +288,7 @@ local fn with_value(g: Grants, flag: String, text: String) -> Grants! = match fl
   "-e" | "--env" => { ...g, env: g.env + [parse_env(text)!] },
   "--allow-net" => { ...g, net: g.net + [parse_net(text)!] },
   "-p" | "--publish" => { ...g, publish: parse_publish(text)! },
+  "--allow-listen" => { ...g, listen: g.listen + [parse_listen(text)!] },
   "--secret" => { ...g, secrets: g.secrets + [parse_secret(text)!] },
   "--auth" => { ...g, auths: g.auths + [parse_auth(text)!] },
   "--audit" => { ...g, audit: text },
@@ -313,7 +345,7 @@ fn option_groups(args: List[String]) -> List[List[String]] = {
 }
 
 local fn takes_value(flag: String) -> Bool =
-  list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "-p", "--publish", "--secret", "--auth", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
+  list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "--allow-listen", "-p", "--publish", "--secret", "--auth", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
 
 // Whether an option of a `run` line takes the word after it: a grant with a
 // value, or one of the options that are read before the grants are (`-f`,
@@ -331,7 +363,7 @@ fn elsewhere(flag: String) -> String? = match flag {
   "-u" | "--user" | "--group-add" => some("a workload runs as no user: there are none inside it, only its grants"),
   "--privileged" | "--cap-add" | "--cap-drop" | "--security-opt" | "--device" => some("a workload has only what the run grants, so there is nothing to add or to drop"),
   "--network" | "--net" | "--link" | "--add-host" | "--dns" => some("a workload has no network of its own; name each destination it may reach with --allow-net HOST:PORT"),
-  "-P" | "--publish-all" | "--expose" => some("an image exposes no ports; an HTTP service is published with -p PORT"),
+  "-P" | "--publish-all" | "--expose" => some("an image exposes no ports; an HTTP service is published with -p PORT, and a workload that listens itself is given the port with --allow-listen PORT"),
   "--cpus" | "--cpu-shares" | "--cpuset-cpus" => some("--fuel N is a ceiling on executed instructions, and --timeout a deadline"),
   "--mount" | "--tmpfs" | "--volumes-from" => some("a directory is given with -v HOST:GUEST[:ro], and nothing else is mounted"),
   "--restart" => some("nothing restarts a run; `nautra restart RUN` starts a background run again, and the host's own supervisor (systemd, launchd) can keep one running"),
@@ -427,6 +459,8 @@ fn parse_run(args: List[String]) -> RunLine! = {
   }
   guard image != "" else err("run needs an image or a .wasm file")
   guard grants.record == "" or grants.publish == "" else err("--record is for a run that ends; a published service takes requests from outside, which a record cannot replay")
+  guard grants.record == "" or list.is_empty(grants.listen) else err("--record is for a run whose exchanges it starts itself; one that listens takes connections from outside, which a record cannot replay")
+  guard grants.publish == "" or list.is_empty(grants.listen) else err("-p has nautra listen for an HTTP service, and --allow-listen has the workload listen itself: a run is one or the other")
   guard not (detach and grants.stdin) else err("-d runs without a terminal, so -i has nothing to read from")
   guard name == "" or detach else err("--name names a background run; add -d")
   RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id }
@@ -518,6 +552,24 @@ test "a service is published on this machine unless an address is named" {
   assert(result.is_err(parse_publish("http")))
   assert(result.is_err(parse_publish(":8080")))
   assert_eq(parse_run(["-p", "8080", "web"])!.grants.publish, "127.0.0.1:8080")
+}
+
+test "a workload listens on this machine unless an address is named, and only on an address" {
+  assert_eq(parse_listen("5432"), ok("127.0.0.1:5432"))
+  assert_eq(parse_listen("0.0.0.0:5432"), ok("0.0.0.0:5432"))
+  assert_eq(parse_listen("[::1]:5432"), ok("[::1]:5432"))
+  assert_eq(parse_listen("[::]:5432"), ok("[::]:5432"))
+  assert(result.is_err(parse_listen("5432:5432")))
+  assert(result.is_err(parse_listen("localhost:5432")))
+  assert(result.is_err(parse_listen("example.com:80")))
+  assert(result.is_err(parse_listen(":5432")))
+  assert(result.is_err(parse_listen("127.0.0.1")))
+  assert(result.is_err(parse_listen("127.0.0.1:0")))
+  assert(result.is_err(parse_listen("1.2.3:80")))
+  assert_eq(parse_run(["--allow-listen", "5432", "--allow-listen=[::1]:6379", "db"])!.grants.listen, ["127.0.0.1:5432", "[::1]:6379"])
+  assert_eq(parse_run(["db"])!.grants.listen, [])
+  assert(result.is_err(parse_run(["-p", "8080", "--allow-listen", "5432", "db"])))
+  assert(result.is_err(parse_run(["--record", "r.jsonl", "--allow-listen", "5432", "db"])))
 }
 
 test "a background run is named, and has no terminal" {

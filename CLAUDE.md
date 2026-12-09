@@ -10,7 +10,8 @@ that work is done in; ADR-0003 is hosted agent platforms and publishing
 tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
 what a scheme is; ADR-0005 is the permissions an Almide artifact declares,
 and how a run is compared with them; ADR-0006 is where `native/` goes: into
-Almide, stage by stage, until Nautra's own code is Almide alone.
+Almide, stage by stage, until Nautra's own code is Almide alone; ADR-0007 is
+a workload that listens itself (`--allow-listen`).
 
 ## Layout
 
@@ -107,6 +108,11 @@ about twice as slowly. CI builds the same way.
 - A workload starts with nothing. A new capability is a new grant on `run`,
   never a default.
 - Nothing an image says about itself opens anything. `[wants]` is displayed.
+- A workload takes a connection only at an address `--allow-listen` names,
+  held exactly (a grant of every address admits any one of that family). A
+  network grant never opens listening, and a listening grant never opens a
+  way out. `-p` is nautra listening for an HTTP component; a run has one or
+  the other (ADR-0007).
 - No word reaches this machine, the networks around it or cloud metadata
   (`grants.NOT_PUBLIC`): not a granted name, not `*`, not `public`. Those
   addresses are reached only by a grant that writes them out, an address or

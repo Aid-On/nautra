@@ -122,6 +122,18 @@ env = ["API_TOKEN", "REGION"]
 Shown as `-e API_TOKEN`. A name the image itself sets in `[run.env]` is not
 asked for.
 
+### `listen`
+
+A list of addresses the workload listens on itself, written as
+`--allow-listen` takes them.
+
+```toml
+listen = ["6379"]
+```
+
+Shown as `--allow-listen 6379`. An HTTP service has none: nautra listens for
+it, where `-p` says.
+
 ## What the image holds
 
 The build writes an OCI image manifest with one layer, the binary

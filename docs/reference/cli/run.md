@@ -33,6 +33,9 @@ with nothing, and each grant opens one thing:
                                  say them, env= for the variables' prefix)
       --audit FILE               append every network decision of the run to FILE
   -p, --publish [ADDRESS:]PORT   serve an HTTP component there (this machine only by default)
+      --allow-listen [ADDRESS:]PORT
+                                 the workload may listen there itself, over TCP (this
+                                 machine only by default); it binds that address
   -i, --interactive              this terminal's stdin
   -m, --memory SIZE              a memory ceiling (64m, 1g)
       --timeout DURATION         a deadline (500ms, 30s, 2m)

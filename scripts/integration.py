@@ -2031,6 +2031,122 @@ def rust_example_checks(n, work, built, examples):
     check("Rust: an example runs by its image's name", n("run", "-v", f"{base}:/data:ro", "examples/kv", "get", "port"), 0, out="Hakodate\n")
 
 
+def redis(port, *words, typed=None):
+    """One command to a server that speaks the Redis protocol on this machine,
+    and its answer as the bytes that came back. `typed` sends a line as a
+    person would type it."""
+    sent = typed.encode() if typed is not None else b"*%d\r\n" % len(words) + b"".join(b"$%d\r\n%s\r\n" % (len(str(word).encode()), str(word).encode()) for word in words)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(sent)
+        client.settimeout(1)
+        answer = b""
+        try:
+            while not answer.endswith(b"\r\n") or answer.count(b"\r\n") < (2 if answer[:1] == b"$" and answer[:3] != b"$-1" else 1):
+                part = client.recv(65536)
+                if not part:
+                    break
+                answer += part
+        except socket.timeout:
+            pass
+        return answer.decode()
+
+
+def listen_checks(n, work, built, examples):
+    """--allow-listen (ADR-0007): a workload that holds a socket itself. The
+    guest is examples/rust/kv-server, a key-value server that speaks the
+    Redis protocol."""
+    wasm, data, port, other = built / "kv-server.wasm", work / "kv-server-data", free_port(), free_port()
+    data.mkdir()
+    here = f"127.0.0.1:{port}"
+
+    check("listen: with no grant there is nowhere to listen", n("run", wasm, here), 1, err=f"cannot listen on {here}: Permission denied")
+    check("listen: a workload that listens runs in the background", n("run", "-d", "--name", "kv", "--allow-listen", port, "-v", f"{data}:/data", wasm, here), 0)
+    for _ in range(100):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+    check("listen: ps shows where it listens", n("ps"), 0, out=here)
+    check("listen: it says so itself", n("logs", "kv"), 0, out=f"kv-server: listening on {here}; 0 keys from /data/kv.log")
+    expect("listen: a client's command is answered", redis(port, "SET", "port", "Hakodate") == "+OK\r\n" and redis(port, "GET", "port") == "$8\r\nHakodate\r\n", redis(port, "GET", "port"))
+    # Two clients with their connections open at once, one thread to serve them.
+    first, second = socket.create_connection(("127.0.0.1", port), timeout=5), socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        said = []
+        for client in (first, second, first, second):
+            client.sendall(b"INCR visits\r\n")
+            said.append(client.recv(100))
+        expect("listen: two clients at once are served in turn by one loop", said == [b":1\r\n", b":2\r\n", b":3\r\n", b":4\r\n"], repr(said))
+        first.sendall(b"*2\r\n$3\r\nGET\r\n$4\r\npo")
+        time.sleep(0.2)
+        first.sendall(b"rt\r\n")
+        expect("listen: a command that arrives in two pieces is one command", first.recv(100) == b"$8\r\nHakodate\r\n")
+    finally:
+        first.close()
+        second.close()
+    check("listen: the run is stopped like any other", n("stop", "kv"), 0, out="kv")
+    with socket.socket() as probe:
+        expect("listen: and its port is free again", probe.connect_ex(("127.0.0.1", port)) != 0)
+    check("listen: and started again", n("start", "kv"), 0, out="kv")
+    for _ in range(100):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+    expect("listen: what it kept in its directory is there again", redis(port, "GET", "visits") == "$1\r\n4\r\n" and "2 keys from /data/kv.log" in n("logs", "kv")[1], redis(port, "GET", "visits") + n("logs", "kv")[1])
+    check("listen: the run is removed", n("rm", "-f", "kv"), 0)
+
+    server = published(n, "run", "--allow-listen", port, "-v", f"{data}:/data:ro", wasm, here, port=port)
+    try:
+        expect("listen: given its directory read-only, it answers", redis(port, "GET", "port") == "$8\r\nHakodate\r\n")
+        expect("listen: and keeps nothing new", redis(port, "SET", "port", "Otaru").startswith("-ERR /data is read-only") and redis(port, "GET", "port") == "$8\r\nHakodate\r\n", redis(port, "SET", "port", "Otaru"))
+    finally:
+        stop(server)
+
+    # What the grant holds: the address and the port it names, and nothing else.
+    check("listen: every address is not this machine's alone", n("run", "--allow-listen", port, wasm, f"0.0.0.0:{port}"), 1,
+        err=f"nautra: the workload asked to listen on 0.0.0.0:{port}, and this run lets it listen on {here}: have it bind 127.0.0.1, or grant --allow-listen 0.0.0.0:{port}")
+    check("listen: another port is not the one granted", n("run", "--allow-listen", port, wasm, f"127.0.0.1:{other}"), 1,
+        err=f"nautra: the workload asked to listen on 127.0.0.1:{other}, which this run does not let it: grant --allow-listen 127.0.0.1:{other}")
+    audit = work / "listen.jsonl"
+    server = published(n, "run", "--allow-listen", f"0.0.0.0:{port}", "--audit", audit, wasm, here, port=port)
+    try:
+        expect("listen: a grant of every address lets it bind one of them", redis(port, typed="PING\r\n") == "+PONG\r\n")
+    finally:
+        stop(server)
+    expect("listen: the bind, the listen and each connection are on record",
+        decided(audit, "socket", "allow", use="TcpBind", port=port) and decided(audit, "socket", "allow", use="TcpListen", port=port) and decided(audit, "socket", "allow", use="TcpAccept", address="127.0.0.1"), audit.read_text())
+    open_port, reach_audit = listener(), work / "listen-reach.jsonl"
+    code, out, _ = n("run", "--allow-listen", port, "--audit", reach_audit, built / "reach.wasm", f"127.0.0.1:{open_port}")
+    expect("listen: a run that may listen may still go nowhere", code == 0 and f"{'127.0.0.1:' + str(open_port):<20} refused (" in out and decided(reach_audit, "socket", "deny", port=open_port), out)
+
+    # The line is read before anything runs.
+    check("listen: a name is not an address to bind", n("run", "--allow-listen", "localhost:6379", wasm), 125, err="'localhost', which is not an address")
+    check("listen: there is no second port to map to", n("run", "--allow-listen", "6379:6379", wasm), 125, err="a workload listens on the port it is given: write --allow-listen 6379")
+    check("listen: a run is published or listens itself", n("run", "-p", port, "--allow-listen", other, wasm), 125, err="a run is one or the other")
+    check("listen: connections from outside are not in a record", n("run", "--record", work / "listen-record.jsonl", "--allow-listen", port, wasm), 125, err="which a record cannot replay")
+    check("listen: an HTTP service is still published", n("run", "--allow-listen", port, built / "notes-api.wasm"), 125, err="this is an HTTP service: publish it with -p PORT")
+    check("listen: an image that declares no listening is told the run is wider", n("run", "--allow-listen", port, WASM / "declared.wasm"), 1, err=f"this run grants more than the image declares: --allow-listen {here}")
+
+    # In a composition file, and in what an image asks for.
+    file = work / "listen.toml"
+    file.write_text(f'[agent]\nimage = "{wasm}"\nargs = ["{here}"]\nlisten = ["{port}"]\n')
+    server = published(n, "run", "-f", file, port=port)
+    try:
+        expect("listen: a composition file names where its workload listens", redis(port, typed="PING\r\n") == "+PONG\r\n")
+    finally:
+        stop(server)
+    file.write_text(f'[agent]\nimage = "{wasm}"\n[tools.t]\nimage = "{WASM / "upper.wasm"}"\nlisten = ["{port}"]\n')
+    check("listen: a tool is a call that ends, and listens nowhere", n("run", "-f", file), 125, err="unknown key 'listen' in [tools.t]")
+    file.write_text(f'[agent]\nimage = "{wasm}"\nlisten = ["{port}"]\n[invoke]\nlisten = "{other}"\n')
+    check("listen: a workload run once for each request does not stay to listen", n("run", "-f", file), 125, err="A file has one or the other")
+    check("listen: the example builds as an image", n("build", "-t", "examples/kv-server", examples / "kv-server"), 0, out="examples/kv-server:latest")
+    check("listen: its image says what it asks for", n("inspect", "examples/kv-server"), 0, out="asks for  -v <dir>:/data, --allow-listen 6379")
+    check("listen: and a run that gives it nothing is told", n("run", "examples/kv-server"), 1, err="this image asks for grants this run does not give: -v <dir>:/data  --allow-listen 6379")
+    shown = json.loads(n("inspect", "--json", "examples/kv-server")[1])
+    expect("listen: inspect --json has what it asks for", shown["wants"]["listen"] == ["6379"], repr(shown.get("wants")))
+
+
 def language_example_checks(n, work):
     """The examples in other languages than Almide, each held to what its
     README shows. They are built with toolchains the rest of the suite does
@@ -2043,6 +2159,11 @@ def language_example_checks(n, work):
             checks(n, work, built, examples / language)
         else:
             print(f"skip  the {language.capitalize()} examples (not built: bash scripts/build-examples.sh {language})")
+    # A workload that listens is a Rust example too: no Almide guest holds a socket.
+    if (WASM / "rust" / "kv-server.wasm").exists():
+        listen_checks(n, work, WASM / "rust", examples / "rust")
+    else:
+        print("skip  a workload that listens (not built: bash scripts/build-examples.sh rust)")
     if (WASM / "go" / "wordfreq.wasm").exists():
         for name, asks in [("wordfreq", None), ("thumbnail", "-v <dir>:/in, -v <dir>:/out")]:
             check(f"Go: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / "go" / name), 0, out=f"examples/{name}:latest")
