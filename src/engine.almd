@@ -69,13 +69,15 @@ local fn mount_value(m: grants.Mount) -> Value =
 // are named, and no other — a lookup is itself a message to the outside.
 // `refused` are the ranges a granted name, `public` and `*` may not lead
 // into: an address there is reached only when it is granted as itself, or by
-// a range written out that holds it.
-local fn net_value(g: grants.Grants) -> Value =
-  if list.is_empty(g.net) then value.object([("mode", value.string("none"))])
+// a range written out that holds it. They are told whatever else is granted:
+// a host that is only bound to a secret, or only named to authenticate to,
+// is a name too, and leads no further inward than any other.
+local fn net_value(g: grants.Grants) -> Value = {
+  let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
+  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except)])
   else {
     let named = g.net |> list.filter((rule) => rule.host != grants.PUBLIC)
     let ranged = g.net |> list.filter((rule) => rule.host == grants.PUBLIC)
-    let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
     let every = (rule: grants.NetRule) => rule.host == grants.PUBLIC or string.ends_with(rule.host, "/0")
     value.object([
       ("mode", value.string("list")),
@@ -88,6 +90,7 @@ local fn net_value(g: grants.Grants) -> Value =
       ])),
     ])
   }
+}
 
 // A secret as the engine needs it: the placeholder the guest holds, the real
 // value, and where the real value may go.
@@ -168,7 +171,13 @@ test "a request with no grants opens nothing" {
   let req = request("/x/app.wasm", ["app"], [], grants.nothing(), [], [])
   assert_eq(value.get_array(req, "mounts"), some([]))
   assert_eq(value.get_array(req, "env"), some([]))
-  assert_eq(value.get(req, "net"), some(value.object([("mode", value.string("none"))])))
+  let net = value.get(req, "net") ?? value.object([])
+  assert_eq(value.get_string(net, "mode"), some("none"))
+  assert_eq(value.get_array(net, "allow"), none)
+  assert_eq(value.get_array(net, "ranges"), none)
+  // The ranges a name may not lead into are told all the same: a host that
+  // is only bound to a secret is held to them too.
+  assert_eq(list.len(value.get_array(net, "refused") ?? []), list.len(grants.NOT_PUBLIC))
   assert_eq(value.get_bool(req, "stdin"), some(false))
 }
 

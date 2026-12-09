@@ -1530,6 +1530,170 @@ def decided_declaration(audit, **fields):
     return any(r.get("kind") == "declaration" and all(r.get(k) == v for k, v in fields.items()) for r in records)
 
 
+def option_value_checks(n, wasm, work):
+    """An option's value is its value, whatever it is spelled like: it names
+    no composition file, and it is not taken out of a background run's line."""
+    project = work / "values"
+    (project / "apart").mkdir(parents=True)
+    (project / "apart" / "in.txt").write_text("kept apart\n")
+    (project / "other.toml").write_text(f'[agent]\nimage = "{wasm("files")}"\nmounts = ["{project / "apart"}:/data"]\n')
+    (project / ".env").write_text("LOG_LEVEL=info\n--file=other.toml\n")
+    copy = [wasm("files"), "/data/in.txt", "/data/out.txt"]
+    check("a line of an env file that is spelled like an option is refused", n("run", "--env-file", ".env", *copy, cwd=project), 125, err="'--file=other.toml' is not NAME or NAME=VALUE")
+    got = n("run", "-e", "--file=other.toml", *copy, cwd=project)
+    expect("a variable that is spelled like -f names no composition file", got[0] != 0 and "copied" not in got[1], repr(got))
+    expect("and nothing the file would have mounted was reached", not (project / "apart" / "out.txt").exists())
+    check("a background run whose option's value is spelled -d starts", n("run", "-d", "--name", "valued", "-e", "-d", wasm("hello"), "tide"), 0)
+    n("wait", "valued")
+    check("and runs the image its line named, with its arguments", n("logs", "valued"), 0, out="hello, tide")
+    check("and its line is kept as it was written", n("inspect", "valued"), 0, out="-e -d ")
+    n("rm", "valued")
+
+
+def bound_host_checks(n, wasm, work):
+    """A host a secret is bound to is a name like any other: it leads no
+    further inward than `--allow-net NAME` would, with or without another
+    grant beside it. One written as an address is that address, granted."""
+    port, audit = listener(), work / "bound.jsonl"
+    # A secret the guest does not send, so that what is decided is where the
+    # host leads and not where a placeholder may travel.
+    env = {"NAUTRA_TEST_RESOLVE": "inward.test=127.0.0.1", "UNSENT": "real-token-s3cr3t"}
+    by_name = ["--secret", f"UNSENT@inward.test:{port}"]
+    by_address = ["--secret", f"UNSENT@127.0.0.1:{port}"]
+    check("a name that is only bound to a secret does not lead inward", n("run", *by_name, "--audit", audit, wasm("fetch"), f"http://inward.test:{port}/x", env=env), 1, err="HTTP-request-denied")
+    expect("and the refusal is on record, with where the name led", decided(audit, "http", "deny", host="inward.test", addresses=["127.0.0.1"]))
+    check("nor beside another grant", n("run", *by_name, "--allow-net", "example.com:443", wasm("fetch"), f"http://inward.test:{port}/x", env=env), 1, err="HTTP-request-denied")
+    check("an address a secret is bound to is granted as itself", n("run", *by_address, wasm("fetch"), f"http://127.0.0.1:{port}/x", env=env), 0, out="200 20 characters")
+    check("and stays granted beside another grant", n("run", *by_address, "--allow-net", "example.com:443", wasm("fetch"), f"http://127.0.0.1:{port}/x", env=env), 0, out="200 20 characters")
+    check("on its own port and no other", n("run", *by_address, wasm("fetch"), f"http://127.0.0.1:{listener()}/x", env=env), 1, err="HTTP-request-denied")
+
+
+def this_machine_checks(n, wasm, work):
+    """Tools and a workload published with no token are for callers on this
+    machine: a request a browser was made to send from a page of another
+    site, or one sent to somebody else's name for this machine, is refused.
+    `open = true` is the file's word that anyone who reaches it may call."""
+    def published_file(name, table, extra=""):
+        port = free_port()
+        file = work / f"{name}.toml"
+        file.write_text(f'[{table}]\nlisten = "{port}"\n{extra}\n' + (f'[agent]\nimage = "{wasm("upper")}"\n' if table == "invoke" else f'[tools.upper]\nimage = "{wasm("upper")}"\n'))
+        return file, port
+
+    def post(port, path, body, **headers):
+        """(status, body) of a POST with exactly these headers, the Host among them."""
+        with socket.create_connection(("127.0.0.1", port), timeout=20) as sent:
+            lines = [f"POST {path} HTTP/1.1", *(f"{name.replace('_', '-')}: {value}" for name, value in headers.items()), f"Content-Length: {len(body)}", "Connection: close", "", ""]
+            sent.sendall("\r\n".join(lines).encode() + body.encode())
+            reply = b""
+            while chunk := sent.recv(65536):
+                reply += chunk
+        head, _, text = reply.decode().partition("\r\n\r\n")
+        return int(head.split()[1]), text
+
+    call_upper = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "upper", "arguments": {"text": "tide"}}})
+    file, port = published_file("here-tools", "mcp")
+    server = serving(n, file)
+    try:
+        here = f"127.0.0.1:{port}"
+        expect("tools with no token answer a caller on this machine", post(port, "/mcp", call_upper, Host=here)[0] == 200 and "TIDE" in post(port, "/mcp", call_upper, Host=f"localhost:{port}")[1])
+        expect("and a page this machine serves", post(port, "/mcp", call_upper, Host=here, Origin="http://localhost:3000")[0] == 200)
+        status, said = post(port, "/mcp", call_upper, Host=here, Origin="https://elsewhere.example", Content_Type="text/plain")
+        expect("a request sent from a page of another site is refused", status == 403 and "page of another site" in said and "TIDE" not in said, f"{status} {said!r}")
+        expect("so is one with no origin a page could have", post(port, "/mcp", call_upper, Host=here, Origin="null")[0] == 403)
+        expect("and one the browser says crossed sites", post(port, "/mcp", call_upper, Host=here, Sec_Fetch_Site="cross-site")[0] == 403)
+        status, said = post(port, "/mcp", call_upper, Host=f"elsewhere.example:{port}")
+        expect("a request to somebody else's name for this machine is refused", status == 403 and "names another host" in said and "TIDE" not in said, f"{status} {said!r}")
+    finally:
+        stop(server)
+    file, port = published_file("open-tools", "mcp", "open = true")
+    server = serving(n, file)
+    try:
+        expect("tools the file calls open answer whoever reaches them", post(port, "/mcp", call_upper, Host="tools.example", Origin="https://elsewhere.example")[0] == 200)
+    finally:
+        stop(server)
+    file, port = published_file("here-invoke", "invoke")
+    server = serving(n, file)
+    try:
+        expect("a workload published with no token answers a caller on this machine", post(port, "/invocations", '{"text": "tide"}', Host=f"127.0.0.1:{port}") == (200, "TIDE\n"))
+        expect("and refuses a page of another site", post(port, "/invocations", '{"text": "tide"}', Host=f"127.0.0.1:{port}", Origin="https://elsewhere.example")[0] == 403)
+    finally:
+        stop(server)
+
+
+def named_blob_checks(n, work):
+    """What a registry names is fetched and checked by a sha256 digest, or
+    not at all; and what a registry says is never passed to the terminal with
+    the characters that steer one."""
+    asked = []
+    entry = lambda digest, architecture: {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": digest, "size": 2, "platform": {"architecture": architecture, "os": "wasip1"}}
+    indexes = {
+        "other-digest": [entry("sha512:" + "0" * 128, "wasm")],
+        "a-path": [entry("sha256:../../index.json", "wasm")],
+        "loud": [entry("sha256:" + "0" * 64, f"arch{i}\x1b[31m\x07\u009b2J‮") for i in range(20)],
+    }
+
+    class Registry(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            name = self.path.split("/")[3] if self.path.count("/") >= 5 else ""
+            if self.path == "/v2/" or (name in indexes and self.path.endswith("/manifests/v1")):
+                body = b"{}" if self.path == "/v2/" else json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": indexes[name]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.oci.image.index.v1+json")
+            else:
+                body = b"{}"
+                self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Registry)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    registry = f"127.0.0.1:{server.server_address[1]}"
+    check("an index that names its entry by another kind of digest is refused", n("pull", f"{registry}/x/other-digest/app:v1"), 125, err="something other than a sha256 digest")
+    check("so is one that names it by something that is no digest", n("pull", f"{registry}/x/a-path/app:v1"), 125, err="something other than a sha256 digest")
+    expect("and what they named was never asked for", not any("sha512" in path or ".." in path for path in asked), repr(asked))
+    code, _, said = n("pull", f"{registry}/x/loud/app:v1")
+    expect("what a registry says of an image reaches the terminal without what steers one", code == 125 and "arch0[31m2J, arch1" in said and not any(c in said for c in "\x1b\x07\u009b‮"), repr(said))
+    expect("and at a length a person can read", "and 12 more" in said and "arch19" not in said, repr(said))
+
+
+def stand_in_checks(n, wasm, work):
+    """What is named is what is used: a file spelled like a pinned image does
+    not run in its place, and a run's record that names another directory
+    does not get that directory read or removed."""
+    project = work / "stand-in"
+    # An image pinned to a digest, at a registry that is not there, and a
+    # file in the working directory spelled exactly like it.
+    pinned = "127.0.0.1:1/x/app@sha256:" + "0" * 64
+    (project / pinned).parent.mkdir(parents=True)
+    (project / pinned).write_bytes(wasm("env").read_bytes())
+    got = n("run", "-e", "STAND_IN=1", pinned, cwd=project)
+    expect("a file spelled like a pinned image does not run in its place", got[0] == 125 and "STAND_IN" not in got[1], repr(got))
+    got = n("inspect", pinned, cwd=project)
+    expect("nor is it what inspect describes", got[0] == 125 and "file      " not in got[1], repr(got))
+    check("written as a path, the same file is a file", n("run", "-e", "STAND_IN=1", f"./{pinned}", cwd=project), 0, out="STAND_IN=1")
+
+    home = work / "home-stand-in"
+    m = Nautra(n.binary, home)
+    check("a run to tamper with", m("run", "-d", "--name", "mine", wasm("hello"), "tide"), 0)
+    m("wait", "mine")
+    kept = home / "kept"
+    kept.mkdir()
+    (kept / "log").write_text("not this run's log\n")
+    [record] = (home / "runs").glob("*/run.json")
+    said = json.loads(record.read_text())
+    record.write_text(json.dumps({**said, "id": "../kept", "name": "../../kept"}))
+    listed = m("ps", "-a")
+    expect("a record is its directory's, whatever id and name it gives itself", record.parent.name in listed[1] and "kept" not in listed[1], listed[1])
+    check("its log is its own directory's", m("logs", record.parent.name), 0, out="hello, tide", absent="not this run's log")
+    check("and removing it removes that directory", m("rm", record.parent.name), 0)
+    expect("and no other", (kept / "log").exists() and not record.parent.exists())
+
+
 def lifecycle_checks(n, wasm):
     """What is done to a background run after it is started: listed for a
     script, inspected, signalled, waited for, started again, pruned."""
@@ -1841,6 +2005,11 @@ def run_checks(n, work):
     compose_checks(n, wasm, work)
     background_checks(n, wasm)
     declared_checks(n, wasm, work)
+    option_value_checks(n, wasm, work)
+    bound_host_checks(n, wasm, work)
+    this_machine_checks(n, wasm, work)
+    named_blob_checks(n, work)
+    stand_in_checks(n, wasm, work)
     # Each of these counts what is in a home, so each has one of its own.
     lifecycle_checks(Nautra(n.binary, work / "home-runs"), wasm)
     store_checks(Nautra(n.binary, work / "home-store"), wasm)

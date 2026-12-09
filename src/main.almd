@@ -67,10 +67,19 @@ local effect fn pull_into(store_dir: String, r: reference.Reference) -> oci.Desc
   registry.pull(store_dir, r)!
 }
 
+// Whether a word names a file here rather than an image. A name pinned to a
+// digest is the image with that digest and nothing else: a file that is
+// spelled like it, in a directory somebody else wrote, does not stand in
+// for it. A word written as a path (`./`, `../`, `/`) is always a file.
+local effect fn is_file_word(text: String) -> Bool = {
+  let as_path = list.any(["./", "../", "/"], (start) => string.starts_with(text, start))
+  (as_path or not string.contains(text, "@sha256:")) and fs.is_file(text)
+}
+
 // Finds what `run` was pointed at: a .wasm file as it is, or an image from
 // the store, pulled first when it names a registry and is not stored yet.
 local effect fn locate(text: String) -> Target = {
-  if fs.is_file(text) then Target { path: text, name: path.basename(text), config: image.empty() } else {
+  if is_file_word(text)! then Target { path: text, name: path.basename(text), config: image.empty() } else {
     let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
     let store_dir = store.open()!
     let stored = match store.resolve(store_dir, reference.key(r))! {
@@ -303,7 +312,7 @@ local effect fn invoked(composed: compose.Composition?) -> Value? = match compos
       guard held != "" else err("[invoke] token names ${c.invoke_token}, which is not set on the host")!
       held
     }
-    some(value.object([("listen", value.string(c.invoke)), ("invoke", value.bool(true)), ("token", value.string(token)), ("cgi", value.bool(c.invoke_cgi))]))
+    some(value.object([("listen", value.string(c.invoke)), ("invoke", value.bool(true)), ("token", value.string(token)), ("here_only", value.bool(c.invoke_here_only)), ("cgi", value.bool(c.invoke_cgi))]))
   },
   _ => none,
 }
@@ -332,19 +341,17 @@ local effect fn run_here(line: grants.RunLine, composed: compose.Composition?, m
 // A run line as a record keeps it: without the options that are about this
 // one invocation rather than about the run.
 fn written_line(args: List[String]) -> List[String] = {
-  let n = grants.option_count(args)
   var kept: List[String] = []
-  var skip = false
-  for option in list.take(args, n) {
-    if skip then {
-      skip = false
-    } else if list.contains(["--record", "--name", "--run-id"], option) then {
-      skip = true
-    } else if not list.contains(["-d", "--detach", "--rm"], option) and not list.any(["--record=", "--name=", "--run-id="], (p) => string.starts_with(option, p)) then {
-      kept = kept + [option]
+  // Option by option, each with its value, so that a value spelled like one
+  // of these options is kept as the value it is.
+  for group in grants.option_groups(args) {
+    let flag = list.first(group) ?? ""
+    let about_the_run = list.contains(["--record", "--name", "--run-id", "-d", "--detach", "--rm"], flag) or list.any(["--record=", "--name=", "--run-id="], (p) => string.starts_with(flag, p))
+    if not about_the_run then {
+      kept = kept + group
     }
   }
-  kept + list.drop(args, n)
+  kept + list.drop(args, grants.option_count(args))
 }
 
 // The first line of a record, when the file is one.
@@ -471,6 +478,7 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
     ("path", value.string("")),
     ("listen", value.string(p.listen)),
     ("token", value.string(token)),
+    ("here_only", value.bool(p.here_only)),
     ("audit", value.string(p.audit)),
     ("tools", value.array(tools)),
     ("checks", value.array(checks)),
@@ -503,6 +511,9 @@ local effect fn env_files(args: List[String]) -> List[String] = {
       some(file) => {
         let text = fs.read_text(file) |> result.map_err((e) => "cannot read --env-file ${file}: ${e}")!
         for entry in string.lines(text) |> list.map((l) => string.trim(l)) |> list.filter((l) => l != "" and not string.starts_with(l, "#")) {
+          // A line is a variable and nothing else: one that is spelled like
+          // an option is a mistake in the file, or somebody's attempt.
+          guard not string.starts_with(entry, "-") else err("--env-file ${file}: '${image.printable(entry)}' is not NAME or NAME=VALUE")!
           out = out + ["-e", entry]
         }
       },
@@ -967,7 +978,7 @@ local effect fn record_view(file: String) -> View = {
   View {
     lines: [
       "record    ${file}",
-      "wasm      ${value.get_string(header, "wasm") ?? "?"}",
+      "wasm      ${image.printable(value.get_string(header, "wasm") ?? "?")}",
       "run       ${image.printable(list.join(written, " "))}",
       "in        ${image.printable(value.get_string(header, "cwd") ?? "?")}",
       "exchanges ${list.len(begun)} (${of_kind("http")} http, ${of_kind("tool")} tool)",
@@ -1010,6 +1021,8 @@ local effect fn file_view(file: String) -> View = {
 local effect fn image_view(store_dir: String, r: reference.Reference, stored: oci.Descriptor) -> View = {
   let m = store.read_manifest(store_dir, stored.digest)!
   let layer = oci.wasm_layer(m) |> option.to_result("${reference.key(r)} has no WebAssembly layer")!
+  // Read, and so checked against its digest, before anything is said of it.
+  let _ = store.read_blob(store_dir, layer.digest)!
   let surface = engine.inspect(store.blob_path(store_dir, layer.digest))!
   let config = image.config_of(m)
   let created = created_of(m, config_doc(store_dir, m)!)
@@ -1079,8 +1092,9 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
     [one] => one,
     _ => err("inspect takes one thing: an image, a .wasm file, a record or a background run")!,
   }
-  let view = if option.is_some(record_header(text)!) then record_view(text)!
-    else if fs.is_file(text) then file_view(text)!
+  let file = is_file_word(text)!
+  let view = if file and option.is_some(record_header(text)!) then record_view(text)!
+    else if file then file_view(text)!
     else named_view(text)!
   println(if wanted then json.stringify(view.doc) else list.join(view.lines, "\n"))
   0
@@ -1265,7 +1279,9 @@ effect fn main() -> Unit = {
   match dispatch(env.args()) {
     ok(code) => process.exit(code),
     err(message) => {
-      eprintln("nautra: ${message}")
+      // A refusal may quote what a registry, an image or a file said.
+      // Whatever it quotes, it does not steer the terminal it is read on.
+      eprintln("nautra: ${string.lines(message) |> list.map((l) => image.printable(l)) |> list.join("\n")}")
       process.exit(125)
     },
   }

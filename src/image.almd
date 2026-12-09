@@ -122,10 +122,7 @@ fn config_of(m: oci.Manifest) -> Config = match oci.annotation(m.annotations, oc
 }
 
 // Text from an image is someone else's: keep it from steering the terminal.
-fn printable(s: String) -> String = string.filter(s, (c) => {
-  let code = string.to_codepoint(c) ?? 0
-  code >= 32 and code != 127
-})
+fn printable(s: String) -> String = oci.printable(s)
 
 local fn admits(g: grants.Grants, destination: String) -> Bool = match grants.parse_net(destination) {
   err(_) => true,

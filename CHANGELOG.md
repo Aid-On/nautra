@@ -62,6 +62,47 @@ Releases before this file was started are described on the
   `cwd`. A record without them is still read; such a run cannot be started
   again.
 
+### Security
+
+Found by a review of the network boundary and of the store, each with a
+check in the integration suite that fails on the version before.
+
+- A host that was only bound to a secret (`--secret KEY@HOST`) or only named
+  to authenticate to (`--auth`) could lead to this machine or a private
+  network, when whoever answered for the name said so. With `--allow-net`
+  on the same line it could not. It now cannot either way: such a host is
+  held to what any granted name is held to. An address written in the grant
+  itself (`--secret KEY@127.0.0.1:8080`) is reached as before, and now also
+  beside another grant, where it was refused.
+- A line of an `--env-file` spelled like an option (`--file=other.toml`) was
+  read as that option, and could name a composition file that added grants
+  or replaced the image. So could the value of any option: `-e -d` lost its
+  `-d` in a background run, which then ran the first argument as the image.
+  An option's value is now always read as its value. **Breaking:** a line
+  of an env file that starts with `-` is refused.
+- **Breaking.** Tools (`[mcp]`) and a workload (`[invoke]`) published with
+  no token answered a request from any origin, so a web page of another
+  site could make a browser call them on this machine. A file that names no
+  token and does not say `open = true` is now for callers on this machine:
+  a request whose `Origin` is another site, whose `Sec-Fetch-Site` is
+  `cross-site`, or whose `Host` is not this machine is answered 403. Behind
+  a proxy that passes on the public `Host`, say `open = true` or name a
+  token.
+- A file in the working directory spelled like an image pinned to a digest
+  (`NAME@sha256:…`) ran in the image's place. A name with a digest is now
+  never a file; write `./NAME@sha256:…` for the file.
+- An index that named its WebAssembly entry by anything but a sha256 digest
+  had that entry fetched and run unchecked, and a manifest could name a blob
+  by a path. Both are refused. `nautra inspect` of an image now checks the
+  binary against its digest before describing it.
+- Text from a registry, an image or a record could carry characters that
+  steer a terminal: escape sequences in an index's platform names, and C1
+  controls, DEL and direction overrides everywhere. All are removed before
+  anything is printed, a refusal included.
+- A background run's record that named another directory as its own had
+  that directory's log shown and, on `rm` and `prune -f`, removed. A record
+  is now the record of the directory it is in.
+
 ### Fixed
 
 - Names given to images by several nautras at the same moment were lost:

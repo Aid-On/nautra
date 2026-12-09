@@ -37,6 +37,12 @@ nautra run \
 A host a secret is bound to is trusted with it: binding a key to a host you
 do not control gives that host the key.
 
+Where the host leads is held to what any granted name is held to. A name
+that resolves to this machine or to a private network is refused, whoever
+answered for it; an address in those ranges is reached only when the grant
+writes the address itself (`--secret KEY@127.0.0.1:8080`). See
+[Networking](networking.md).
+
 ## Why not `-e`
 
 `-e API_TOKEN` puts the real value in the workload's environment. The
