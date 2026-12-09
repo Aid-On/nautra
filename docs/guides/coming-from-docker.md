@@ -1,17 +1,26 @@
 # Coming from Docker
 
-The commands are the ones you know: `run`, `build`, `images`, `ps`, `logs`,
-`stop`, `rm`, `pull`, `push`, `login`. What differs is what is underneath
-them, and that changes a handful of habits. This page lists both.
+If you use Docker, or Podman, most of what your hands know carries over:
+`run`, `build`, `images`, `ps`, `logs`, `stop`, `rm`, `pull`, `push` and
+`login` are here and take the options you expect. This page maps each
+command and option to what nautra has, and says where the two differ.
 
-## The differences that matter
+Nautra does not replace a container engine. It runs WebAssembly, and a
+container runs Linux programs: much of what a container does, a Wasm
+workload cannot. [The last section](#what-a-container-does-that-a-workload-here-cannot)
+lists that.
+
+## How it differs
+
+**It runs Wasm, not Linux containers.** A program has to be compiled to
+WebAssembly to run here, and a container image is refused: `nautra pull
+docker.io/alpine` says the image has no WebAssembly layer.
 
 **A workload starts with nothing.** A container starts with a filesystem, a
-network and whatever the image set up, and you take things away. Here there
-is nothing to take away: no directory, no network, no environment, a closed
-stdin. What you would have written as `--network none --read-only
---cap-drop ALL` is the default, and it has no flag because there is nothing
-to turn off.
+network and whatever its image set up, and options restrict it. A Wasm
+workload starts with no directory, no network, no environment and a closed
+stdin, and options open things. `--network none` and `--read-only` have no
+counterpart, because that is where a workload starts.
 
 **An image opens nothing.** `EXPOSE`, `VOLUME`, `USER` and `ENV` in a
 Dockerfile describe a container and also change how it runs. A
@@ -23,16 +32,12 @@ the whole policy.
 package manager and no operating system inside. `build` packages a `.wasm`
 file you already compiled; it does not run build steps.
 
-**There is no daemon.** `nautra run` is the process that runs the workload.
-`run -d` starts one more such process without a terminal. Nothing runs as
-root and nothing listens on a socket.
+**There is no daemon.** `nautra run` is the process that runs the workload,
+and `run -d` starts one more such process without a terminal.
 
 **There is no default registry.** `nautra pull alpine` contacts nobody. A
 name without a registry is local; a registry is always written out
 (`ghcr.io/you/app:v1`, `docker.io/you/app:v1`).
-
-**It runs Wasm, not Linux containers.** `nautra pull docker.io/alpine` is
-refused: the image has no WebAssembly layer.
 
 ## Commands
 
@@ -166,12 +171,41 @@ nautra run -d --name web -p 8080 --allow-net 127.0.0.1:9000 -e API=http://127.0.
 There are no service names to resolve and no network between runs to join.
 A file that starts several services together is not there yet.
 
-## What you can stop doing
+## What goes away
 
-- Writing `--cap-drop ALL --read-only --network none --security-opt
-  no-new-privileges`. That is where a workload starts.
-- Scanning a base image for CVEs. There is no base image.
-- Building one image per processor architecture. The binary is the same
-  for all of them.
-- Adding your user to a group that is root in all but name. Nothing here
-  runs as root.
+Some of what running containers asks of you has nothing to stand for here.
+
+- **The hardening flags.** A workload starts where `--network none
+  --read-only --cap-drop ALL` would leave a container, and a grant is the
+  only way anything is opened.
+- **A base image to keep patched.** There is none: an image is the one
+  binary.
+- **An image for each processor.** The same binary runs on all of them.
+- **A daemon, and a group that may talk to it.** `nautra run` is an
+  ordinary process of an ordinary user.
+
+## What a container does that a workload here cannot
+
+A container runs any Linux program as it is. A Wasm workload is narrower,
+and for many programs a container is the right tool.
+
+- **Existing programs and images.** What is not compiled to WebAssembly does
+  not run here: most databases, most servers, anything that needs a part of
+  Linux that WASI does not have. There is no catalogue of ready-made images
+  to pull.
+- **A shell inside.** There is no `exec`, no package manager, and no way to
+  look around inside a running workload.
+- **Processes and threads.** A workload is one instance. It cannot start
+  another program, fork, or start a thread.
+- **Listening sockets.** A workload cannot accept connections itself. An
+  HTTP service exports a handler and nautra listens for it; other protocols
+  have no counterpart.
+- **Several services from one file.** Nothing starts a set of services
+  together or lets them find each other by name.
+- **Restarting.** Nothing restarts a run, or starts it after a reboot. That
+  is left to the host's supervisor.
+
+What a workload gets in exchange is in
+[What Nautra is](../get-started/overview.md).
+
+Docker is a trademark of Docker, Inc. Nautra is not affiliated with it.
