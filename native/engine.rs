@@ -117,15 +117,6 @@ pub fn nt_run(request_json: &str) -> String {
     outcome.to_string()
 }
 
-/// Parses TOML and returns it as JSON text, or `{"error": …}`. The Nautrafile
-/// is TOML; the rest of nautra reads JSON values.
-pub fn nt_toml_to_json(text: &str) -> String {
-    match toml::from_str::<Value>(text) {
-        Ok(value) => json!({ "ok": value }).to_string(),
-        Err(error) => json!({ "error": error.to_string() }).to_string(),
-    }
-}
-
 fn refused(reason: String) -> Value {
     json!({ "exit_code": EXIT_REFUSED, "error": reason })
 }

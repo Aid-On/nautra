@@ -8,6 +8,7 @@
 
 import fs
 import path
+import toml
 import self.engine
 import self.grants
 import self.native
@@ -322,6 +323,20 @@ fn split_file(args: List[String]) -> (String, List[String], List[String]) = {
   (file, options, list.drop(args, n))
 }
 
+// A TOML file as a Value, every table's keys in sorted order: the order
+// nautra has always read them in (tools are listed by name), whatever order
+// the file writes them in.
+fn read_toml(text: String) -> Value! = sorted_keys(toml.parse(text)!)
+
+local fn sorted_keys(v: Value) -> Value =
+  match value.as_object(v) {
+    ok(pairs) => value.object(pairs |> list.sort_by((pair) => pair.0) |> list.map(((k, x)) => (k, sorted_keys(x)))),
+    err(_) => match value.as_array(v) {
+      ok(items) => value.array(items |> list.map(sorted_keys)),
+      err(_) => v,
+    },
+  }
+
 // Turns a `run` line that names a composition file into the line it stands
 // for, and returns the composition beside it. Options on the command line
 // come after the file's, so they add to it.
@@ -332,7 +347,7 @@ effect fn published(args: List[String]) -> Published? = {
   let (file, options, rest) = split_file(args)
   if file == "" then none else {
     let source = fs.read_text(file) |> result.map_err((e) => "cannot read ${file}: ${e}")!
-    let doc = engine.toml(source) |> result.map_err((e) => "${file}: ${e}")!
+    let doc = read_toml(source) |> result.map_err((e) => "${file}: ${e}")!
     if not publishes(doc) then none else {
       guard list.is_empty(options) and list.is_empty(rest) else err("${file} publishes tools and runs no workload, so it takes no other option or argument; say it in the file")!
       some(parse_published(doc, path.dirname(file)) |> result.map_err((e) => "${file}: ${e}")!)
@@ -344,7 +359,7 @@ effect fn expand(args: List[String]) -> (List[String], Composition?) = {
   let (file, options, rest) = split_file(args)
   if file == "" then (args, none) else {
     let source = fs.read_text(file) |> result.map_err((e) => "cannot read ${file}: ${e}")!
-    let doc = engine.toml(source) |> result.map_err((e) => "${file}: ${e}")!
+    let doc = read_toml(source) |> result.map_err((e) => "${file}: ${e}")!
     let c = parse(doc, path.dirname(file)) |> result.map_err((e) => "${file}: ${e}")!
     (c.options + options + [c.image] + (if list.is_empty(rest) then c.args else rest), some(c))
   }
@@ -509,4 +524,12 @@ test "[invoke] publishes a workload that ends, with the same word on who may cal
   assert(not c.invoke_cgi)
   assert(with([("listen", value.string("8080")), ("cgi", value.bool(true))], [])!.invoke_cgi)
   assert(result.is_err(with([("listen", value.string("8080")), ("cgi", value.string("yes"))], [])))
+}
+
+test "a TOML file's tables are read with their keys sorted" {
+  let doc = read_toml("[tools.upper]\nb = 1\na = 2\n[tools.read_file]\nx = [{ z = 1, y = 2 }]\n")!
+  assert_eq(value.as_object(value.get(doc, "tools") ?? value.null()) |> result.map((pairs) => pairs |> list.map((pair) => pair.0)), ok(["read_file", "upper"]))
+  let inner = value.object([("y", value.int(2)), ("z", value.int(1))])
+  let upper = value.object([("a", value.int(2)), ("b", value.int(1))])
+  assert_eq(doc, value.object([("tools", value.object([("read_file", value.object([("x", value.array([inner]))])), ("upper", upper)]))]))
 }
