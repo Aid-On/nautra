@@ -1,7 +1,7 @@
 [package]
 name = "nautra"
 version = "0.4.0"
-almide = "0.71.0-rc1"
+almide = "0.71.0"
 description = "Build, ship and run WebAssembly workloads"
 license = "Apache-2.0"
 repository = "https://github.com/Aid-On/nautra"
@@ -10,7 +10,7 @@ repository = "https://github.com/Aid-On/nautra"
 # is "*", because the files, hosts and environment variables nautra reaches
 # are the ones a command line or a file names when it runs.
 [permissions]
-allow = ["FS.read", "FS.write", "IO", "Env.read", "Time", "Net", "Proc", "Rand", "Abort"]
+allow = ["FS.read", "FS.write", "IO.stdin", "IO.stdout", "IO.stderr", "Env.read", "Time", "Net.fetch", "Net.listen", "Proc", "Rand", "Abort"]
 fs = { read = ["*"], write = ["*"] }
 net = ["*"]
 env = ["*"]
