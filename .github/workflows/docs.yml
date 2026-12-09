@@ -1,0 +1,69 @@
+name: Docs
+
+# The documentation in docs/, as a site on GitHub Pages
+# (https://aid-on.github.io/nautra/). A push to main that touches the pages
+# or the site builds it and publishes it. A pull request that touches them
+# builds it and publishes nothing, so a page that does not build, or a link
+# that leads nowhere, is found before it is merged.
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - site/**
+      - .github/workflows/docs.yml
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - .github/workflows/docs.yml
+  workflow_dispatch:
+
+concurrency:
+  group: docs-${{ github.ref }}
+  # A publication that has begun is finished, not cut off by the next.
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Dependencies, as the lock file names them
+        working-directory: site
+        run: npm ci
+      # Copies the pages from docs/ (site/scripts/sync-docs.mjs), which stops
+      # at a link to something that is not there, then builds the site.
+      - name: Build
+        working-directory: site
+        run: npm run build
+        env:
+          ASTRO_TELEMETRY_DISABLED: 1
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: site/dist
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

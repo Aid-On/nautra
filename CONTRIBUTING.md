@@ -23,6 +23,13 @@ that describes it. The integration suite holds each command's page in
 `docs/reference/cli/` to the usage `nautra help COMMAND` prints, and every
 link between the pages to a page that is there.
 
+The pages are published at <https://aid-on.github.io/nautra/> from `docs/`.
+To read them as the site shows them, with Node 22.23.4 or newer:
+
+```bash
+cd site && npm ci && npm run dev
+```
+
 ## Licence of contributions
 
 - Nautra is [Apache-2.0](LICENSE), and a contribution is accepted under the

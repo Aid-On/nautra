@@ -1,0 +1,76 @@
+---
+title: Nautra
+description: Build, ship and run WebAssembly workloads, with exactly what you grant them.
+template: splash
+hero:
+  title: Build, ship and run WebAssembly workloads
+  tagline: With exactly what you grant them. A workload starts with nothing, and the run line is the whole policy.
+  image:
+    alt: The Nautra nautilus
+    light: ../../assets/brand/nautra-symbol.png
+    dark: ../../assets/brand/nautra-symbol-dark.png
+  actions:
+    - text: Quick start
+      link: /nautra/get-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: Coming from Docker
+      link: /nautra/guides/coming-from-docker/
+      variant: secondary
+    - text: GitHub
+      link: https://github.com/Aid-On/nautra
+      icon: external
+      variant: minimal
+---
+
+import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
+
+```text
+$ nautra build -t upper:v1 .
+upper:v1  sha256:802fb65f45b0acc4f189fca1e7d3deb22aadf4f363c035a0bbdbdcc1969c04b5
+
+$ nautra run upper:v1
+nautra: this image asks for grants this run does not give: -v <dir>:/data
+Error: fs.read_text("/data/in.txt"): Bad file descriptor (os error 9)
+
+$ nautra run -v ./data:/data upper:v1
+copied 5 characters from /data/in.txt to /data/out.txt
+```
+
+Nautra is to WebAssembly what a container engine is to Linux containers: it
+packages a `.wasm` binary as an image, moves it through any OCI registry, and
+runs it. The commands are the ones you know. What is underneath them is not.
+
+<CardGrid>
+	<Card title="It starts with nothing" icon="approve-check">
+		No directory, no network, no environment, a closed stdin. Each option on
+		`run` opens one thing: `-v`, `-e`, `--allow-net`, `--secret`, `-p`.
+		Nothing an image says about itself opens anything.
+	</Card>
+	<Card title="An image is one binary" icon="document">
+		A `.wasm` file and a description, as a standard OCI image. No base image,
+		no layers, no operating system inside, and the same image for every
+		processor.
+	</Card>
+	<Card title="No daemon, no root" icon="laptop">
+		`nautra run` is the process that runs the workload. A background run is
+		one more such process. Nothing listens on a socket and nothing needs
+		privilege.
+	</Card>
+	<Card title="A key is used, not held" icon="seti:lock">
+		`--secret NAME@HOST` puts a key on requests to one host. The workload
+		holds a placeholder, and a request that carries it anywhere else is
+		refused.
+	</Card>
+</CardGrid>
+
+## Where to start
+
+<CardGrid>
+	<LinkCard title="Install" description="A release, the container image, or from source." href="/nautra/get-started/install/" />
+	<LinkCard title="Quick start" description="Run a workload, grant it things, package it, publish it." href="/nautra/get-started/quickstart/" />
+	<LinkCard title="Coming from Docker" description="Each command and option you know, and what stands in its place." href="/nautra/guides/coming-from-docker/" />
+	<LinkCard title="Building a workload" description="Getting a .wasm file out of Go, Rust and other languages." href="/nautra/guides/workloads/" />
+	<LinkCard title="Command line reference" description="Every command, one page each." href="/nautra/reference/cli/" />
+	<LinkCard title="Security model" description="What is confined, by what, and what nautra promises." href="/nautra/manuals/security/" />
+</CardGrid>

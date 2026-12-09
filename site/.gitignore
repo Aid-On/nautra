@@ -1,0 +1,12 @@
+# what a build makes
+dist/
+.astro/
+node_modules/
+
+# copied from docs/ by scripts/sync-docs.mjs: the pages, and the brand's images
+src/content/docs/*
+!src/content/docs/index.mdx
+src/assets/brand/
+public/favicon.png
+public/apple-touch-icon.png
+public/og.png

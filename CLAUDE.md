@@ -46,6 +46,7 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 | `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
 | `examples/` | guest programs in Almide, built to `target/wasm` |
 | `docs/` | the documentation: `get-started/`, `guides/`, `manuals/`, `reference/` (one page per command in `reference/cli/`), and the ADRs |
+| `site/` | the documentation as a site (Astro Starlight, as Almide's is), published to <https://aid-on.github.io/nautra/> by `.github/workflows/docs.yml`. It holds no page but the front page: `site/scripts/sync-docs.mjs` copies the pages from `docs/` at build time, turning each first line into a title and each link between `.md` files into a route |
 | `scripts/install.sh` | installs a release: the archive for this machine, checked against the release's checksum list |
 | `CHANGELOG.md` | what a person using nautra would notice, newest first |
 
@@ -61,6 +62,18 @@ bash scripts/install-almide.sh                          # pinned compiler -> .to
 bash scripts/build-examples.sh
 python3 scripts/integration.py target/nautra
 ```
+
+The documentation site needs Node 22.23.4 or newer, and is built from
+`docs/`:
+
+```bash
+cd site && npm ci && npm run build        # -> site/dist; `npm run dev` to read it while writing
+```
+
+A page is written in `docs/`, never in `site/src/content/docs/`, which the
+build overwrites. It starts with a `# Title` line and links to other pages
+by their `.md` files, so that it reads on GitHub as it is. A new page is
+also given a place in the sidebar of `site/astro.config.mjs`.
 
 Push and pull are checked only when a scratch registry is named:
 
