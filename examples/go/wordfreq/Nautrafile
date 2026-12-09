@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/go/wordfreq.wasm"
+description = "The most frequent words of the text on stdin (run with -i)"
