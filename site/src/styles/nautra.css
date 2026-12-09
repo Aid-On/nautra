@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* The brand's colours (docs/assets/brand/README.md): Deep #3C1AA7, Violet
+   #6447F0, Orchid #C679FC, Ink #1E1638, Paper #F5F3FC. */
+
+:root {
+	/* On dark: Violet as the accent, a pale violet where it has to be read. */
+	--sl-color-accent-low: #241457;
+	--sl-color-accent: #6447f0;
+	--sl-color-accent-high: #d6ccff;
+
+	/* Grounds tinted toward Ink, text toward Paper. */
+	--sl-color-white: #f5f3fc;
+	--sl-color-gray-1: #e4dff5;
+	--sl-color-gray-2: #b9b1d6;
+	--sl-color-gray-3: #8379a8;
+	--sl-color-gray-4: #4b4370;
+	--sl-color-gray-5: #2c2548;
+	--sl-color-gray-6: #1e1638;
+	--sl-color-black: #130d26;
+}
+
+:root[data-theme='light'] {
+	/* On light: Deep for what is read, Ink for what is read closely. */
+	--sl-color-accent-low: #e9e3fe;
+	--sl-color-accent: #3c1aa7;
+	--sl-color-accent-high: #1e1638;
+
+	--sl-color-white: #130d26;
+	--sl-color-gray-1: #1e1638;
+	--sl-color-gray-2: #3b3360;
+	--sl-color-gray-3: #655c8c;
+	--sl-color-gray-4: #9d95bd;
+	--sl-color-gray-5: #cfc9e6;
+	--sl-color-gray-6: #ece8f8;
+	--sl-color-gray-7: #f5f3fc;
+	--sl-color-black: #ffffff;
+}
+
+/* The logo is wide; this is the height it sits well at beside the search. */
+.site-title img {
+	height: 2rem;
+	width: auto;
+}
+
+/* In a table, a command or an option is one thing and does not break in the
+   middle; a table too wide for the page scrolls. */
+.sl-markdown-content table code {
+	white-space: nowrap;
+}

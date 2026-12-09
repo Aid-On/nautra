@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/Aid-On/nautra/actions/workflows/ci.yml"><img src="https://github.com/Aid-On/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-6447f0.svg" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/status-pre--alpha-c679fc.svg" alt="Status: pre-alpha">
+  <img src="https://img.shields.io/badge/status-pre--release-c679fc.svg" alt="Status: pre-release">
 </p>
 
 <p align="center">
@@ -22,6 +22,7 @@
   <a href="#images">Images</a> ·
   <a href="#registries">Registries</a> ·
   <a href="#project-status">Status</a> ·
+  <a href="https://aid-on.github.io/nautra/">Docs</a> ·
   <a href="./docs/adr/">Design</a> ·
   <a href="./LICENSE">Licence</a>
 </p>
@@ -56,6 +57,13 @@ Nautra is developed by [Aid-On](https://github.com/Aid-On) and written in
 It grew out of [Porta](https://github.com/almide/porta), which confines native
 processes with the host kernel; Nautra's unit is the Wasm binary.
 
+This page is the short version. The documentation, at
+**<https://aid-on.github.io/nautra/>** and in [docs/](docs/README.md), has the
+rest: a [quick start](docs/get-started/quickstart.md), a page for people
+[coming from Docker](docs/guides/coming-from-docker.md), how to
+[build a workload](docs/guides/workloads.md) in Go or Rust, and a
+[reference](docs/reference/cli/README.md) for every command and file.
+
 ## Quick start
 
 Take a release, or build from source.
@@ -63,8 +71,16 @@ Take a release, or build from source.
 **A release.** [Releases](https://github.com/Aid-On/nautra/releases) carry
 `nautra-linux-x86_64`, `nautra-linux-aarch64` and `nautra-macos-aarch64`
 archives with a checksum list; the binary inside is the whole install. The
-Linux binaries are linked statically and need nothing of the system they run
-on. The same binary is in a container image for linux/amd64 and linux/arm64:
+script downloads the one for this machine, checks it against the list, and
+puts `nautra` in `~/.local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.4.0
+```
+
+The Linux binaries are linked statically and need nothing of the system they
+run on. The same binary is in a container image for linux/amd64 and
+linux/arm64:
 
 ```bash
 docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.4.0 run /w/hello.wasm
@@ -555,15 +571,22 @@ web
 | | |
 |---|---|
 | `nautra run -d [--name NAME] [--rm] …` | start in the background; `--rm` forgets the run when it ends |
-| `nautra ps [-a]` | running runs; `-a` adds the ones that ended, with how |
-| `nautra logs [-f] RUN` | what it wrote to stdout and stderr; `-f` follows until it ends |
+| `nautra ps [-a] [-q] [--json]` | running runs; `-a` adds the ones that ended, with how |
+| `nautra logs [-f] [-n LINES] RUN` | what it wrote to stdout and stderr; `-f` follows until it ends |
+| `nautra inspect RUN` | which process it is, the line it was started with, where its log is |
 | `nautra stop [-t 10s] RUN…` | SIGTERM, then SIGKILL after the wait |
+| `nautra kill [-s SIGNAL] RUN…` | a signal, at once |
+| `nautra wait RUN…` | wait for runs to end, and print their exit codes |
+| `nautra start RUN…`, `nautra restart RUN…` | start an ended run again as it was; `restart` stops it first |
 | `nautra rm [-f] RUN…` | forget an ended run and its log; `-f` stops it first |
+| `nautra prune [-f]` | forget every ended run, and remove every blob no image uses |
 
 A `RUN` is a name, an id, or the start of an id. A run that fails at once —
 a port already taken, a missing mount — is reported by `run -d` itself, with
 its exit code, instead of being left to be found in `ps`. A background run
-ends with the machine; nothing restarts it.
+ends with the machine; nothing restarts it. A service that has to outlive a
+crash or a reboot is given to the host's own supervisor: see
+[Running an HTTP service](docs/guides/http-service.md#keeping-it-running).
 
 ## Images
 
@@ -617,8 +640,8 @@ the same inputs build the same digest.
 | | |
 |---|---|
 | `nautra build [-t NAME] [-f Nautrafile] [PATH]` | package; `PATH` is a directory with a Nautrafile, or a `.wasm` file |
-| `nautra images` | list |
-| `nautra inspect IMAGE\|FILE.wasm` | what it is, what it asks for, what it can reach |
+| `nautra images [-q] [--json]` | list; `-q` prints only the names |
+| `nautra inspect [--json] IMAGE\|FILE.wasm` | what it is, what it asks for, what it can reach |
 | `nautra tag SOURCE NAME` | add a name |
 | `nautra rmi IMAGE…` | remove names, and blobs nothing refers to any more |
 
@@ -637,8 +660,19 @@ never contacts one you did not name. Everything pulled is hashed and compared
 with the digest that named it before it enters the store, and an image with
 no Wasm layer (a Linux container image) is refused.
 
-Logins are read from `NAUTRA_USERNAME` and `NAUTRA_PASSWORD` (a registry
-token works as the password).
+A registry that asks who you are is answered with the login stored for it:
+
+```bash
+echo "$TOKEN" | nautra login -u you --password-stdin ghcr.io
+nautra logout ghcr.io
+```
+
+The registry is asked whether it takes the login before it is stored. A
+login is offered to its own registry only, and is kept in
+`~/.nautra/auth.json`, readable by you alone and not encrypted. For one
+command, `NAUTRA_USERNAME` and `NAUTRA_PASSWORD` are used in its place when
+both are set. A registry token works as the password. Docker Hub is named
+`docker.io`.
 
 ## Requirements on Linux
 
@@ -669,10 +703,27 @@ workflow runs the same check against the static binaries it ships.
 
 ## Project status
 
-**Pre-alpha.** What is above works and is covered by `scripts/integration.py`
-on macOS and, in CI, on Linux. WASI 0.3 and its `wasi:http` are still marked
-experimental in wasmtime, and services inherit that. Push and pull are tested against a local
-`registry:2`, and have not yet been verified against public registries.
+**Pre-release.** What is above works and is covered by `scripts/integration.py`
+on macOS and, in CI, on Linux x86-64 and arm64. The command line, the
+Nautrafile, `nautra.toml` and the store on disk are what the next releases
+build on; until 1.0 a release may still change one of them, and
+[CHANGELOG.md](CHANGELOG.md) names each such change.
+
+What has been tried, and how far:
+
+- **Workloads.** The integration suite runs guests written in Almide. Core
+  modules from Go (`GOOS=wasip1`) and Rust (`wasm32-wasip1`), and components
+  from Rust (`wasm32-wasip2`), were run by hand with files, environment,
+  stdin, exit codes and, for the component, sockets.
+- **Registries.** Push and pull are tested in CI against `registry:2`, and
+  logins against a registry that asks for one, directly and through a token.
+  By hand, a public Wasm image was pulled from `ghcr.io` without a login;
+  against Docker Hub, Quay, Amazon ECR Public, `gcr.io`,
+  `mcr.microsoft.com` and `registry.k8s.io` the token exchange and the
+  manifest were tried, up to the refusal of a Linux image. Pushing to a
+  public registry has not been tried yet.
+- **WASI 0.3** and its `wasi:http` are still marked experimental in
+  wasmtime, and services inherit that.
 
 The agent work in [ADR-0002](docs/adr/0002-agents.md) is built. Running on
 hosted agent platforms is [ADR-0003](docs/adr/0003-platforms.md): nautra's
@@ -681,11 +732,14 @@ platforms themselves yet.
 
 Not there yet:
 
-- restart policies and starting runs again after a reboot
+- restart policies and starting runs again after a reboot: a run is started
+  again by hand (`nautra restart`) or by the host's supervisor
 - TLS on a published port, and HTTP/2
 - several workloads together (compose) and networking between them
 - signing, provenance and policy on what may be pulled
-- credential helpers, a compiled-code cache
+- credential helpers: a stored login is a file only its owner reads
+- a compiled-code cache: a binary is compiled each time a run starts
+- releases for macOS on Intel and for Windows
 
 ## Licence
 

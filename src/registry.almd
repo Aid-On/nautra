@@ -4,19 +4,20 @@
 // Nothing a registry returns is trusted by position: every blob is hashed and
 // compared with the digest that named it before it enters the store.
 
-import base64
 import env
 import http
 import json
 import secret
 import url
+import self.credentials
 import self.oci
 import self.reference
 import self.store
 
 // One conversation with one repository. `token` is the Authorization value
-// the registry last accepted, empty until it asks for one.
-type Session = { base: String, origin: String, token: String }
+// the registry last accepted, empty until it asks for one. `registry` is the
+// registry as the image names it: whose login this conversation may use.
+type Session = { base: String, origin: String, token: String, registry: String }
 
 // Plain http only for a registry on this machine; everything else is https.
 fn origin_of(registry: String) -> String = {
@@ -26,10 +27,21 @@ fn origin_of(registry: String) -> String = {
   "${if local_host then "http" else "https"}://${registry}"
 }
 
+// Docker Hub is named `docker.io` and answers at another host, and an image
+// with a one-word name there is kept under `library/`. Both are that one
+// registry's own habits, so they are spelled here and nowhere else: the name
+// a person wrote is still the name the image is stored under.
+local let DOCKER_HUB = ["docker.io", "index.docker.io", "registry-1.docker.io"]
+
+fn endpoint(registry: String, repository: String) -> (String, String) =
+  if list.contains(DOCKER_HUB, registry) then ("registry-1.docker.io", if string.contains(repository, "/") then repository else "library/${repository}")
+  else (registry, repository)
+
 fn session(r: reference.Reference) -> Session! = {
   guard r.registry != "" else err("'${reference.key(r)}' names no registry: write it as REGISTRY/NAME, for example ghcr.io/you/${r.repository}")
-  let origin = origin_of(r.registry)
-  Session { base: "${origin}/v2/${r.repository}", origin: origin, token: "" }
+  let (host, repository) = endpoint(r.registry, r.repository)
+  let origin = origin_of(host)
+  Session { base: "${origin}/v2/${repository}", origin: origin, token: "", registry: r.registry }
 }
 
 // The `key="value"` pairs of a WWW-Authenticate challenge. Values may hold
@@ -47,31 +59,39 @@ fn challenge_params(challenge: String) -> List[(String, String)] = {
   found
 }
 
-// `Basic …` for the credentials in the environment, when there are any.
-local effect fn basic_credentials() -> String? = {
+// `Basic …` for a registry: the login in the environment when there is one,
+// which is this one command's own, and otherwise the login `nautra login`
+// stored for that registry. A stored login is never offered to another
+// registry.
+local effect fn basic_credentials(registry: String) -> String? = {
   let user = env.get("NAUTRA_USERNAME") ?? ""
   match env.secret("NAUTRA_PASSWORD")! {
-    some(password) if user != "" => some("Basic " + base64.encode(bytes.from_string("${user}:${secret.reveal(password)}"))),
-    _ => none,
+    some(password) if user != "" => some("Basic " + credentials.pack(user, secret.reveal(password))),
+    _ => credentials.lookup(registry)! |> option.map((auth) => "Basic ${auth}"),
   }
 }
 
-local fn login_hint() -> String = "set NAUTRA_USERNAME and NAUTRA_PASSWORD (a registry token works as the password)"
+local fn login_hint(registry: String) -> String =
+  "run `nautra login ${registry}`, or set NAUTRA_USERNAME and NAUTRA_PASSWORD (a registry token works as the password)"
+
+// Answers a 401 as the login the registry is known by, when there is one.
+local effect fn authorize(challenge: String, registry: String) -> String =
+  authorize_as(challenge, basic_credentials(registry)!, registry)!
 
 // Answers a 401: a bearer challenge is exchanged for a token at the realm it
-// names, a basic challenge is answered with the credentials directly.
-local effect fn authorize(challenge: String) -> String = {
-  let credentials = basic_credentials()!
+// names, a basic challenge is answered with the login directly.
+local effect fn authorize_as(challenge: String, login: String?, registry: String) -> String = {
   if string.starts_with(string.to_lower(challenge), "basic") then {
-    credentials |> option.to_result("the registry asks for a login: ${login_hint()}")!
+    login |> option.to_result("the registry asks for a login: ${login_hint(registry)}")!
   } else {
     let params = challenge_params(challenge)
     let lookup = (name: String) => (params |> list.find(((k, _)) => k == name) |> option.map(((_, v)) => v)) ?? ""
     guard lookup("realm") != "" else err("the registry refused the request and named no way to authenticate")!
-    let query = url.build_query([("service", lookup("service")), ("scope", lookup("scope"))])
-    let headers = match credentials { some(c) => [("Authorization", c)], none => [] }
+    // What the challenge did not say is left out, not sent empty.
+    let query = url.build_query([("service", lookup("service")), ("scope", lookup("scope"))] |> list.filter(((_, said)) => said != ""))
+    let headers = match login { some(c) => [("Authorization", c)], none => [] }
     let resp = http.send(http.new_request("GET", "${lookup("realm")}?${query}", "", headers))!
-    guard http.status(resp) == 200 else err(if option.is_some(credentials) then "the registry rejected the login (${http.status(resp)})" else "the registry asks for a login: ${login_hint()}")!
+    guard http.status(resp) == 200 else err(if option.is_some(login) then "the registry rejected the login (${http.status(resp)})" else "the registry asks for a login: ${login_hint(registry)}")!
     let doc = json.parse(http.body(resp))!
     let token = value.get_string(doc, "token") ?? value.get_string(doc, "access_token") ?? ""
     guard token != "" else err("the registry's token service returned no token")!
@@ -91,7 +111,7 @@ local effect fn exchange(token: String, method: String, target: String, headers:
 local effect fn send(mut s: Session, method: String, target: String, headers: List[(String, String)], body: Bytes?) -> HttpResponse = {
   let first = exchange(s.token, method, target, headers, body)!
   if http.status(first) != 401 then first else {
-    s.token = authorize(http.header(first, "www-authenticate") ?? "")!
+    s.token = authorize(http.header(first, "www-authenticate") ?? "", s.registry)!
     exchange(s.token, method, target, headers, body)!
   }
 }
@@ -126,8 +146,8 @@ local fn registry_says(resp: HttpResponse) -> String = {
   }
 }
 
-local fn refusal(resp: HttpResponse, what: String) -> String = match http.status(resp) {
-  401 | 403 => "${what}: access denied (${http.status(resp)}); ${login_hint()}",
+local fn refusal(s: Session, resp: HttpResponse, what: String) -> String = match http.status(resp) {
+  401 | 403 => "${what}: access denied (${http.status(resp)}); ${login_hint(s.registry)}",
   404 => "${what}: not found",
   code => "${what}: the registry answered ${code}${registry_says(resp)}",
 }
@@ -136,7 +156,7 @@ local fn refusal(resp: HttpResponse, what: String) -> String = match http.status
 local effect fn pull_blob(mut s: Session, store_dir: String, d: oci.Descriptor) -> Unit = {
   if not store.has_blob(store_dir, d.digest)! then {
     let resp = fetch(s, "${s.base}/blobs/${d.digest}", [])!
-    guard http.status(resp) == 200 else err(refusal(resp, "blob ${d.digest}"))!
+    guard http.status(resp) == 200 else err(refusal(s, resp, "blob ${d.digest}"))!
     let data = http.body_bytes(resp)
     guard store.digest_of(data) == d.digest else err("blob ${d.digest} arrived with different contents; refusing it")!
     let _ = store.put_blob(store_dir, data)!
@@ -147,7 +167,7 @@ local let MANIFEST_TYPES = [oci.MANIFEST, oci.INDEX, oci.DOCKER_MANIFEST, oci.DO
 
 local effect fn get_manifest(mut s: Session, selector: String) -> Bytes = {
   let resp = fetch(s, "${s.base}/manifests/${selector}", MANIFEST_TYPES)!
-  guard http.status(resp) == 200 else err(refusal(resp, "manifest ${selector}"))!
+  guard http.status(resp) == 200 else err(refusal(s, resp, "manifest ${selector}"))!
   let data = http.body_bytes(resp)
   guard not reference.is_digest(selector) or store.digest_of(data) == selector else err("manifest ${selector} arrived with different contents; refusing it")!
   data
@@ -188,15 +208,30 @@ local effect fn push_blob(mut s: Session, store_dir: String, d: oci.Descriptor) 
   let present = send(s, "HEAD", "${s.base}/blobs/${d.digest}", [], none)!
   if http.status(present) == 200 then false else {
     let begun = send(s, "POST", "${s.base}/blobs/uploads/", [("Content-Length", "0")], none)!
-    guard http.status(begun) == 202 else err(refusal(begun, "starting an upload"))!
+    guard http.status(begun) == 202 else err(refusal(s, begun, "starting an upload"))!
     let location = absolute(s, http.header(begun, "location") |> option.to_result("the registry started an upload and named no place for it")!)
     let target = "${location}${if string.contains(location, "?") then "&" else "?"}digest=${url.encode_component(d.digest)}"
     // Reading the blob checks it against its digest before it leaves.
     let data = store.read_blob(store_dir, d.digest)!
     let done = send(s, "PUT", target, [("Content-Type", "application/octet-stream")], some(data))!
-    guard http.status(done) == 201 else err(refusal(done, "uploading blob ${d.digest}"))!
+    guard http.status(done) == 201 else err(refusal(s, done, "uploading blob ${d.digest}"))!
     true
   }
+}
+
+// Whether a registry takes a login: the root of its API is asked for as that
+// login. Nothing is stored here. A registry that asks nobody for a login
+// takes any.
+effect fn check_login(registry: String, user: String, password: String) -> Unit = {
+  let (host, _) = endpoint(registry, "")
+  let root = "${origin_of(host)}/v2/"
+  let first = exchange("", "GET", root, [], none)!
+  let status = if http.status(first) != 401 then http.status(first) else {
+    let token = authorize_as(http.header(first, "www-authenticate") ?? "", some("Basic " + credentials.pack(user, password)), registry)!
+    http.status(exchange(token, "GET", root, [], none)!)
+  }
+  guard status != 401 and status != 403 else err("${registry} rejected the login (${status})")!
+  guard status == 200 else err("${registry} does not answer as a registry: ${status} for ${root}")!
 }
 
 // Pushes a stored image. Returns how many blobs had to be uploaded.
@@ -212,7 +247,7 @@ effect fn push(store_dir: String, r: reference.Reference) -> Int = {
     }
   }
   let done = send(s, "PUT", "${s.base}/manifests/${reference.selector(r)}", [("Content-Type", manifest.mediaType ?? oci.MANIFEST)], some(data))!
-  guard http.status(done) == 201 else err(refusal(done, "publishing the manifest"))!
+  guard http.status(done) == 201 else err(refusal(s, done, "publishing the manifest"))!
   uploaded
 }
 
@@ -233,6 +268,13 @@ test "a challenge is read quote to quote" {
 test "a local name cannot be pushed or pulled" {
   assert(result.is_err(session(reference.parse("hello:v1")!)))
   assert_eq(session(reference.parse("localhost:5000/team/app:v1")!)!.base, "http://localhost:5000/v2/team/app")
+}
+
+test "Docker Hub is spoken to where it answers, and a one-word name is under library" {
+  assert_eq(session(reference.parse("docker.io/you/app:v1")!)!.base, "https://registry-1.docker.io/v2/you/app")
+  assert_eq(session(reference.parse("docker.io/alpine")!)!.base, "https://registry-1.docker.io/v2/library/alpine")
+  assert_eq(session(reference.parse("index.docker.io/you/app")!)!.base, "https://registry-1.docker.io/v2/you/app")
+  assert_eq(session(reference.parse("ghcr.io/app")!)!.base, "https://ghcr.io/v2/app")
 }
 
 test "an index yields its wasm entry" {

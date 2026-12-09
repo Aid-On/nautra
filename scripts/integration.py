@@ -10,6 +10,7 @@ address of a scratch OCI registry on this machine (for example
 `localhost:5057`, from `docker run -d -p 127.0.0.1:5057:5000 registry:2`) to
 also check push and pull.
 """
+import base64
 import hashlib
 import http.server
 import json
@@ -1529,13 +1530,205 @@ def decided_declaration(audit, **fields):
     return any(r.get("kind") == "declaration" and all(r.get(k) == v for k, v in fields.items()) for r in records)
 
 
+def lifecycle_checks(n, wasm):
+    """What is done to a background run after it is started: listed for a
+    script, inspected, signalled, waited for, started again, pruned."""
+    port = free_port()
+    started = n("run", "-d", "--name", "svc", "-p", port, wasm("web"))
+    check("a service starts in the background", started, 0)
+    run_id = started[1].strip()
+
+    def answers():
+        for _ in range(50):
+            if fetch(f"http://127.0.0.1:{port}/")[0]:
+                return True
+            time.sleep(0.1)
+        return False
+
+    expect("it answers", answers())
+    check("ps -q prints only ids", n("ps", "-q"), 0, out=run_id, absent="NAME")
+    listed = [json.loads(line) for line in n("ps", "--json")[1].splitlines()]
+    expect("ps --json is one object to a line", [(r["id"], r["name"], r["status"]) for r in listed] == [(run_id, "svc", "running")], repr(listed))
+    expect("ps --format json is the same", n("ps", "--format", "json")[1] == n("ps", "--json")[1])
+    check("ps has no templates", n("ps", "--format", "{{.ID}}"), 125, err="--format takes only json")
+    check("ps refuses what it does not know", n("ps", "--frob"), 125, err="ps has no option '--frob'")
+    check("inspect shows a run", n("inspect", "svc"), 0, out=f"port      127.0.0.1:{port}")
+    shown = json.loads(n("inspect", "--json", "svc")[1])
+    expect("inspect --json shows the line it was started with", shown["line"] == ["-p", str(port), str(wasm("web"))] and shown["status"] == "running", repr(shown))
+
+    check("restart stops a run and starts it again", n("restart", "svc"), 0, out="svc")
+    expect("it answers again", answers())
+    again = json.loads(n("inspect", "--json", "svc")[1])
+    expect("it is the same run, as another process", again["id"] == run_id and again["pid"] != shown["pid"], repr(again))
+    expect("the log is carried on", n("logs", "svc")[1].count(f"serving on http://127.0.0.1:{port}") == 2, n("logs", "svc")[1])
+    check("logs -n shows the last lines only", n("logs", "-n", "1", "svc"), 0, out="serving on")
+    expect("logs -n 1 is one line", len(n("logs", "-n", "1", "svc")[1].splitlines()) == 1)
+    expect("logs -n 0 is nothing", n("logs", "--tail", "0", "svc")[1] == "")
+    check("start refuses a run that is running", n("start", "svc"), 125, err="is running")
+    check("a run is started again where it was started", n("restart", "svc", cwd="/"), 125, err="start it again from there")
+    check("kill sends a signal", n("kill", "-s", "TERM", "svc"), 0, out="svc")
+    check("wait prints how a run ended", n("wait", "svc"), 0, out="0")
+    check("kill of an ended run fails", n("kill", "svc"), 1, err="is not running")
+    check("an unknown signal is refused", n("kill", "-s", "FROB", "svc"), 125, err="is not a signal")
+    check("start starts an ended run again", n("start", "svc"), 0, out="svc")
+    expect("and it answers", answers())
+    check("kill ends it at once", n("kill", "svc"), 0, out="svc")
+    check("wait says a killed run was stopped", n("wait", "svc"), 0, out="stopped")
+
+    check("a command runs in the background", n("run", "-d", "--name", "once", wasm("hello"), "tide"), 0)
+    check("wait gives its exit code", n("wait", "once"), 0, out="0")
+    check("started again, it runs again", n("start", "once"), 0, out="once")
+    check("and has ended again", n("wait", "once"), 0, out="0")
+    expect("both times are in its log", n("logs", "once")[1].count("hello, tide") == 2, n("logs", "once")[1])
+
+    # A run recorded before the line was kept cannot be started again.
+    record = n.home / "runs" / n("ps", "-a", "-q")[1].split()[-1] / "run.json"
+    kept = json.loads(record.read_text())
+    record.write_text(json.dumps({k: v for k, v in kept.items() if k not in ("line", "cwd")}))
+    check("an older record is still listed", n("ps", "-a"), 0, out=kept["name"])
+    check("an older record cannot be started again", n("start", kept["name"]), 125, err="did not keep its line")
+    record.write_text(json.dumps(kept))
+
+    would = n("prune")
+    check("prune says what would go", would, 0, out="would remove 2 ended runs (")
+    expect("and names each run", "svc" in would[1] and "once" in would[1], would[1])
+    check("and removes nothing yet", n("ps", "-a"), 0, out="once")
+    check("prune -f forgets ended runs", n("prune", "-f"), 0, out="removed 2 ended runs")
+    expect("no run directory is left", not any((n.home / "runs").iterdir()))
+
+
+def store_checks(n, wasm):
+    """Names given side by side are all kept: one nautra changes the index at a time."""
+    check("an image to name", n("build", "-t", "side:v0", wasm("hello")), 0)
+    env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "env": env}
+    tags = [subprocess.Popen([n.binary, "tag", "side:v0", f"side:v{i}"], **quiet) for i in range(1, 17)]
+    builds = [subprocess.Popen([n.binary, "build", "-t", f"built-{name}:v1", str(wasm(name))], **quiet) for name in ("env", "dial", "files", "grow", "upper", "wait")]
+    codes = [p.wait(timeout=60) for p in tags + builds]
+    expect("every one of them succeeded", not any(codes), repr(codes))
+    names = n("images", "-q")[1].split()
+    expect("16 names given at once are all stored", all(f"side:v{i}" in names for i in range(17)), repr(names))
+    expect("6 images built at once are all stored", sum(name.startswith("built-") for name in names) == 6, repr(names))
+    removals = [subprocess.Popen([n.binary, "rmi", name], **quiet) for name in names if name != "side:v0"]
+    expect("every removal succeeded", not any(p.wait(timeout=60) for p in removals))
+    expect("names removed at once are all gone", n("images", "-q")[1].split() == ["side:v0"], n("images", "-q")[1])
+    check("what is left still runs", n("run", "side:v0", "still"), 0, out="hello, still")
+    expect("no lock is left behind", sorted(p.name for p in (n.home / "store").iterdir()) == ["blobs", "index.json", "oci-layout"], repr(list((n.home / "store").iterdir())))
+
+    # A lock left by a nautra that was killed is not waited on for ever. Its
+    # holder is a process that has just ended, so no process has its id.
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone.wait()
+    left = n.home / "store" / "lock"
+    left.mkdir()
+    (left / "pid").write_text(f"{gone.pid}\n")
+    check("a lock whose holder is gone is taken over", n("tag", "side:v0", "side:v1"), 0, out="side:v1")
+    expect("and let go of", not left.exists())
+
+    listed = [json.loads(line) for line in n("images", "--json")[1].splitlines()]
+    expect("images --json is one object to a line", [i["name"] for i in listed] == ["side:v0", "side:v1"] and all(i["digest"].startswith("sha256:") and i["kind"] == "module" for i in listed), repr(listed))
+    check("images refuses what it does not know", n("images", "--frob"), 125, err="images has no option")
+    check("images takes no name", n("images", "side:v0"), 125, err="takes no name")
+    check("the noun may come first", n("image", "ls", "-q"), 0, out="side:v0\nside:v1")
+    shown = json.loads(n("inspect", "--json", "side:v0")[1])
+    expect("inspect --json describes an image", shown["name"] == "side:v0" and shown["kind"] == "module" and shown["reach"] == [], repr(shown))
+    check("inspect names what it looked for", n("inspect", "nowhere"), 125, err="nothing to inspect named 'nowhere'")
+    check("rmi removes the rest", n("rmi", "side:v0", "side:v1"), 0)
+    check("prune finds nothing more to remove", n("prune"), 0, out="0 unused blobs")
+
+
+def login_checks(n, work):
+    """A login is stored for one registry, after that registry took it, in a
+    file only its owner reads, and is offered to no other registry."""
+    auth = n.home / "auth.json"
+    source = WASM / "hello.wasm"
+    for bearer in (False, True):
+        how = "a token" if bearer else "a login"
+        heard, elsewhere_heard = [], []
+        registry, _ = scratch_registry(login=("tide", "p:ss word"), bearer=bearer, seen=heard)
+        other, _ = scratch_registry(seen=elsewhere_heard)
+        name = f"{registry}/team/hello:v1"
+        check(f"build for a registry that asks for {how}", n("build", "-t", name, source), 0)
+        check(f"push without a login is refused ({how})", n("push", name), 125, err=f"nautra login {registry}")
+        check(f"a wrong password is refused ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="wrong\n"), 125, err="rejected the login")
+        expect(f"and is not stored ({how})", not auth.exists() or registry not in auth.read_text())
+        check(f"login ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out=f"logged in to {registry} as tide")
+        expect("the logins are readable by their owner alone", auth.stat().st_mode & 0o777 == 0o600, oct(auth.stat().st_mode))
+        expect("a login is kept under its registry", list(json.loads(auth.read_text())["auths"]) == [registry], auth.read_text())
+        check(f"push as the stored login ({how})", n("push", name), 0, out=name)
+        check(f"another home has no login ({how})", n("pull", name, home=work / f"no-login-{bearer}"), 125, err="nautra login")
+        check(f"the image is removed here ({how})", n("rmi", name), 0)
+        check(f"run pulls it as the stored login ({how})", n("run", name, "login"), 0, out="hello, login", err="pulling")
+
+        # The login belongs to the registry it was stored for.
+        check("another registry is spoken to", n("build", "-t", f"{other}/team/hello:v1", source), 0)
+        check("a push to another registry succeeds", n("push", f"{other}/team/hello:v1"), 0)
+        expect("the other registry was offered nothing", elsewhere_heard == [], repr(elsewhere_heard))
+
+        # The environment's login is one command's own, and comes first.
+        check(f"the environment's login is used in place of the stored one ({how})", n("pull", name, env={"NAUTRA_USERNAME": "tide", "NAUTRA_PASSWORD": "stale"}), 125, err="rejected the login" if bearer else "access denied")
+        check(f"logout ({how})", n("logout", registry), 0, out=f"logged out of {registry}")
+        expect("the login is gone from the file", json.loads(auth.read_text())["auths"] == {}, auth.read_text())
+        check(f"after logout the registry refuses again ({how})", n("pull", name), 125, err="nautra login")
+        check(f"logout of nothing fails ({how})", n("logout", registry), 1, err="no login for")
+        n("rmi", name, f"{other}/team/hello:v1")
+
+    open_registry, _ = scratch_registry()
+    check("a registry that asks nobody takes any login", n("login", "-u", "anyone", open_registry, env={"NAUTRA_PASSWORD": "x"}), 0, out="logged in to")
+    check("logout of it", n("logout", open_registry), 0)
+    check("login needs a registry", n("login"), 125, err="login needs a registry")
+    check("login takes a host, not a URL", n("login", "-u", "tide", "https://ghcr.io", stdin="x"), 125, err="is not a registry")
+    check("login needs a user", n("login", "ghcr.io", stdin="x"), 125, err="login needs a user")
+    check("a password is not taken from the command line", n("login", "-u", "tide", "-p", "secret", "ghcr.io"), 125, err="login has no option '-p'")
+    check("login needs a password", n("login", "-u", "tide", "ghcr.io"), 125, err="--password-stdin")
+
+
+def documentation_checks(n):
+    """The reference says what the binary says: each command's page shows the
+    usage `nautra help COMMAND` prints, every command has a page, and every
+    link between the pages leads somewhere."""
+    docs = ROOT / "docs"
+    cli = docs / "reference" / "cli"
+    listed = set(re.findall(r"^  ([a-z]+) ", n("help")[1].split("A workload starts")[0], re.M))
+    paged = {page.stem for page in cli.glob("*.md")} - {"README"}
+    expect("every command the overview lists has a page, and no page is of a command that is gone", listed == paged, f"listed only: {sorted(listed - paged)}; paged only: {sorted(paged - listed)}")
+    stale = []
+    for command in sorted(paged):
+        shown = re.search(r"## Usage\n\n```text\n(.*?)\n```", (cli / f"{command}.md").read_text(), re.S)
+        if shown is None or shown.group(1) != n("help", command)[1].strip("\n"):
+            stale.append(command)
+    expect("each command's page shows its usage as nautra prints it", not stale, f"differs for: {stale}")
+
+    def anchors(page):
+        """The anchors a page's headings get, as GitHub makes them."""
+        titles = re.findall(r"^#+ (.*)$", re.sub(r"```.*?```", "", page.read_text(), flags=re.S), re.M)
+        return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles}
+
+    broken = []
+    pages = [*docs.rglob("*.md"), ROOT / "README.md"]
+    for page in pages:
+        text = re.sub(r"```.*?```", "", page.read_text(), flags=re.S)
+        for target, _, anchor in (link.partition("#") for link in re.findall(r"\]\(([^)\s]+)\)", text)):
+            if re.match(r"[a-z]+:", target):
+                continue
+            there = (page.parent / target).resolve() if target else page
+            if not there.exists() or (anchor and there.suffix == ".md" and anchor not in anchors(there)):
+                broken.append(f"{page.relative_to(ROOT)} -> {target}#{anchor}")
+    expect("every link between the documentation's pages leads somewhere", not broken, "; ".join(broken))
+
+
 def run_checks(n, work):
     wasm = lambda name: WASM / f"{name}.wasm"
+    documentation_checks(n)
 
     check("version", n("version"), 0, out="nautra ")
     check("help lists run", n("help"), 0, out="run [grants]")
     check("unknown command is refused", n("frob"), 125, err="unknown command")
-    check("--help after a command shows the usage", n("build", "--help"), 0, out="run [grants]")
+    check("--help after a command shows that command's usage", n("build", "--help"), 0, out="Usage: nautra build", absent="run [grants]")
+    check("help with a command shows the same", n("help", "build"), 0, out="Usage: nautra build")
+    check("--help anywhere after a command asks for its usage", n("logs", "web", "--help"), 0, out="Usage: nautra logs")
+    check("help has nothing for what is not a command", n("help", "frob"), 125, err="unknown command 'frob'")
+    check("a command of the container tools is answered with what there is", n("exec", "web", "sh"), 125, err="there is no 'exec' here")
     check("--help among run's options shows the usage", n("run", "--timeout", "3s", "--help"), 0, out="run [grants]")
 
     # A file runs as it is, with the guest's own arguments and exit code.
@@ -1543,11 +1736,17 @@ def run_checks(n, work):
     check("run a WASI 0.2 component", n("run", WASM / "motd.component.wasm"), 0, out="the tide is in")
     check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
     check("unknown option is refused", n("run", "--privileged", wasm("hello")), 125, err="unknown option")
+    check("an option of the container tools is answered with what there is", n("run", "-it", wasm("hello")), 125, err="-i gives it this terminal's stdin")
+    check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="published with -p PORT")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")
 
     # Environment: empty unless granted; the host's variables do not leak.
     check("environment starts empty", n("run", wasm("env"), env={"HOST_SECRET": "x"}), 0, out="(no environment)", absent="HOST_SECRET")
     check("environment is granted by name", n("run", "-e", "A=1", "-e", "TOKEN", "-e", "ABSENT", wasm("env"), env={"TOKEN": "abc"}), 0, out="A=1\nTOKEN=abc")
+    (work / "env.list").write_text("# what the workload is given\nA=1\n\nB=two words\nTOKEN\nABSENT\n")
+    check("--env-file is one -e to a line", n("run", "--env-file", work / "env.list", "-e", "C=3", wasm("env"), env={"TOKEN": "abc"}), 0, out="A=1\nB=two words\nC=3\nTOKEN=abc", absent="ABSENT")
+    check("--env-file=FILE is the same", n("run", f"--env-file={work / 'env.list'}", wasm("env")), 0, out="A=1\nB=two words")
+    check("a missing --env-file is refused", n("run", "--env-file", work / "absent.list", wasm("env")), 125, err="cannot read --env-file")
 
     # Files: nothing without a mount, reads only under :ro, no way out of it.
     data = work / "data"
@@ -1642,6 +1841,10 @@ def run_checks(n, work):
     compose_checks(n, wasm, work)
     background_checks(n, wasm)
     declared_checks(n, wasm, work)
+    # Each of these counts what is in a home, so each has one of its own.
+    lifecycle_checks(Nautra(n.binary, work / "home-runs"), wasm)
+    store_checks(Nautra(n.binary, work / "home-store"), wasm)
+    login_checks(Nautra(n.binary, work / "home-logins"), work)
 
     # Images: build, name, inspect, remove.
     (work / "files.wasm").write_bytes(wasm("files").read_bytes())
@@ -1707,10 +1910,17 @@ def with_custom_section(module, payload):
     return module + b"\x00" + uleb(len(content)) + content
 
 
-def scratch_registry():
+def scratch_registry(login=None, bearer=False, seen=None):
     """An OCI registry in memory on loopback, enough for push and pull. It keeps
-    every blob exactly as it arrived and does not check it, so the test can."""
+    every blob exactly as it arrived and does not check it, so the test can.
+
+    With `login`, a (user, password) pair, it answers nobody else: directly
+    (a Basic challenge), or with `bearer` through a token it hands out at
+    /token to whoever presents the login. Every Authorization header that
+    arrives is appended to `seen`."""
     blobs, manifests = {}, {}
+    basic = "Basic " + base64.b64encode(":".join(login).encode()).decode() if login else None
+    token = "Bearer scratch-" + hashlib.sha256(repr(login).encode()).hexdigest()[:16]
 
     class Registry(http.server.BaseHTTPRequestHandler):
         def body(self):
@@ -1737,6 +1947,21 @@ def scratch_registry():
 
         def route(self):
             path, _, query = self.path.partition("?")
+            said = self.headers.get("Authorization")
+            if seen is not None and said:
+                seen.append(said)
+            if login and bearer and path == "/token":
+                self.body()
+                if said != basic:
+                    return self.reply(401, b'{"errors":[{"code":"UNAUTHORIZED","message":"wrong login"}]}')
+                return self.reply(200, json.dumps({"token": token.split(" ", 1)[1]}).encode())
+            if login and said != (token if bearer else basic):
+                self.body()
+                here = f"http://{self.headers.get('Host')}"
+                challenge = f'Bearer realm="{here}/token",service="scratch"' if bearer else 'Basic realm="scratch"'
+                return self.reply(401, headers=[("WWW-Authenticate", challenge)])
+            if path == "/v2/":
+                return self.reply(200, b"{}")
             match = re.fullmatch(r"/v2/(.+)/(blobs|manifests)/(.*)", path)
             if not match:
                 return self.reply(404)

@@ -18,6 +18,11 @@ import random
 import hex
 import self.store
 
+//
+// `line` is what the run's process was started with, after `run --run-id ID`,
+// and `cwd` the directory it was started in: what `start` and `restart` need
+// to start it again as it was. A record written before they were kept has
+// neither, and such a run cannot be started again.
 type Run: Codec = {
   id: String,
   name: String,
@@ -27,6 +32,8 @@ type Run: Codec = {
   started: String,
   publish: String,
   args: List[String],
+  line: List[String]?,
+  cwd: String?,
 }
 
 effect fn root() -> String = path.join(store.home()!, "runs")
@@ -76,6 +83,44 @@ effect fn record_exit(id: String, code: Int) -> Unit = fs.write_text(path.join(d
 effect fn status(r: Run) -> String = match exit_code(r.id)! {
   some(code) => "exited (${code})",
   none => if alive(r)! then "running" else "stopped",
+}
+
+// Forgets how the last time ended, before the run is started again.
+effect fn clear_exit(id: String) -> Unit = {
+  let file = path.join(dir(id)!, "exit")
+  if fs.exists(file) then fs.remove(file)!
+}
+
+// A signal by its name, with or without `SIG`, or by its number. Only the
+// names every system numbers alike are known; any other is written as its
+// number.
+fn signal(text: String) -> Int! = {
+  let upper = string.to_upper(text)
+  match string.strip_prefix(upper, "SIG") ?? upper {
+    "HUP" => ok(1),
+    "INT" => ok(2),
+    "QUIT" => ok(3),
+    "KILL" => ok(9),
+    "TERM" => ok(15),
+    other => match int.parse(other) {
+      ok(n) if n >= 1 and n <= 64 => ok(n),
+      _ => err("'${text}' is not a signal: use KILL, TERM, INT, HUP, QUIT, or a number"),
+    },
+  }
+}
+
+// Sends a run a signal. Returns false when it was not running.
+effect fn send(r: Run, number: Int) -> Bool =
+  if not alive(r)! then false else {
+    let _ = process.kill(r.pid, number)
+    true
+  }
+
+// Waits until a run has ended.
+effect fn await_end(r: Run) -> Unit = {
+  while alive(r)! {
+    env.sleep_ms(100)
+  }
 }
 
 // A run by its name, its id, or the start of its id when that is enough to
@@ -149,6 +194,24 @@ test "the background process is started without the background options" {
 }
 
 test "a run record roundtrips" {
-  let r = Run { id: "0123456789ab", name: "web", image: "web:v1", pid: 42, born: "Sun Nov 15 12:00:00 2026", started: "2026-11-15T03:00:00Z", publish: "127.0.0.1:8080", args: ["a"] }
+  let r = Run { id: "0123456789ab", name: "web", image: "web:v1", pid: 42, born: "Sun Nov 15 12:00:00 2026", started: "2026-11-15T03:00:00Z", publish: "127.0.0.1:8080", args: ["a"], line: some(["-p", "8080", "web:v1", "a"]), cwd: some("/srv") }
   assert_eq(Run.decode(Run.encode(r)), ok(r))
+}
+
+test "a record from before the line was kept is still read" {
+  let old = json.parse("{\"id\":\"0123456789ab\",\"name\":\"web\",\"image\":\"web:v1\",\"pid\":42,\"born\":\"b\",\"started\":\"s\",\"publish\":\"\",\"args\":[]}")!
+  let r = Run.decode(old)!
+  assert_eq(r.name, "web")
+  assert_eq(r.line, none)
+  assert_eq(r.cwd, none)
+}
+
+test "a signal is a name every system numbers alike, or a number" {
+  assert_eq(signal("KILL"), ok(9))
+  assert_eq(signal("sigterm"), ok(15))
+  assert_eq(signal("SIGINT"), ok(2))
+  assert_eq(signal("9"), ok(9))
+  assert(result.is_err(signal("USR1")))
+  assert(result.is_err(signal("0")))
+  assert(result.is_err(signal("")))
 }

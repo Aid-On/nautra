@@ -23,13 +23,14 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 | `src/store.almd` | the local store, an OCI image layout |
 | `src/image.almd` | Nautrafile, building an image, what an image asks for |
 | `src/registry.almd` | OCI Distribution: pull, push, authentication |
+| `src/credentials.almd` | registry logins: `auth.json`, one login to a registry, written readable by its owner alone |
 | `src/compose.almd` | `nautra.toml`: a workload and its tools, read into `run` options; or, with `[mcp]`, tools published with no workload; `[invoke]`, a workload run once per request, as CGI with `cgi = true` |
 | `src/native.almd` | a native tool or check: nautra's grants turned into one request to Porta's sandbox (`porta_sandbox`, a dependency), and the hidden `__native` entry that applies it |
 | `src/auth.almd` | `--auth`: what a scheme is — the question it is asked about a request and the answer it gives |
 | `src/authenticator.almd` | the schemes there are, a grant resolved by its scheme, and the hidden `__auth` entry that answers the engine |
 | `src/auth_sigv4.almd` | the `sigv4` scheme: its words, the host's credentials, what is signed (the signing is the `sigv4` library, a dependency). The only file that knows AWS |
 | `src/declaration.almd` | the permissions an Almide artifact declares (`almide.permissions`, ADR-0005): read, checked against the binary's imports, shown, and compared with a run's grants |
-| `src/runs.almd` | background runs: the record, the log, stop and remove |
+| `src/runs.almd` | background runs: the record (with the line a run is started again with), the log, signals, stop and remove |
 | `src/engine.almd` | every `@extern` into the native side |
 | `native/engine.rs` | one run applied to wasmtime; the guest's view of the host, built from the request |
 | `native/engine/outbound.rs` | outbound `wasi:http`: destinations, secrets, requests authenticated as the host, the audit record |
@@ -44,6 +45,10 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
 | `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
 | `examples/` | guest programs in Almide, built to `target/wasm` |
+| `docs/` | the documentation: `get-started/`, `guides/`, `manuals/`, `reference/` (one page per command in `reference/cli/`), and the ADRs |
+| `site/` | the documentation as a site (Astro Starlight, as Almide's is), published to <https://aid-on.github.io/nautra/> by `.github/workflows/docs.yml`. It holds no page but the front page: `site/scripts/sync-docs.mjs` copies the pages from `docs/` at build time, turning each first line into a title and each link between `.md` files into a route |
+| `scripts/install.sh` | installs a release: the archive for this machine, checked against the release's checksum list |
+| `CHANGELOG.md` | what a person using nautra would notice, newest first |
 
 ## Build and verify
 
@@ -57,6 +62,18 @@ bash scripts/install-almide.sh                          # pinned compiler -> .to
 bash scripts/build-examples.sh
 python3 scripts/integration.py target/nautra
 ```
+
+The documentation site needs Node 22.23.4 or newer, and is built from
+`docs/`:
+
+```bash
+cd site && npm ci && npm run build        # -> site/dist; `npm run dev` to read it while writing
+```
+
+A page is written in `docs/`, never in `site/src/content/docs/`, which the
+build overwrites. It starts with a `# Title` line and links to other pages
+by their `.md` files, so that it reads on GitHub as it is. A new page is
+also given a place in the sidebar of `site/astro.config.mjs`.
 
 Push and pull are checked only when a scratch registry is named:
 
@@ -102,6 +119,19 @@ about twice as slowly. CI builds the same way.
   copied here; an entry the sandbox cannot hold to its words is refused,
   never run more openly. Nothing Wasm may come to need it.
 - A name without a registry is never sent anywhere.
+- A stored registry login is offered to the registry it was stored for and
+  to no other, is stored only after that registry took it, and is in a file
+  only its owner reads. A password is never read from the command line.
+- The store's index is changed by one nautra at a time (`store.lock`), and a
+  name is given only to an image whose blobs are all there.
+- A word that looks like an option and is not one is refused, never passed
+  over; an option or a command of the container tools that has nothing to
+  stand for here is answered with what there is instead (`grants.elsewhere`,
+  `help.elsewhere`).
+- The documentation says what the binary says. Each page of
+  `docs/reference/cli/` opens with the usage `nautra help COMMAND` prints,
+  and `scripts/integration.py` holds it to that; a change to a command
+  changes its usage in `src/help.almd`, its page, and `CHANGELOG.md`.
 - Tools and agents are never published beyond loopback without the file
   saying who may call: a token, or `open = true`.
 - An exchange a record shows as begun and not ended is never repeated.

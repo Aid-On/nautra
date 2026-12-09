@@ -4,6 +4,7 @@
 //   <home>/store/oci-layout
 //   <home>/store/index.json            one descriptor per stored name
 //   <home>/store/blobs/sha256/<hex>    manifests, configs and Wasm binaries
+//   <home>/store/lock/                 held by the one nautra changing the index
 //
 // Blobs are named by their own digest, and a blob is checked against its name
 // every time it is read, so what runs is what the digest says.
@@ -45,9 +46,76 @@ effect fn open() -> String = {
     fs.write_text(path.join(store, "oci-layout"), "{\"imageLayoutVersion\":\"1.0.0\"}\n")!
   }
   if not fs.exists(index_path(store)) then {
-    write_index(store, oci.Index { schemaVersion: 2, mediaType: some(oci.INDEX), manifests: [] })!
+    // Two first runs side by side: the one that comes second finds the index
+    // the first wrote, and leaves it and whatever was named since.
+    let held = lock(store)!
+    let done: Result[Unit, String] = if fs.exists(index_path(store)) then ok(()) else write_index(store, oci.Index { schemaVersion: 2, mediaType: some(oci.INDEX), manifests: [] })
+    let _ = unlock(held)
+    done!
   }
   store
+}
+
+// How long a nautra waits for another to finish changing the index. A change
+// is a read and a write of one small file, so a wait this long means the
+// other one is gone.
+local let LOCK_WAIT_MS = 10000
+
+// The index is read, changed and written back, so of two nautras doing that
+// side by side one would lose the other's name. Only one changes it at a
+// time: it holds the lock, a directory moved into place. A move onto a
+// directory that holds something is refused by the system, so of any number
+// that try at once exactly one succeeds, and the rest try again.
+//
+// Returns the lock's path, for `unlock`.
+local effect fn lock(store: String) -> String = {
+  let target = path.join(store, "lock")
+  let mine = "${target}.${process.pid()}"
+  fs.mkdir_p(mine)!
+  fs.write_text(path.join(mine, "pid"), "${process.pid()}\n")!
+  var waited = 0
+  var held = false
+  while not held {
+    match fs.rename(mine, target) {
+      ok(_) => { held = true },
+      err(_) => {
+        // Whoever holds it may have been killed while it did. A holder that
+        // is no longer a process is moved aside, by one of those waiting.
+        if waited % 500 == 0 and not holder_alive(target)! then {
+          let aside = "${target}.left-${process.pid()}"
+          if result.is_ok(fs.rename(target, aside)) then {
+            let _ = fs.remove_all(aside)
+          }
+        }
+        if waited >= LOCK_WAIT_MS then {
+          let _ = fs.remove_all(mine)
+          err("the image store is held by another nautra, which has not let go of it in ${LOCK_WAIT_MS / 1000} seconds; if none is running, remove ${target}")!
+        }
+        env.sleep_ms(10)
+        waited = waited + 10
+      },
+    }
+  }
+  target
+}
+
+// Whether the process that wrote the lock is still there. A lock that cannot
+// be read is one being taken or let go at this moment, so it counts as held.
+local effect fn holder_alive(target: String) -> Bool =
+  match fs.read_text(path.join(target, "pid")) {
+    ok(text) => match int.parse(string.trim(text)) {
+      ok(pid) => result.is_ok(process.kill(pid, 0)),
+      err(_) => true,
+    },
+    err(_) => true,
+  }
+
+// Lets go in one step, so the lock is never seen empty and half removed.
+local effect fn unlock(target: String) -> Unit = {
+  let aside = "${target}.done-${process.pid()}"
+  if result.is_ok(fs.rename(target, aside)) then {
+    let _ = fs.remove_all(aside)
+  }
 }
 
 effect fn read_index(store: String) -> oci.Index =
@@ -91,6 +159,22 @@ effect fn resolve(store: String, key: String) -> oci.Descriptor? =
 
 // Points a name at a manifest, replacing whatever it pointed at before.
 effect fn set_ref(store: String, key: String, manifest: oci.Descriptor) -> Unit = {
+  let held = lock(store)!
+  let done: Result[Unit, String] = point(store, key, manifest)
+  let _ = unlock(held)
+  done!
+}
+
+// A blob nothing names is removed by the next `prune`, and one may have run
+// in another nautra since this image's blobs were written. A name is given
+// only to an image that is all here.
+local effect fn point(store: String, key: String, manifest: oci.Descriptor) -> Unit = {
+  let gone = "was removed from the store by another nautra while this one ran; run this again"
+  guard has_blob(store, manifest.digest)! else err("${key}: its manifest ${gone}")!
+  let m = read_manifest(store, manifest.digest)!
+  for blob in [m.config] + m.layers {
+    guard has_blob(store, blob.digest)! else err("${key}: blob ${blob.digest} ${gone}")!
+  }
   let index = read_index(store)!
   let tagged = { ...manifest, annotations: some(value.object([(oci.REF_NAME, value.string(key))])) }
   let others = index.manifests |> list.filter((d) => named(d) != key)
@@ -99,6 +183,13 @@ effect fn set_ref(store: String, key: String, manifest: oci.Descriptor) -> Unit 
 
 // Removes a name. Returns false when nothing was stored under it.
 effect fn remove_ref(store: String, key: String) -> Bool = {
+  let held = lock(store)!
+  let done: Result[Bool, String] = unpoint(store, key)
+  let _ = unlock(held)
+  done!
+}
+
+local effect fn unpoint(store: String, key: String) -> Bool = {
   let index = read_index(store)!
   let others = index.manifests |> list.filter((d) => named(d) != key)
   if list.len(others) == list.len(index.manifests) then false else {
@@ -110,8 +201,39 @@ effect fn remove_ref(store: String, key: String) -> Bool = {
 effect fn read_manifest(store: String, digest: String) -> oci.Manifest =
   oci.parse_manifest(bytes.to_string_lossy(read_blob(store, digest)!))!
 
-// Deletes every blob no stored name reaches. Returns how many went.
+// Deletes every blob no stored name reaches. Returns how many went. The
+// index is held still meanwhile, so a name given at the same moment is either
+// seen here or given after, when `point` looks for its blobs.
 effect fn prune(store: String) -> Int = {
+  let held = lock(store)!
+  let done: Result[Int, String] = sweep(store)
+  let _ = unlock(held)
+  done!
+}
+
+local effect fn sweep(store: String) -> Int = {
+  let dir = path.join(path.join(store, "blobs"), "sha256")
+  let gone = unreached(store)!
+  for file in gone {
+    fs.remove(path.join(dir, file))!
+  }
+  list.len(gone)
+}
+
+// A blob being written is a file beside its place, named after the process
+// writing it (`write_atomic`). It is not anyone's to remove while that
+// process is there.
+local effect fn being_written(file: String) -> Bool = match string.split_once(file, ".tmp-") {
+  some((_, pid)) => match int.parse(pid) {
+    ok(n) => result.is_ok(process.kill(n, 0)),
+    err(_) => false,
+  },
+  none => false,
+}
+
+// The files among the blobs that no stored name reaches: what `prune`
+// removes.
+effect fn unreached(store: String) -> List[String] = {
   var live: List[String] = []
   for d in read_index(store)!.manifests {
     live = live + [d.digest]
@@ -121,13 +243,11 @@ effect fn prune(store: String) -> Int = {
       err(_) => (),
     }
   }
-  let dir = path.join(path.join(store, "blobs"), "sha256")
-  var removed = 0
-  for file in fs.list_dir(dir)! {
-    if not list.contains(live, "sha256:${file}") then {
-      fs.remove(path.join(dir, file))!
-      removed = removed + 1
+  var found: List[String] = []
+  for file in fs.list_dir(path.join(path.join(store, "blobs"), "sha256"))! {
+    if not list.contains(live, "sha256:${file}") and not being_written(file)! then {
+      found = found + [file]
     }
   }
-  removed
+  found
 }

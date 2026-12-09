@@ -1,7 +1,7 @@
 # Contributing
 
-Nautra is pre-alpha. Open an issue before sending anything larger than a small
-fix, and read [docs/adr/0001-foundations.md](docs/adr/0001-foundations.md)
+Nautra is a pre-release. Open an issue before sending anything larger than a
+small fix, and read [docs/adr/0001-foundations.md](docs/adr/0001-foundations.md)
 first: it records the decisions a change has to fit.
 
 ## Build and test
@@ -17,7 +17,18 @@ python3 scripts/integration.py target/nautra
 ```
 
 A change in behaviour comes with a check in `scripts/integration.py` or a
-`test` block beside the code.
+`test` block beside the code, a line in [CHANGELOG.md](CHANGELOG.md) when a
+person using nautra would notice it, and the page of [docs/](docs/README.md)
+that describes it. The integration suite holds each command's page in
+`docs/reference/cli/` to the usage `nautra help COMMAND` prints, and every
+link between the pages to a page that is there.
+
+The pages are published at <https://aid-on.github.io/nautra/> from `docs/`.
+To read them as the site shows them, with Node 22.23.4 or newer:
+
+```bash
+cd site && npm ci && npm run dev
+```
 
 ## Licence of contributions
 
