@@ -743,10 +743,13 @@ local effect fn ready(request: Value, given: String?) -> Ready = {
   audit.open(audit_path)!
   let opened = journal.open(request)!
   let tools = tools_of(request)!
-  var dirs: List[wasmhost.GuestDir] = []
+  var dirs: List[fs.Preopen] = []
   for mount in value.get_array(request, "mounts") ?? [] {
     match (value.get_string(mount, "host"), value.get_string(mount, "guest")) {
-      (some(host), some(guest)) => { dirs = dirs + [wasmhost.GuestDir { host: host, guest: guest, readonly: value.get_bool(mount, "readonly") ?? false }] },
+      (some(host), some(guest)) => {
+        let dir = if value.get_bool(mount, "readonly") ?? false then fs.preopen_read(host, guest)! else fs.preopen_write(host, guest)!
+        dirs = dirs + [dir]
+      },
       _ => err("a mount needs a host and a guest path")!,
     }
   }
