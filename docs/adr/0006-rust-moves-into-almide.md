@@ -71,15 +71,18 @@ it is merged only when its CI passes on that release.
 3. **Hosting wasm, a run that ends.** The wasm host module: compile, link,
    run a command under limits and a deadline, with the guest's sockets, its
    name lookups and its outgoing `wasi:http` decided by Almide functions the
-   module calls, as `http.serve` calls its handler. Nautra loses `nt_run`
-   and, with it, the engine core, `lookup.rs`, `resolve.rs`, `outbound.rs`,
-   `journal.rs`, `tools.rs`, `native.rs` and `auth.rs`; the policy they
-   hold becomes Almide. The answering copy of ADR-0004 §4 is no longer
-   needed.
+   module calls, as an `http.serve` handler is called. A run that ends is
+   then applied in Almide: Nautra loses `nt_run` and `journal.rs`, and the
+   policy of a run, with its record, its tools and `--auth`, is Almide. A
+   run that serves still applies the same policy through `nt_serve`, so the
+   engine core, `lookup.rs`, `resolve.rs`, `outbound.rs`, `tools.rs`,
+   `native.rs` and `auth.rs` stay until stage 4 moves serving.
 4. **Serving.** Prepared guests on the pooling allocator, a `wasi:http`
    component served on an address, and `/invocations` and `/mcp` served by
    Almide's HTTP server. Nautra loses `nt_serve`, `serve.rs` and
-   `invoke.rs`.
+   `invoke.rs`, and with them the engine core, `lookup.rs`, `resolve.rs`,
+   `outbound.rs`, `tools.rs`, `native.rs` and `auth.rs`. The answering copy
+   of ADR-0004 §4 is no longer needed.
 5. **Process 1.** The Linux modules for the first process and for setting up
    a system. Nautra loses `nt_init` and `init.rs`. `native/` is then empty,
    and `[permissions] native` names Porta's sandbox alone.
