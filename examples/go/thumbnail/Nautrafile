@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/go/thumbnail.wasm"
+description = "Scale a PNG, JPEG or GIF down to fit a square: thumbnail /in/A.png /out/A.png [SIDE]"
+
+[wants]
+mounts = ["/in", "/out"]

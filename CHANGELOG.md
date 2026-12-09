@@ -38,6 +38,12 @@ Releases before this file was started are described on the
 - `nautra help COMMAND`, and a usage of its own for every command.
 - `scripts/install.sh`: installs a release for this machine after checking
   it against the release's checksum list.
+- Examples in Go and Rust under [`examples/`](examples/README.md): a filter,
+  a file converter, an embedded key-value database, SQL over CSV files, an
+  HTTP service that keeps its state in one directory, and three tools
+  published over MCP. Each has a README with the run line it needs, and the
+  integration suite runs every one. `bash scripts/build-examples.sh go rust`
+  builds them.
 - Documentation, in [docs/](docs/README.md).
 
 ### Changed

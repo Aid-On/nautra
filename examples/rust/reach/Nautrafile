@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/rust/reach.wasm"
+description = "Says what this run can reach: reach [PATH | HOST:PORT]..."

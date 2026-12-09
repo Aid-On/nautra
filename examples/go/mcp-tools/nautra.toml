@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: Apache-2.0
+# Three tools written in Go, published as one MCP server. From the repository
+# root:
+#
+#   bash scripts/build-examples.sh go
+#   export MCP_TOKEN="$(openssl rand -hex 16)"
+#   nautra run -f examples/go/mcp-tools/nautra.toml
+#
+# Each tool is started fresh for every call, with the grants written under
+# its own name and no others.
+
+[mcp]
+listen = "8000"                 # this machine only
+token = "MCP_TOKEN"             # the host variable holding the bearer token a caller must send
+audit = "calls.jsonl"           # every call, and everything a tool was refused
+
+[tools.csv_rows]
+image = "../../../target/wasm/go/csv_rows.wasm"
+description = "Rows of a CSV file as JSON objects. `where` keeps the rows whose named columns have the given values."
+input = { type = "object", properties = { file = { type = "string" }, where = { type = "object", additionalProperties = { type = "string" } }, limit = { type = "integer", minimum = 1 } }, required = ["file"], additionalProperties = false }
+mounts = ["data:/data:ro"]      # it reads the data and cannot change it
+
+[tools.add_note]
+image = "../../../target/wasm/go/add_note.wasm"
+description = "Add one line to the notes."
+input = { type = "object", properties = { text = { type = "string" } }, required = ["text"], additionalProperties = false }
+mounts = ["notes:/notes"]       # the only tool that may write, and only here
+max_calls = 20
+
+[tools.sha256]
+image = "../../../target/wasm/go/sha256.wasm"
+description = "The SHA-256 digest of a text, in hexadecimal."
+input = { type = "object", properties = { text = { type = "string" } }, required = ["text"], additionalProperties = false }

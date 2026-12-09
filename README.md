@@ -63,6 +63,9 @@ rest: a [quick start](docs/get-started/quickstart.md), a page for people
 [coming from Docker](docs/guides/coming-from-docker.md), how to
 [build a workload](docs/guides/workloads.md) in Go or Rust, and a
 [reference](docs/reference/cli/README.md) for every command and file.
+[examples/](examples/README.md) has programs in Go and Rust to run and
+read: a filter, a file converter, two embedded databases, an HTTP service,
+and tools for an agent.
 
 ## Quick start
 

@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "sql"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# A SQL engine in pure Rust, with the one storage this example uses: a
+# directory of CSV files.
+gluesql = { version = "0.21", default-features = false, features = ["gluesql-csv-storage"] }
+
+# A smaller binary starts sooner: nautra compiles it each time it runs.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/rust/kv.wasm"
+description = "Keys and values in an embedded database under /data: kv set KEY VALUE | get KEY | del KEY | list [PREFIX]"
+
+[wants]
+mounts = ["/data"]

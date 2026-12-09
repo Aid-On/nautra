@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "notes-api"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# A service is a library: it exports a handler and has no main.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# The WASI 0.2 interfaces, wasi:http among them.
+wasi = "0.14"
+
+[profile.release]
+opt-level = "s"
+strip = true

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "kv"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+# An embedded key-value database in pure Rust: no C to cross-compile.
+redb = "5"
+
+[profile.release]
+opt-level = "s"
+strip = true

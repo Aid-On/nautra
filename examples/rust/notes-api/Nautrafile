@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/rust/notes-api.wasm"
+description = "An HTTP service that keeps notes under /data: GET /notes, POST /notes (run with -p)"
+
+[wants]
+mounts = ["/data"]

@@ -21,6 +21,9 @@ nothing, and gets exactly what the `run` line grants it.
   Go, Rust and other languages, and what such a program can and cannot do
 - [Running an HTTP service](guides/http-service.md): publish a service, keep
   it running, put it behind the host's supervisor
+- [Examples](guides/examples.md): programs in Go and Rust to run and read: a
+  filter, a file converter, two embedded databases, an HTTP service, tools
+  for an agent
 
 ## Manuals
 

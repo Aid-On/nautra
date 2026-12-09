@@ -1869,7 +1869,7 @@ def documentation_checks(n):
         return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles}
 
     broken = []
-    pages = [*docs.rglob("*.md"), ROOT / "README.md"]
+    pages = [*docs.rglob("*.md"), ROOT / "README.md", *(ROOT / "examples").rglob("README.md")]
     for page in pages:
         text = re.sub(r"```.*?```", "", page.read_text(), flags=re.S)
         for target, _, anchor in (link.partition("#") for link in re.findall(r"\]\(([^)\s]+)\)", text)):
@@ -1879,6 +1879,175 @@ def documentation_checks(n):
             if not there.exists() or (anchor and there.suffix == ".md" and anchor not in anchors(there)):
                 broken.append(f"{page.relative_to(ROOT)} -> {target}#{anchor}")
     expect("every link between the documentation's pages leads somewhere", not broken, "; ".join(broken))
+
+
+def published(n, *args, port, env=None):
+    """nautra started with these arguments and left running, once `port` takes connections."""
+    full = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
+    full.update(env or {})
+    server = subprocess.Popen([n.binary, *map(str, args)], env=full, stderr=subprocess.PIPE, text=True)
+    for _ in range(200):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0 or server.poll() is not None:
+                break
+        time.sleep(0.05)
+    return server
+
+
+def go_example_checks(n, work, built, examples):
+    """examples/go: a filter, a file converter, and three tools behind one MCP endpoint."""
+    wasm = lambda name: built / f"{name}.wasm"
+    check("Go: a filter reads stdin with -i", n("run", "-i", wasm("wordfreq"), "3", stdin="the tide is in, the tide is out, the tide is in"), 0, out="     3  is\n     3  the\n     3  tide\n")
+    check("Go: a filter without -i has no stdin and says so", n("run", wasm("wordfreq"), "3", stdin="the tide is in"), 1, err="a run reads stdin only with -i")
+
+    brand, small = ROOT / "docs" / "assets" / "brand", work / "small"
+    small.mkdir()
+    convert = lambda *words, out="": n("run", "-v", f"{brand}:/in:ro", "-v", f"{small}:/out{out}", wasm("thumbnail"), *words)
+    check("Go: a converter reads one directory and writes another", convert("/in/nautra-symbol.png", "/out/symbol.png", "128"), 0, out="png 1024x1024 -> /out/symbol.png 128x128")
+    made = (small / "symbol.png").read_bytes() if (small / "symbol.png").exists() else b""
+    expect("Go: what the converter wrote is a PNG of that size", made[:8] == b"\x89PNG\r\n\x1a\n" and made[16:24] == (128).to_bytes(4, "big") * 2, repr(made[:24]))
+    check("Go: the converter writes a JPEG when the name says so", convert("/in/nautra-ogp.png", "/out/ogp.jpg", "200"), 0, out="-> /out/ogp.jpg 200x100")
+    check("Go: the converter cannot write where it may only read", convert("/in/nautra-symbol.png", "/out/again.png", out=":ro"), 1, err="/out/again.png: Operation not permitted")
+    check("Go: the converter cannot open a file outside its mounts", convert("/etc/passwd", "/out/x.png"), 1, err="open /etc/passwd")
+    check("Go: nor by leaving a mount", convert("/in/../../../README.md", "/out/x.png"), 1, err="open /in/../../../README.md")
+    expect("Go: and nothing was written for either", not (small / "x.png").exists() and not (small / "again.png").exists())
+
+    # The example's own file, somewhere it can write, on a port that is free.
+    tools = work / "mcp-tools"
+    shutil.copytree(examples / "mcp-tools", tools, ignore=shutil.ignore_patterns("cmd", "calls.jsonl", "notes.md"))
+    port = free_port()
+    file = tools / "nautra.toml"
+    file.write_text(file.read_text().replace('listen = "8000"', f'listen = "{port}"').replace("../../../target/wasm/go/", f"{built}/"))
+    rows = n("run", "-i", "-v", f"{tools / 'data'}:/data:ro", wasm("csv_rows"), stdin='{"file": "tides.csv", "where": {"port": "Hakodate"}}')
+    expect("Go: a tool is a command, tried by hand", rows[0] == 0 and [row["high"] for row in json.loads(rows[1] or "[]")] == ["04:12", "04:58"], repr(rows))
+    check("Go: a tool given nothing can still compute", n("run", "-i", wasm("sha256"), stdin='{"text": "tide"}'), 0, out=hashlib.sha256(b"tide").hexdigest())
+    check("Go: the example's tools are not published without the token it names", n("run", "-f", file), 125, err="MCP_TOKEN, which is not set")
+    token = "example-token-0123456789abcdef"
+    server = published(n, "run", "-f", file, port=port, env={"MCP_TOKEN": token})
+    try:
+        def ask(method, params=None, auth=token):
+            headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {auth}"} if auth else {})}
+            status, body, _ = call(port, json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}), path="/mcp", headers=headers)
+            return status, json.loads(body).get("result", {}) if status == 200 else body
+
+        def tool(name, **arguments):
+            status, result = ask("tools/call", {"name": name, "arguments": arguments})
+            return (result["isError"], result["content"][0]["text"]) if status == 200 else (None, result)
+
+        expect("Go: the published tools refuse a caller without the token", ask("tools/list", auth=None)[0] == 401)
+        status, listed = ask("tools/list")
+        expect("Go: the three tools are listed", status == 200 and sorted(t["name"] for t in listed["tools"]) == ["add_note", "csv_rows", "sha256"], repr(listed))
+        failed, text = tool("csv_rows", file="tides.csv", where={"port": "Kushiro"})
+        expect("Go: the reading tool reads its data", failed is False and json.loads(text) == [{"port": "Kushiro", "date": "2026-12-10", "high": "02:51", "low": "09:14"}], text)
+        expect("Go: the writing tool writes its notes", tool("add_note", text="Kushiro is high  at 02:51") == (False, "noted; 1 in all"))
+        expect("Go: and they are on the host", (tools / "notes" / "notes.md").read_text() == "- Kushiro is high at 02:51\n")
+        failed, text = tool("csv_rows", file="../notes/notes.md")
+        expect("Go: the reading tool cannot read what the writing tool was given", failed is True and "Kushiro" not in text, text)
+        failed, text = tool("sha256", text=7)
+        expect("Go: a tool's arguments are held to its schema", failed is True and "is not of type" in text, text)
+    finally:
+        stop(server)
+    audit = tools / "calls.jsonl"
+    expect("Go: every call is on record, the refused one too", decided(audit, "tool", "allow", name="add_note") and decided(audit, "tool", "deny", name="sha256"))
+
+
+def rust_example_checks(n, work, built, examples):
+    """examples/rust: what a run can reach, two embedded databases, and an HTTP
+    service with its state in one directory. All are WASI 0.2 components, so a
+    failure is exit code 1 whatever the program meant."""
+    wasm = lambda name: built / f"{name}.wasm"
+    line = lambda what, found: f"{what:<20} {found}"
+    data = work / "rust-data"
+    shutil.copytree(examples / "sql" / "data", data)
+
+    code, out, _ = n("run", wasm("reach"))
+    expect("Rust: with nothing granted, nothing is reached", code == 0 and line("environment", "empty") in out and all(line(thing, "refused (") in out for thing in ["/", "/etc/passwd", "example.com:80"]), out)
+    open_port, closed_port, audit = listener(), free_port(), work / "reach.jsonl"
+    code, out, _ = n("run", "-e", "GREETING=hello", "-v", f"{data}:/data:ro", "--allow-net", f"127.0.0.1:{open_port}", "--audit", audit,
+        wasm("reach"), "/data", "/data/tides.csv", "/etc/passwd", f"127.0.0.1:{open_port}", f"127.0.0.1:{closed_port}")
+    expect("Rust: each grant opens what it names", code == 0 and all(expected in out for expected in [
+        line("environment", "GREETING"), line("/data", "a directory, read-only: tides.csv"), line("/data/tides.csv", "a file of 172 bytes"),
+        line(f"127.0.0.1:{open_port}", f"connected to 127.0.0.1:{open_port}: HTTP/1.0 ")]), out)
+    expect("Rust: and nothing beside it", line("/etc/passwd", "refused (") in out and line(f"127.0.0.1:{closed_port}", "refused (") in out, out)
+    expect("Rust: the refused connection is on record", decided(audit, "socket", "deny", address="127.0.0.1", port=closed_port) and decided(audit, "socket", "allow", port=open_port))
+    code, out, _ = n("run", "-v", f"{data}:/data", wasm("reach"), "/data")
+    expect("Rust: a directory mounted without :ro is writable, and the probe leaves nothing", line("/data", "a directory, writable: tides.csv") in out and not (data / ".reach").exists(), out)
+
+    base = work / "kv-data"
+    base.mkdir()
+    kv = lambda *words, mode="": n("run", "-v", f"{base}:/data{mode}", wasm("kv"), *words)
+    check("Rust: an embedded database before anything is set", kv("get", "port", mode=":ro"), 1)
+    check("Rust: a value is set", kv("set", "port", "Hakodate"), 0)
+    kv("set", "port:high", "04:12")
+    kv("set", "tide", "in")
+    check("Rust: and read back by a run given the directory read-only", kv("get", "port", mode=":ro"), 0, out="Hakodate\n")
+    check("Rust: keys are listed by prefix", kv("list", "port", mode=":ro"), 0, out="port\tHakodate\nport:high\t04:12\n", absent="tide")
+    check("Rust: a read-only run cannot change the database", kv("set", "port", "Otaru", mode=":ro"), 1, err="cannot be opened to write")
+    check("Rust: which still holds what it held", kv("get", "port", mode=":ro"), 0, out="Hakodate\n")
+    check("Rust: a key is removed", kv("del", "tide"), 0)
+    check("Rust: once", kv("del", "tide"), 1)
+    check("Rust: with no directory there is no database", n("run", wasm("kv"), "get", "port"), 1, err="run with -v DIR:/data")
+
+    sql = lambda *words, mode="", stdin=None: n("run", *(["-i"] if stdin else []), "-v", f"{data}:/data{mode}", wasm("sql"), *words, stdin=stdin)
+    check("Rust: SQL over a CSV file, read-only", sql("SELECT port, COUNT(*) AS days, MIN(high) AS earliest FROM tides GROUP BY port ORDER BY port", mode=":ro"), 0,
+        out="port      days  earliest\nHakodate  2     04:12\nKushiro   1     02:51\nOtaru     2     03:36\n")
+    check("Rust: a read-only run cannot insert", sql("INSERT INTO tides VALUES ('Nemuro', '2026-12-10', '02:10', '08:40')", mode=":ro"), 1, err="Operation not permitted")
+    expect("Rust: and the file is as it was", (data / "tides.csv").read_bytes() == (examples / "sql" / "data" / "tides.csv").read_bytes())
+    check("Rust: a run given the directory to write can", sql("INSERT INTO tides VALUES ('Nemuro', '2026-12-10', '02:10', '08:40')", "SELECT COUNT(*) AS n FROM tides"), 0, out="inserted 1\nn\n6\n")
+    check("Rust: statements are read from stdin with -i", sql(stdin="CREATE TABLE notes (id INTEGER, text TEXT);\nINSERT INTO notes VALUES (1, 'high water at 04:12'), (2, NULL);\nSELECT * FROM notes;\n"), 0,
+        out="created\ninserted 2\nid  text\n1   high water at 04:12\n2\n")
+    expect("Rust: a new table is a new file on the host", (data / "notes.csv").exists())
+    check("Rust: SQL with no directory says what to grant", n("run", wasm("sql"), "SELECT 1"), 1, err="run with -v DIR:/data")
+
+    notes, port = work / "notes-data", free_port()
+    notes.mkdir()
+    check("Rust: an HTTP service is told apart from a command", n("run", wasm("notes-api")), 125, err="this is an HTTP service: publish it with -p PORT")
+    server = published(n, "run", "-p", port, "-v", f"{notes}:/data", wasm("notes-api"), port=port)
+    try:
+        expect("Rust: a service with nothing kept yet", call(port, method="GET", path="/notes")[:2] == (200, ""))
+        expect("Rust: a note is kept", call(port, "high water at 04:12", path="/notes")[:2] == (201, "noted; 1 in all\n"))
+        expect("Rust: and another, its spaces put right", call(port, "low   water\nat 10:47", path="/notes")[:2] == (201, "noted; 2 in all\n"))
+        expect("Rust: the notes are listed", call(port, method="GET", path="/notes")[:2] == (200, "high water at 04:12\nlow water at 10:47\n"))
+        expect("Rust: an empty note is refused", call(port, "", path="/notes")[0] == 400)
+        expect("Rust: a note that is too long is refused", call(port, "a" * 6000, path="/notes")[0] == 413)
+        expect("Rust: another method is refused", call(port, method="DELETE", path="/notes")[0] == 405)
+        expect("Rust: another path is not there", call(port, method="GET", path="/elsewhere")[0] == 404)
+    finally:
+        stop(server)
+    expect("Rust: the service's state is one file on the host", (notes / "notes.txt").read_text() == "high water at 04:12\nlow water at 10:47\n")
+    server = published(n, "run", "-p", port, "-v", f"{notes}:/data:ro", wasm("notes-api"), port=port)
+    try:
+        expect("Rust: started again read-only, the service has its notes", call(port, method="GET", path="/notes")[:2] == (200, "high water at 04:12\nlow water at 10:47\n"))
+        status, body, _ = call(port, "x", path="/notes")
+        expect("Rust: and cannot be made to write", status == 500 and "not read-only" in body, f"{status} {body!r}")
+    finally:
+        stop(server)
+
+    # Each example's Nautrafile packages it, and the image says what it asks for.
+    for name, asks in [("reach", None), ("kv", "-v <dir>:/data"), ("sql", "-v <dir>:/data"), ("notes-api", "-v <dir>:/data")]:
+        check(f"Rust: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / name), 0, out=f"examples/{name}:latest")
+        if asks:
+            check(f"Rust: {name}'s image says what it asks for", n("inspect", f"examples/{name}"), 0, out=f"asks for  {asks}")
+    check("Rust: an example runs by its image's name", n("run", "-v", f"{base}:/data:ro", "examples/kv", "get", "port"), 0, out="Hakodate\n")
+
+
+def language_example_checks(n, work):
+    """The examples in other languages than Almide, each held to what its
+    README shows. They are built with toolchains the rest of the suite does
+    not need (`bash scripts/build-examples.sh go rust`), so a language that
+    was not built is skipped, and said to be."""
+    examples = ROOT / "examples"
+    for language, checks, first in [("go", go_example_checks, "wordfreq"), ("rust", rust_example_checks, "reach")]:
+        built = WASM / language
+        if (built / f"{first}.wasm").exists():
+            checks(n, work, built, examples / language)
+        else:
+            print(f"skip  the {language.capitalize()} examples (not built: bash scripts/build-examples.sh {language})")
+    if (WASM / "go" / "wordfreq.wasm").exists():
+        for name, asks in [("wordfreq", None), ("thumbnail", "-v <dir>:/in, -v <dir>:/out")]:
+            check(f"Go: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / "go" / name), 0, out=f"examples/{name}:latest")
+            if asks:
+                check(f"Go: {name}'s image says what it asks for", n("inspect", f"examples/{name}"), 0, out=f"asks for  {asks}")
 
 
 def run_checks(n, work):
@@ -2014,6 +2183,7 @@ def run_checks(n, work):
     lifecycle_checks(Nautra(n.binary, work / "home-runs"), wasm)
     store_checks(Nautra(n.binary, work / "home-store"), wasm)
     login_checks(Nautra(n.binary, work / "home-logins"), work)
+    language_example_checks(Nautra(n.binary, work / "home-examples"), work)
 
     # Images: build, name, inspect, remove.
     (work / "files.wasm").write_bytes(wasm("files").read_bytes())
