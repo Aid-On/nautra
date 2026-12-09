@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# A guest with a manifest of its own, so the artifact Almide builds declares
+# exactly this table (ADR-0005): it reads /data and the variable GREETING.
+[package]
+name = "declared"
+version = "0.1.0"
+
+[permissions]
+allow = ["IO.stdout", "FS.read", "Env.read"]
+fs = { read = ["/data"] }
+env = ["GREETING"]

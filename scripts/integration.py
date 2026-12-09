@@ -546,7 +546,7 @@ def sign_checks(n, wasm, project, tools):
     check("and are missed by that name", n("run", "--auth", f"sigv4@127.0.0.1:{port},region=auto,service=s3,env=STORE", wasm("env"), env=keys), 125, err="STORE_ACCESS_KEY_ID is not set")
     text = audit.read_text()
     records = [json.loads(line) for line in text.splitlines()]
-    expect("the audit names the scheme, and holds no key or signature", [r.get("auth") for r in records] == ["sigv4"] and secret not in text and "Signature" not in text, text)
+    expect("the audit names the scheme, and holds no key or signature", [r.get("auth") for r in records if r["kind"] != "declaration"] == ["sigv4"] and secret not in text and "Signature" not in text, text)
 
     # An agent whose model wants signed requests: a body, a content type, and
     # nothing in the agent's hands.
@@ -1384,6 +1384,151 @@ def background_checks(n, wasm):
     check("an unknown run is refused", n("logs", "absent"), 125, err="no run named")
 
 
+def leb128(n):
+    out = bytearray()
+    while True:
+        byte, n = n & 0x7F, n >> 7
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def read_leb128(data, at):
+    value = shift = 0
+    while True:
+        byte = data[at]
+        at += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if byte < 0x80:
+            return value, at
+
+
+DECLARATION = b"almide.permissions"
+
+
+def declarations(module):
+    """The payloads of a module's top-level almide.permissions sections, and the module without them."""
+    found, kept, at = [], bytearray(module[:8]), 8
+    while at < len(module):
+        start = at
+        section, at = module[at], at + 1
+        size, at = read_leb128(module, at)
+        end = at + size
+        if section == 0:
+            length, name_at = read_leb128(module, at)
+            if module[name_at:name_at + length] == DECLARATION:
+                found.append(module[name_at + length:end])
+                at = end
+                continue
+        kept += module[start:end]
+        at = end
+    return found, bytes(kept)
+
+
+def with_declarations(module, payloads):
+    """The module with its declarations replaced by these payloads."""
+    _, bare = declarations(module)
+    sections = b""
+    for payload in payloads:
+        body = leb128(len(DECLARATION)) + DECLARATION + payload
+        sections += b"\x00" + leb128(len(body)) + body
+    return bare + sections
+
+
+def declared_checks(n, wasm, work):
+    """ADR-0005: an Almide artifact declares what its compiler checked; nautra shows it and compares each run with it."""
+    guest = wasm("declared")
+    data = work / "declared-data"
+    data.mkdir()
+    (data / "in.txt").write_text("tide\n")
+    exact = ["-v", f"{data}:/data:ro", "-e", "GREETING=hi"]
+
+    found, _ = declarations(guest.read_bytes())
+    expect("the Almide build carries one declaration", len(found) == 1, found)
+    payload = json.loads(found[0]) if found else {}
+    expect("it declares the guest's manifest", payload.get("program", {}).get("fs", {}).get("read") == ["/data"] and payload.get("program", {}).get("env") == ["GREETING"], payload)
+
+    # A guest with no declaration: one built outside Almide's check would carry
+    # none, so the section is taken out of an example.
+    plain = work / "plain.wasm"
+    plain.write_bytes(with_declarations(wasm("hello").read_bytes(), []))
+
+    check("inspect shows the declaration", n("inspect", guest), 0, out="declared  almide ")
+    check("inspect shows each kind with its places", n("inspect", guest), 0, out="FS.read   /data")
+    check("an artifact with no declaration is shown as before", n("inspect", plain), 0, out="reach     nothing beyond stdio and exit", absent="declared")
+
+    # Granted exactly: nothing to say, and the audit records the match.
+    audit = work / "declared-audit.jsonl"
+    check("a run granted exactly what is declared says nothing", n("run", "--audit", audit, *exact, guest), 0, out="hi, tide", absent="declare")
+    records = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+    expect("the audit records the comparison", any(r.get("kind") == "declaration" and r.get("decision") == "match" and r.get("wider") == [] and r.get("ungranted") == [] for r in records), records)
+    check("--declared-only runs a run within the declaration", n("run", "--declared-only", *exact, guest), 0, out="hi, tide")
+
+    # Granted wider: said, audited, and refused under --declared-only.
+    wider = ["-v", f"{work}:/:ro", "-v", f"{data}:/data:ro", "-e", "GREETING=hi", "-e", "HOME", "--allow-net", "*"]
+    audit = work / "declared-wider.jsonl"
+    check("a wider run is told so, grant by grant", n("run", "--audit", audit, *wider, guest), 0, out="hi, tide", err=f"this run grants more than the image declares: -v {work}:/:ro  --allow-net public  -e HOME")
+    expect("the audit records what was wider", decided_declaration(audit, wider=[f"-v {work}:/:ro", "--allow-net public", "-e HOME"]), audit.read_text() if audit.exists() else "")
+    check("--declared-only refuses a wider run before it starts", n("run", "--declared-only", *wider, guest), 125, err="--declared-only: this run grants more than the image declares", absent="hi, tide")
+    check("a read-write mount of a place declared for reading is wider", n("run", "-v", f"{data}:/data", "-e", "GREETING=hi", guest), 0, err="grants more than the image declares: -v ")
+
+    # Granted narrower: said, and the run goes on (here it fails without its file).
+    audit = work / "declared-narrower.jsonl"
+    check("a narrower run is told what it leaves closed", n("run", "--audit", audit, guest), 1, err="the image declares what this run does not grant: -v <dir>:/data:ro  -e GREETING")
+    expect("the audit records what was not granted", decided_declaration(audit, ungranted=["-v <dir>:/data:ro", "-e GREETING"]), audit.read_text() if audit.exists() else "")
+
+    # No declaration: as before, and nothing to hold a run to.
+    audit = work / "undeclared.jsonl"
+    check("a guest with no declaration runs as before", n("run", "--audit", audit, "-v", f"{work}:/:ro", plain), 0, out="hello, world", absent="declare")
+    expect("and is not audited for one", not audit.exists() or "declaration" not in audit.read_text())
+    check("--declared-only refuses a guest that declares nothing", n("run", "--declared-only", plain), 125, err="declares nothing")
+
+    # A composition compares every entry, and --declared-only holds them all.
+    project = work / "declared-project"
+    project.mkdir()
+    (project / "nautra.toml").write_text(f'[agent]\nimage = "{guest}"\nmounts = ["{work}:/:ro", "{data}:/data:ro"]\nenv = ["GREETING=hi"]\n')
+    check("a composition's workload is compared", n("run", "-f", project / "nautra.toml"), 0, out="hi, tide", err="this run grants more than the image declares")
+    check("--declared-only holds a composition", n("run", "--declared-only", "-f", project / "nautra.toml"), 125, err="--declared-only")
+
+    # Tampered sections are not used, and say why.
+    module = guest.read_bytes()
+    def variant(name, payloads):
+        path = work / name
+        path.write_bytes(with_declarations(module, payloads))
+        return path
+    garbled = variant("garbled.wasm", [b"{not json"])
+    check("a declaration that is not JSON is not used", n("inspect", garbled), 0, out="declared  not used: its almide.permissions section cannot be read: it is not JSON")
+    check("and the run says so", n("run", *exact, garbled), 0, out="hi, tide", err="the image's declaration is not used")
+    check("--declared-only refuses it", n("run", "--declared-only", *exact, garbled), 125, err="not used")
+    twice = variant("twice.wasm", [found[0], found[0]])
+    check("two declarations are not used", n("inspect", twice), 0, out="more than one almide.permissions section")
+    narrowed = json.loads(found[0])
+    narrowed["program"]["allow"] = [k for k in narrowed["program"]["allow"] if k != "FS.read"]
+    contradicted = variant("contradicted.wasm", [json.dumps(narrowed).encode()])
+    check("a declaration the imports contradict is not used", n("inspect", contradicted), 0, out="it imports file system calls and declares no FS kind")
+    audit = work / "tampered.jsonl"
+    n("run", "--audit", audit, *exact, contradicted)
+    records = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+    expect("the audit says a declaration was not used, and why", any(r.get("kind") == "declaration" and r.get("decision") == "unused" and r.get("trusted") is False and "imports file system" in r.get("reason", "") for r in records), records)
+
+    # A declaration widened consistently cannot be told from the bytes; the
+    # image digest says only that the bytes are the ones built.
+    widened = json.loads(found[0])
+    widened["program"]["fs"]["read"] = ["*"]
+    wide = variant("widened.wasm", [json.dumps(widened).encode()])
+    check("a widened declaration is shown as it is", n("inspect", wide), 0, out="FS.read   *")
+    original = n("build", "-t", "declared:built", guest)
+    edited = n("build", "-t", "declared:edited", wide)
+    digest = lambda got: (re.search(r"sha256:[0-9a-f]+", got[1]) or re.search(r"$", "")).group(0)
+    expect("but its image has another digest", original[0] == 0 and edited[0] == 0 and digest(original) != digest(edited), (original, edited))
+
+
+def decided_declaration(audit, **fields):
+    records = [json.loads(line) for line in audit.read_text().splitlines()] if audit.exists() else []
+    return any(r.get("kind") == "declaration" and all(r.get(k) == v for k, v in fields.items()) for r in records)
+
+
 def run_checks(n, work):
     wasm = lambda name: WASM / f"{name}.wasm"
 
@@ -1496,6 +1641,7 @@ def run_checks(n, work):
     secret_checks(n, wasm, work)
     compose_checks(n, wasm, work)
     background_checks(n, wasm)
+    declared_checks(n, wasm, work)
 
     # Images: build, name, inspect, remove.
     (work / "files.wasm").write_bytes(wasm("files").read_bytes())

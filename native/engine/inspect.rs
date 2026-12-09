@@ -2,6 +2,8 @@
 //! Reading what a `.wasm` file is without compiling it: whether it is a core
 //! module or a component, and the names it imports and exports. What a
 //! workload imports is the outer bound of what it can ever ask the host for.
+//! Also the bytes of every top-level `almide.permissions` section, handed on
+//! unread: what they mean is decided in `src/declaration.almd` (ADR-0005).
 
 use serde_json::json;
 use wasmparser::{Parser, Payload};
@@ -13,18 +15,24 @@ pub(super) fn is_component(bytes: &[u8]) -> bool {
     bytes.len() >= 8 && bytes[..4] == *b"\0asm" && bytes[4..8] == [0x0d, 0x00, 0x01, 0x00]
 }
 
-/// `{"kind": "module" | "component", "imports": […], "exports": […], "size": N}`
-/// or `{"error": …}`. Module imports are spelled `module.name`.
+/// The custom section an Almide build states its checked permissions in.
+const DECLARATION: &str = "almide.permissions";
+
+/// `{"kind": "module" | "component", "imports": […], "exports": […],
+/// "declarations": […], "size": N}` or `{"error": …}`. Module imports are
+/// spelled `module.name`. A declaration is its section's text, or `null` when
+/// the section is not UTF-8.
 pub fn nt_inspect(path: &str) -> String {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return json!({ "error": format!("cannot read {path}: {error}") }).to_string(),
     };
     match surface(&bytes) {
-        Ok((imports, exports)) => json!({
+        Ok((imports, exports, declarations)) => json!({
             "kind": if is_component(&bytes) { "component" } else { "module" },
             "imports": imports,
             "exports": exports,
+            "declarations": declarations,
             "size": bytes.len(),
         })
         .to_string(),
@@ -32,14 +40,18 @@ pub fn nt_inspect(path: &str) -> String {
     }
 }
 
-/// The imports and exports of the outermost module or component. Nested ones
-/// are walked past: only the outer surface meets the host.
-fn surface(bytes: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
+type Surface = (Vec<String>, Vec<String>, Vec<Option<String>>);
+
+/// The imports, exports and declarations of the outermost module or
+/// component. Nested ones are walked past: only the outer surface meets the
+/// host, and a section inside a nested module is not the artifact's.
+fn surface(bytes: &[u8]) -> Result<Surface, String> {
     if bytes.len() < 8 || bytes[..4] != *b"\0asm" {
         return Err("missing the \\0asm header".into());
     }
     let mut imports = Vec::new();
     let mut exports = Vec::new();
+    let mut declarations = Vec::new();
     let mut depth = 0usize;
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(|error| error.to_string())? {
@@ -66,8 +78,11 @@ fn surface(bytes: &[u8]) -> Result<(Vec<String>, Vec<String>), String> {
                     exports.push(export.map_err(|error| error.to_string())?.name.name.to_string());
                 }
             }
+            Payload::CustomSection(reader) if depth == 0 && reader.name() == DECLARATION => {
+                declarations.push(std::str::from_utf8(reader.data()).ok().map(str::to_string));
+            }
             _ => {}
         }
     }
-    Ok((imports, exports))
+    Ok((imports, exports, declarations))
 }

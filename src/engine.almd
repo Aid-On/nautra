@@ -25,8 +25,10 @@ fn nt_inspect(path: String) -> String
 @extern(rs, "engine", "nt_toml_to_json")
 fn nt_toml_to_json(text: String) -> String
 
-// What a .wasm file is and which names it imports and exports.
-type Surface = { kind: String, imports: List[String], exports: List[String], size: Int }
+// What a .wasm file is, which names it imports and exports, and the text of
+// each `almide.permissions` section it carries (none for one that is not
+// UTF-8). The text is read in declaration.almd, never here.
+type Surface = { kind: String, imports: List[String], exports: List[String], declarations: List[String?], size: Int }
 
 // How a run ended. `error` is empty when the guest chose its own exit;
 // `replayed` counts the exchanges that were answered from a record.
@@ -41,6 +43,7 @@ effect fn inspect(path: String) -> Surface = {
     kind: value.get_string(doc, "kind") ?? "module",
     imports: strings(doc, "imports"),
     exports: strings(doc, "exports"),
+    declarations: (value.get_array(doc, "declarations") ?? []) |> list.map((item) => value.as_string(item)?),
     size: value.get_int(doc, "size") ?? 0,
   }
   err(message)!

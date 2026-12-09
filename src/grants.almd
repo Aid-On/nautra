@@ -87,6 +87,8 @@ type Grants = {
   audit: String,
   // A file the run's exchanges are written to, so it can be replayed, or "".
   record: String,
+  // Refuse to run wider than the image's declaration (ADR-0005).
+  declared_only: Bool,
 }
 
 // A parsed `nautra run` line: the grants, the image, and the guest's arguments.
@@ -117,6 +119,7 @@ fn nothing() -> Grants = Grants {
   auths: [],
   audit: "",
   record: "",
+  declared_only: false,
 }
 
 // `HOST:GUEST[:ro|:rw]`. The guest path is where the workload sees the
@@ -361,6 +364,7 @@ fn parse_run(args: List[String]) -> RunLine! = {
         match flag {
           "-i" | "--interactive" => { grants = { ...grants, stdin: true } },
           "-d" | "--detach" => { detach = true },
+          "--declared-only" => { grants = { ...grants, declared_only: true } },
           // A foreground run leaves nothing behind; a background one leaves
           // its record and log until removed, unless this is given.
           "--rm" => { remove = true },

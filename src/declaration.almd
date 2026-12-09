@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: Apache-2.0
+// What an Almide artifact declares its compiler checked it against, and how a
+// run's grants compare with it (ADR-0005). The declaration is shown and
+// compared; it never grants anything.
+//
+// It travels in the wasm binary as the custom section `almide.permissions`
+// (UTF-8 JSON, format 1). The engine hands over the section's text unread
+// (engine.Surface.declarations); every decision about it is here.
+
+import json
+import self.engine
+import self.grants
+import self.image
+
+// One table: the program's own, or a dependency's (`package` names it).
+type Table = {
+  package: String,
+  allow: List[String],
+  fs_read: List[String],
+  fs_write: List[String],
+  net: List[String],
+  env: List[String],
+  proc: List[String],
+  kv: List[String],
+  native: List[String],
+}
+
+type Declaration = {
+  almide: String,
+  manifest: String,
+  program: Table,
+  packages: List[Table],
+  except_env: List[String],
+}
+
+// How a run compares with a declaration, each item spelled as the `run`
+// option that gives it (or would).
+type Comparison = { wider: List[String], ungranted: List[String] }
+
+let FORMAT = 1
+
+// The leaf kinds Almide grants (ADR-0026 D2 of the Almide repository).
+let KINDS = [
+  "FS.read", "FS.write", "Net.fetch", "Net.listen", "IO.stdin", "IO.stdout", "IO.stderr",
+  "Env.read", "Env.write", "Proc", "Time", "Rand", "Fan", "Abort", "KV",
+]
+
+local fn strings_at(doc: Value, key: String, where: String) -> List[String]! = {
+  let items = value.get(doc, key) |> option.to_result("${where} has no ${key}")!
+  let array = value.as_array(items) |> result.map_err((_) => "${where}.${key} is not a list")!
+  array |> list.map((item) => value.as_string(item) |> result.map_err((_) => "${where}.${key} holds something that is not a string")!)!
+}
+
+local fn table_of(doc: Value, where: String, named: Bool) -> Table! = {
+  let fs = value.get(doc, "fs") |> option.to_result("${where} has no fs")!
+  let allow = strings_at(doc, "allow", where)!
+  match allow |> list.find((kind) => not list.contains(KINDS, kind)) {
+    some(kind) => err("${where} allows '${image.printable(kind)}', which is not an Almide kind")!,
+    none => (),
+  }
+  Table {
+    package: if named then (value.get_string(doc, "package") |> option.to_result("${where} names no package")!) else "",
+    allow: allow,
+    fs_read: strings_at(fs, "read", "${where}.fs")!,
+    fs_write: strings_at(fs, "write", "${where}.fs")!,
+    net: strings_at(doc, "net", where)!,
+    env: strings_at(doc, "env", where)!,
+    proc: strings_at(doc, "proc", where)!,
+    kv: strings_at(doc, "kv", where)!,
+    native: strings_at(doc, "native", where)!,
+  }
+}
+
+// A declaration's text, read in format 1. Anything else is refused, with why.
+fn parse(text: String) -> Declaration! = {
+  let doc = json.parse(text) |> result.map_err((_) => "it is not JSON")!
+  guard value.get_int(doc, "format") == some(FORMAT) else err("it is not in format ${FORMAT}")!
+  let program = value.get(doc, "program") |> option.to_result("it has no program table")!
+  let packages = value.get_array(doc, "packages") |> option.to_result("it has no list of packages")!
+  let except = value.get(doc, "except") |> option.to_result("it has no except table")!
+  Declaration {
+    almide: value.get_string(doc, "almide") |> option.to_result("it names no Almide version")!,
+    manifest: value.get_string(doc, "manifest") |> option.to_result("it names no manifest digest")!,
+    program: table_of(program, "program", false)!,
+    packages: packages |> list.map((p) => table_of(p, "a package table", true)!)!,
+    except_env: strings_at(except, "env", "except")!,
+  }
+}
+
+local fn tables(d: Declaration) -> List[Table] = [d.program] + d.packages
+
+local fn kinds(d: Declaration) -> List[String] = tables(d) |> list.flat_map((t) => t.allow) |> list.unique
+
+local fn declares(d: Declaration, kind: String) -> Bool = list.contains(kinds(d), kind)
+
+// What a binary carries, read: `none` when it declares nothing, the
+// declaration when it can be used, and the reason when it cannot (ADR-0005
+// §5). An Almide build imports only what the program reaches, so imports the
+// declaration has no kind for mean it does not describe these bytes.
+fn of(surface: engine.Surface) -> Declaration?! = match surface.declarations {
+  [] => none,
+  [some(text)] => {
+    let d = parse(text) |> result.map_err((why) => "its almide.permissions section cannot be read: ${why}")!
+    let reach = image.reach(surface.imports)
+    guard not list.contains(reach, "files") or declares(d, "FS.read") or declares(d, "FS.write") else err("it imports file system calls and declares no FS kind")!
+    let networked = list.contains(reach, "sockets") or list.contains(reach, "http")
+    guard not networked or declares(d, "Net.fetch") or declares(d, "Net.listen") else err("it imports the network and declares no Net kind")!
+    some(d)
+  },
+  [none] => err("its almide.permissions section is not UTF-8")!,
+  _ => err("it has more than one almide.permissions section")!,
+}
+
+local fn every(places: List[String]) -> Bool = list.contains(places, "*")
+
+// A path's names with `.` and `..` folded; a relative place is read from `/`,
+// the only directory a nautra guest starts in.
+fn guest_path(place: String) -> String = {
+  var names: List[String] = []
+  for name in string.split(place, "/") {
+    if name == "" or name == "." then {
+      ()
+    } else if name == ".." then {
+      names = list.take(names, list.len(names) - 1)
+    } else {
+      names = names + [name]
+    }
+  }
+  "/" + list.join(names, "/")
+}
+
+// Whether `path` is `place` or below it.
+local fn inside(path: String, place: String) -> Bool = {
+  let (p, at) = (guest_path(path), guest_path(place))
+  at == "/" or p == at or string.starts_with(p, at + "/")
+}
+
+local fn within(path: String, places: List[String]) -> Bool = every(places) or list.any(places, (place) => inside(path, place))
+
+// A declared `*` is every host. nautra reads `*` in a grant as `public`, so a
+// declared one is kept apart here.
+local fn net_places(d: Declaration) -> List[grants.NetRule] =
+  tables(d) |> list.flat_map((t) => t.net) |> list.filter_map((place) => match grants.parse_net(place) {
+    ok(rule) => some(if string.starts_with(place, "*") then grants.NetRule { host: "*", port: rule.port } else rule),
+    err(_) => none,
+  })
+
+local fn same_host(a: String, b: String) -> Bool = string.to_lower(a) == string.to_lower(b)
+
+local fn opens_names(host: String) -> Bool = host != "*" and host != grants.PUBLIC
+
+// Whether a granted destination lies inside a declared place.
+local fn covered(places: List[grants.NetRule], rule: grants.NetRule) -> Bool =
+  list.any(places, (place) => place.host == "*"
+    or (opens_names(rule.host) and same_host(place.host, rule.host) and (place.port == 0 or place.port == rule.port)))
+
+// Whether a declared place is reached by a granted destination. Every host
+// (`*`) is reached by `public` on its port.
+local fn admitted(rules: List[grants.NetRule], place: grants.NetRule) -> Bool =
+  list.any(rules, (rule) =>
+    (not opens_names(rule.host) or (place.host != "*" and same_host(rule.host, place.host)))
+      and (rule.port == 0 or rule.port == place.port))
+
+local fn spelled_rule(rule: grants.NetRule) -> String =
+  if rule.port == 0 then rule.host else if string.contains(rule.host, ":") then "[${rule.host}]:${rule.port}" else "${rule.host}:${rule.port}"
+
+local fn spelled_mount(m: grants.Mount) -> String = "-v ${m.host}:${m.guest}${if m.readonly then ":ro" else ""}"
+
+// Compares a run's grants with a declaration. `image_env` names the
+// variables the image sets itself, which give a declared name without being
+// a grant.
+fn compare(d: Declaration, g: grants.Grants, image_env: List[String]) -> Comparison = {
+  let read = tables(d) |> list.flat_map((t) => t.fs_read)
+  let write = tables(d) |> list.flat_map((t) => t.fs_write)
+  let env = tables(d) |> list.flat_map((t) => t.env)
+  let places = net_places(d)
+
+  // Files: by guest path. A read-write mount also reads, and nautra has no
+  // write-only mount, so it must lie inside a place declared both ways.
+  let wide_mounts = g.mounts
+    |> list.filter((m) => not within(m.guest, read + write) or (not m.readonly and not (within(m.guest, write) and within(m.guest, read))))
+    |> list.map((m) => image.printable(spelled_mount(m)))
+  let opened = (m: grants.Mount, place: String, writing: Bool) =>
+    (writing == false or not m.readonly) and (inside(place, m.guest) or m.guest == "/")
+  let closed_reads = read
+    |> list.filter((place) => place != "*" and not list.any(g.mounts, (m) => opened(m, place, false)))
+    |> list.map((place) => "-v <dir>:${guest_path(place)}:ro")
+  let closed_writes = write
+    |> list.filter((place) => place != "*" and not list.any(g.mounts, (m) => opened(m, place, true)))
+    |> list.map((place) => "-v <dir>:${guest_path(place)}")
+
+  // The network: --allow-net, and the hosts of secrets and authenticated
+  // destinations, which are grants to send HTTP there.
+  let secret_hosts = g.secrets |> list.flat_map((s) => s.hosts)
+  let auth_hosts = g.auths |> list.map((a) => a.host)
+  let wide_net = g.net |> list.filter((rule) => not covered(places, rule)) |> list.map((rule) => "--allow-net ${spelled_rule(rule)}")
+  let wide_secret_hosts = g.secrets
+    |> list.flat_map((s) => s.hosts |> list.filter((rule) => not covered(places, rule)) |> list.map((rule) => "--secret ${s.name}@${spelled_rule(rule)}"))
+  let wide_auth = g.auths |> list.filter((a) => not covered(places, a.host)) |> list.map((a) => "--auth ${a.scheme}@${spelled_rule(a.host)}")
+  let closed_net = places
+    |> list.filter((place) => not admitted(g.net + secret_hosts + auth_hosts, place))
+    |> list.map((place) => "--allow-net ${spelled_rule(place)}")
+
+  // The environment, by name.
+  let given = (g.env |> list.map((e) => e.name)) + (g.secrets |> list.map((s) => s.name))
+  let names_ok = (name: String) => (every(env) or list.contains(env, name)) and not list.contains(d.except_env, name)
+  let wide_env = (g.env |> list.filter((e) => not names_ok(e.name)) |> list.map((e) => "-e ${e.name}"))
+    + (g.secrets |> list.filter((s) => not names_ok(s.name)) |> list.map((s) => "--secret ${s.name}@…"))
+  let closed_env = env
+    |> list.filter((name) => name != "*" and not list.contains(given, name) and not list.contains(image_env, name))
+    |> list.map((name) => "-e ${name}")
+
+  // Kinds with no place on nautra's side.
+  let wide_kinds = (if g.stdin and not declares(d, "IO.stdin") then ["-i"] else [])
+    + (if g.publish != "" and not declares(d, "Net.listen") then ["-p ${g.publish}"] else [])
+  let closed_kinds = (if declares(d, "IO.stdin") and not g.stdin then ["-i"] else [])
+    + (if declares(d, "Net.listen") and g.publish == "" and list.is_empty(g.net) then ["-p PORT"] else [])
+    + (if declares(d, "Proc") then ["Proc (no run can give it)"] else [])
+    + (if declares(d, "KV") then ["KV (no run can give it)"] else [])
+
+  Comparison {
+    wider: (wide_mounts + wide_net + wide_secret_hosts + wide_auth + wide_env + wide_kinds) |> list.map(image.printable) |> list.unique,
+    ungranted: (closed_reads + closed_writes + closed_net + closed_env + closed_kinds) |> list.map(image.printable) |> list.unique,
+  }
+}
+
+// The declaration as `nautra inspect` shows it: one line per kind, with its
+// places, then one per dependency table.
+fn lines(d: Declaration) -> List[String] = {
+  let places = (t: Table, kind: String) => match kind {
+    "FS.read" => t.fs_read,
+    "FS.write" => t.fs_write,
+    "Net.fetch" => t.net,
+    "Env.read" | "Env.write" => t.env,
+    "Proc" => t.proc,
+    "KV" => t.kv,
+    _ => [],
+  }
+  let kind_line = (t: Table, kind: String) => {
+    let at = places(t, kind)
+    if list.is_empty(at) then kind else "${string.pad_end(kind, 10, " ")}${list.join(at, ", ")}"
+  }
+  let own = d.program.allow |> list.map((kind) => kind_line(d.program, kind))
+  let theirs = d.packages |> list.flat_map((t) => t.allow |> list.map((kind) => "${t.package}: ${kind_line(t, kind)}"))
+  let native = (d.program.native + (d.packages |> list.flat_map((t) => t.native))) |> list.unique
+  let header = "almide ${d.almide}, manifest ${string.take(d.manifest, 19)}"
+  ([header] + own + theirs + (if list.is_empty(native) then [] else ["native code: ${list.join(native, ", ")}"]))
+    |> list.map(image.printable)
+}
+
+// The audit record of one comparison. `decision` is "match" when the run is
+// granted exactly what is declared, "differs" when it is not, and "unused"
+// when the declaration could not be used.
+fn record(image_name: String, found: Result[Declaration?, String], c: Comparison, time: String) -> Value? = match found {
+  ok(none) => none,
+  ok(some(d)) => some(value.object([
+    ("kind", value.string("declaration")),
+    ("image", value.string(image_name)),
+    ("decision", value.string(if list.is_empty(c.wider) and list.is_empty(c.ungranted) then "match" else "differs")),
+    ("trusted", value.bool(true)),
+    ("almide", value.string(d.almide)),
+    ("manifest", value.string(d.manifest)),
+    ("wider", value.array(c.wider |> list.map(value.string))),
+    ("ungranted", value.array(c.ungranted |> list.map(value.string))),
+    ("time", value.string(time)),
+  ])),
+  err(why) => some(value.object([
+    ("kind", value.string("declaration")),
+    ("image", value.string(image_name)),
+    ("decision", value.string("unused")),
+    ("trusted", value.bool(false)),
+    ("reason", value.string(why)),
+    ("time", value.string(time)),
+  ])),
+}
+
+local fn sample() -> Declaration = {
+  let empty = Table { package: "", allow: [], fs_read: [], fs_write: [], net: [], env: [], proc: [], kv: [], native: [] }
+  Declaration {
+    almide: "0.71.0",
+    manifest: "sha256:00",
+    program: { ...empty, allow: ["Env.read", "FS.read", "IO.stdout", "Net.fetch"], fs_read: ["./data"], net: ["api.example.com:443"], env: ["GREETING"] },
+    packages: [],
+    except_env: [],
+  }
+}
+
+local fn surface(imports: List[String], declarations: List[String?]) -> engine.Surface =
+  engine.Surface { kind: "module", imports: imports, exports: [], declarations: declarations, size: 0 }
+
+let TEXT = "{\"format\":1,\"almide\":\"0.71.0\",\"manifest\":\"sha256:00\",\"program\":{\"allow\":[\"FS.read\",\"IO.stdout\"],\"fs\":{\"read\":[\"./data\"],\"write\":[]},\"net\":[],\"env\":[],\"proc\":[],\"kv\":[],\"native\":[]},\"packages\":[],\"except\":{\"fs\":[],\"net\":[],\"env\":[]}}"
+
+test "a declaration in format 1 is read" {
+  let d = parse(TEXT)!
+  assert_eq(d.almide, "0.71.0")
+  assert_eq(d.program.allow, ["FS.read", "IO.stdout"])
+  assert_eq(d.program.fs_read, ["./data"])
+}
+
+test "a declaration that cannot be read, or is doubled, is not used" {
+  assert(result.is_err(parse("{not json")))
+  assert(result.is_err(parse(string.replace(TEXT, "\"format\":1", "\"format\":2"))))
+  assert(result.is_err(parse(string.replace(TEXT, "\"IO.stdout\"", "\"Everything\""))))
+  assert(result.is_err(parse(string.replace(TEXT, ",\"net\":[]", ""))))
+  assert_eq(of(surface([], [])), ok(none))
+  assert(result.is_err(of(surface([], [some(TEXT), some(TEXT)]))))
+  assert(result.is_err(of(surface([], [none]))))
+}
+
+test "imports the declaration has no kind for set it aside" {
+  let files = ["wasi_snapshot_preview1.path_open"]
+  assert(result.is_ok(of(surface(files, [some(TEXT)]))))
+  let no_files = string.replace(TEXT, "\"FS.read\",", "")
+  assert(result.is_err(of(surface(files, [some(no_files)]))))
+  assert(result.is_err(of(surface(["wasi:sockets/tcp@0.2.0"], [some(TEXT)]))))
+}
+
+test "a run granted exactly what is declared has nothing to report" {
+  let g = {
+    ...grants.nothing(),
+    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true }],
+    net: [grants.NetRule { host: "api.example.com", port: 443 }],
+    env: [grants.EnvGrant { name: "GREETING", value: some("hi") }],
+  }
+  assert_eq(compare(sample(), g, []), Comparison { wider: [], ungranted: [] })
+}
+
+test "a grant past the declaration is wider, each as its option" {
+  let g = {
+    ...grants.nothing(),
+    mounts: [grants.Mount { host: ".", guest: "/", readonly: true }, grants.Mount { host: "./d", guest: "/data", readonly: false }],
+    net: [grants.NetRule { host: grants.PUBLIC, port: 0 }, grants.NetRule { host: "API.example.com", port: 443 }, grants.NetRule { host: "api.example.com", port: 0 }, grants.NetRule { host: grants.PUBLIC, port: 443 }],
+    env: [grants.EnvGrant { name: "GREETING", value: none }, grants.EnvGrant { name: "HOME", value: none }],
+    stdin: true,
+  }
+  assert_eq(compare(sample(), g, []).wider, ["-v .:/:ro", "-v ./d:/data", "--allow-net public", "--allow-net api.example.com", "--allow-net public:443", "-e HOME", "-i"])
+}
+
+test "a declared place no grant reaches is named" {
+  let c = compare(sample(), grants.nothing(), [])
+  assert_eq(c.wider, [])
+  assert_eq(c.ungranted, ["-v <dir>:/data:ro", "--allow-net api.example.com:443", "-e GREETING"])
+  // A variable the image sets itself gives the name.
+  assert_eq(compare(sample(), grants.nothing(), ["GREETING"]).ungranted, ["-v <dir>:/data:ro", "--allow-net api.example.com:443"])
+}
+
+test "a secret's and an authenticated destination's hosts are network grants" {
+  let g = {
+    ...grants.nothing(),
+    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true }],
+    env: [grants.EnvGrant { name: "GREETING", value: none }],
+    secrets: [grants.SecretGrant { name: "KEY", hosts: [grants.NetRule { host: "api.example.com", port: 443 }, grants.NetRule { host: "other.example", port: 443 }] }],
+  }
+  let c = compare(sample(), g, [])
+  assert_eq(c.wider, ["--secret KEY@other.example:443", "--secret KEY@…"])
+  assert_eq(c.ungranted, [])
+}
+
+test "every place is written as *" {
+  let d = sample()
+  let open = { ...d, program: { ...d.program, fs_read: ["*"], net: ["*"], env: ["*"] } }
+  let g = { ...grants.nothing(), mounts: [grants.Mount { host: ".", guest: "/", readonly: true }], net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "ANY", value: none }] }
+  assert_eq(compare(open, g, []), Comparison { wider: [], ungranted: [] })
+}
+
+test "a relative place is a guest path under /" {
+  assert_eq(guest_path("./data"), "/data")
+  assert_eq(guest_path("data/../out/"), "/out")
+  assert_eq(guest_path("/srv/./x"), "/srv/x")
+  assert_eq(guest_path("."), "/")
+}
+
+test "the declaration is shown kind by kind" {
+  assert_eq(lines(sample()), [
+    "almide 0.71.0, manifest sha256:00",
+    "Env.read  GREETING",
+    "FS.read   ./data",
+    "IO.stdout",
+    "Net.fetch api.example.com:443",
+  ])
+}
