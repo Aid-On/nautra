@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "kv-server"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Nothing but the standard library: its sockets are WASI's.
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+strip = true

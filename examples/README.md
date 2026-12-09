@@ -16,6 +16,7 @@ change.
 | [kv](rust/kv/) | Rust | an embedded database in one mounted directory, read-only for a run that only reads |
 | [sql](rust/sql/) | Rust | SQL over the CSV files of one directory |
 | [notes-api](rust/notes-api/) | Rust | an HTTP service with `-p` that keeps its state in one directory |
+| [kv-server](rust/kv-server/) | Rust | a server that listens itself with `--allow-listen` and speaks the Redis protocol |
 | [mcp-tools](go/mcp-tools/) | Go | three tools published as an MCP server, each with grants of its own |
 | [agent](agent/) | Almide | an agent whose model key it never holds, with two tools |
 | [platforms](platforms/) | Dockerfile | what goes in a container for a platform that hosts agents |

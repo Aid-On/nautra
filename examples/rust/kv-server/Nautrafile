@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/rust/kv-server.wasm"
+description = "A key-value server that listens itself and speaks the Redis protocol: kv-server [ADDRESS:PORT] (run with --allow-listen)"
+
+[wants]
+listen = ["6379"]
+mounts = ["/data"]
