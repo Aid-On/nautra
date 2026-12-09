@@ -43,8 +43,8 @@ sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
 [trust]
 owners = ["github.com/o6lvl4"]
 
-# The only native code is the engine: wasmtime, and the two parsers it needs
-# (the wasm binary format for `inspect`, TOML for the Nautrafile). mimalloc is the allocator of a
+# The only native code is the engine: wasmtime, and the parser it needs
+# (the wasm binary format, for `inspect`). mimalloc is the allocator of a
 # statically linked build and of no other (native/engine.rs).
 # rustls, tokio-rustls and webpki-roots are the TLS wasmtime-wasi-http already
 # carries, named here because outbound HTTP connects to the address it
@@ -62,7 +62,6 @@ wasmparser = "0.258.3"
 serde_json = "1"
 sha2 = "0.10"
 base64 = "0.22"
-toml = "0.8"
 mimalloc = { version = "0.1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
