@@ -290,6 +290,28 @@ fn option_count(args: List[String]) -> Int = {
   int.min(i, list.len(args))
 }
 
+// The options of a `run` line (what `option_count` counts), each as the
+// words it is made of: the option alone, or the option and its value.
+// Whatever takes options out of a line or adds to them walks the line
+// through this, so that a value is never read as an option, whatever it
+// looks like: the `-d` of `-e -d` is the name of a variable.
+fn option_groups(args: List[String]) -> List[List[String]] = {
+  let n = option_count(args)
+  var groups: List[List[String]] = []
+  var i = 0
+  while i < n {
+    let arg = list.get(args, i) ?? ""
+    if not string.contains(arg, "=") and wants_value(arg) and i + 1 < n then {
+      groups = groups + [[arg, list.get(args, i + 1) ?? ""]]
+      i = i + 2
+    } else {
+      groups = groups + [[arg]]
+      i = i + 1
+    }
+  }
+  groups
+}
+
 local fn takes_value(flag: String) -> Bool =
   list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "-p", "--publish", "--secret", "--auth", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
 
@@ -523,6 +545,13 @@ test "options are counted with their values" {
   assert_eq(option_count(["-f", "nautra.toml", "task"]), 2)
   assert_eq(option_count(["app"]), 0)
   assert_eq(option_count(["-d", "--name"]), 2)
+}
+
+test "an option's value stays with it, whatever it looks like" {
+  assert_eq(option_groups(["-v", "a:/a", "-d", "--name=x", "app", "-v"]), [["-v", "a:/a"], ["-d"], ["--name=x"]])
+  assert_eq(option_groups(["-e", "-d", "-e", "--file=x.toml", "--name", "-f", "app"]), [["-e", "-d"], ["-e", "--file=x.toml"], ["--name", "-f"]])
+  assert_eq(option_groups(["-d", "--name"]), [["-d"], ["--name"]])
+  assert_eq(option_groups(["app", "-d"]), [])
 }
 
 test "an authenticated destination names a scheme, a host, and the scheme's own words" {

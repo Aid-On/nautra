@@ -16,6 +16,7 @@ import path
 import process
 import random
 import hex
+import self.grants
 import self.store
 
 //
@@ -56,9 +57,14 @@ effect fn save(r: Run) -> Unit = {
   fs.write_text(path.join(dir(r.id)!, "run.json"), json.stringify_pretty(Run.encode(r)) + "\n")!
 }
 
+// The record of the run kept in the directory `id`. Whatever the file says
+// of itself, it is that directory's: its id is the directory's name, so that
+// a log read or a directory removed for it is this one and no other, and a
+// name no run can have is not taken from it.
 effect fn load(id: String) -> Run = {
   let text = fs.read_text(path.join(dir(id)!, "run.json"))!
-  Run.decode(json.parse(text)!)!
+  let read = Run.decode(json.parse(text)!)!
+  { ...read, id: id, name: if grants.is_run_name(read.name) then read.name else id }
 }
 
 // Every recorded run, oldest first. A directory without a readable record
@@ -174,14 +180,12 @@ effect fn await_record(id: String) -> Unit = {
 // without the ones that ask for the background.
 fn child_options(options: List[String]) -> List[String] = {
   var kept: List[String] = []
-  var skip = false
-  for option in options {
-    if skip then {
-      skip = false
-    } else if option == "--name" then {
-      skip = true
-    } else if option != "-d" and option != "--detach" and not string.starts_with(option, "--name=") then {
-      kept = kept + [option]
+  // Option by option, each with its value: the `-d` of `-e -d` is a
+  // variable's name and stays where it is.
+  for group in grants.option_groups(options) {
+    let flag = list.first(group) ?? ""
+    if not list.contains(["-d", "--detach", "--name"], flag) and not string.starts_with(flag, "--name=") then {
+      kept = kept + group
     }
   }
   kept
@@ -191,6 +195,11 @@ test "the background process is started without the background options" {
   assert_eq(child_options(["-d", "--name", "web", "-p", "8080"]), ["-p", "8080"])
   assert_eq(child_options(["--detach", "--name=web", "--rm", "-e", "A=1"]), ["--rm", "-e", "A=1"])
   assert_eq(child_options([]), [])
+}
+
+test "a value that is spelled like a background option is kept" {
+  assert_eq(child_options(["-d", "-e", "-d", "-v", "--name", "--name", "web"]), ["-e", "-d", "-v", "--name"])
+  assert_eq(child_options(["-e", "--name=x", "--audit", "--detach"]), ["-e", "--name=x", "--audit", "--detach"])
 }
 
 test "a run record roundtrips" {

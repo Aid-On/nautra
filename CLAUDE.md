@@ -110,10 +110,21 @@ about twice as slowly. CI builds the same way.
   (`grants.NOT_PUBLIC`): not a granted name, not `*`, not `public`. Those
   addresses are reached only by a grant that writes them out, an address or
   a range (`0.0.0.0/0` and `::/0` included), and a refusal says which one.
+  A host HTTP is opened to by `--secret` or `--auth` is a name like any
+  other, with or without `--allow-net` beside it.
 - A blob is checked against its digest wherever it is used: pulled, read,
-  pushed, run.
-- Text that came from an image or a registry is stripped of control
-  characters before it is printed.
+  pushed, run, inspected. A blob is named by a sha256 digest and by nothing
+  else (`oci.is_blob_name`); a manifest or an index that names one otherwise
+  is refused.
+- What is named is what is used: a name pinned to a digest is never a file
+  (`is_file_word`), and a run's record is the record of the directory it is
+  in (`runs.load`).
+- Text that came from an image, a registry or a record is stripped of
+  control characters and direction overrides before it is printed
+  (`oci.printable`), in a refusal as well.
+- An option's value is its value, whatever it is spelled like. Whatever
+  takes options out of a `run` line or adds to them walks the line through
+  `grants.option_groups`, never word by word.
 - Nautra's own code confines Wasm only. A native command is confined by
   Porta's sandbox, which is a dependency and is changed in Porta, never
   copied here; an entry the sandbox cannot hold to its words is refused,
@@ -133,7 +144,10 @@ about twice as slowly. CI builds the same way.
   and `scripts/integration.py` holds it to that; a change to a command
   changes its usage in `src/help.almd`, its page, and `CHANGELOG.md`.
 - Tools and agents are never published beyond loopback without the file
-  saying who may call: a token, or `open = true`.
+  saying who may call: a token, or `open = true`. With neither, they are for
+  callers on this machine, and a request a web page of another site had a
+  browser send, or one to another name for this machine, is refused
+  (`from_elsewhere` in `native/engine/serve.rs`).
 - An exchange a record shows as begun and not ended is never repeated.
 - A secret's real value exists only in the host process: the guest holds a
   placeholder, and no record, log or run file holds the value.

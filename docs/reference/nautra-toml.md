@@ -157,6 +157,14 @@ request body on its stdin and its stdout the response.
 Beyond this machine, the file must say one of `token` and `open = true`, and
 never both. `[invoke]` and `[agent] publish` are not used together.
 
+With neither, the address is this machine's and is for callers on this
+machine. A request that a browser was made to send from a page of another
+site (its `Origin` is not this machine, or its `Sec-Fetch-Site` is
+`cross-site`), and one sent to another name for this machine (its `Host` is
+not `localhost` or a loopback address), is answered 403 and runs nothing.
+Behind a proxy on the same machine that passes on the public `Host`, say
+`open = true`, or name a `token`. The same holds for `[mcp]`.
+
 ## `[mcp]`
 
 In place of `[agent]`: runs no workload and publishes the file's tools as an

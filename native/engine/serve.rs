@@ -285,6 +285,7 @@ fn publish_agent(address: SocketAddr, request: &Value) -> Result<Value, String> 
     if let Some(fields) = each.as_object_mut() {
         fields.remove("invoke");
         fields.remove("token");
+        fields.remove("here_only");
         fields.remove("cgi");
         fields.insert("listen".into(), json!(""));
     }
@@ -294,13 +295,23 @@ fn publish_agent(address: SocketAddr, request: &Value) -> Result<Value, String> 
     publish(address, request, Published::Agent(Arc::new(each), prepared, cgi), says, "/invocations")
 }
 
+/// Who may call a published address. With a token, whoever presents it. With
+/// none, whoever reaches the address; and when the file left it at that
+/// (`here_only`: no token, and not `open = true`) the address is this
+/// machine's and is for callers on this machine.
+struct Door {
+    token: Option<String>,
+    here_only: bool,
+}
+
 fn publish(address: SocketAddr, request: &Value, what: Published, says: &'static str, path: &'static str) -> Result<Value, String> {
     let token = request["token"].as_str().filter(|token| !token.is_empty()).map(str::to_owned);
-    wasmtime_wasi::runtime::in_tokio(listen_for(address, Arc::new(what), Arc::new(token), says, path))?;
+    let door = Door { token, here_only: request["here_only"].as_bool().unwrap_or(false) };
+    wasmtime_wasi::runtime::in_tokio(listen_for(address, Arc::new(what), Arc::new(door), says, path))?;
     Ok(json!({ "exit_code": 0 }))
 }
 
-async fn listen_for(address: SocketAddr, what: Arc<Published>, token: Arc<Option<String>>, says: &str, path: &str) -> Result<(), String> {
+async fn listen_for(address: SocketAddr, what: Arc<Published>, door: Arc<Door>, says: &str, path: &str) -> Result<(), String> {
     let listener = tokio::net::TcpListener::bind(address).await.map_err(|error| format!("cannot listen on {address}: {error}"))?;
     let bound = listener.local_addr().map_err(|error| error.to_string())?;
     eprintln!("nautra: {says} http://{bound}{path}");
@@ -309,9 +320,9 @@ async fn listen_for(address: SocketAddr, what: Arc<Published>, token: Arc<Option
         tokio::select! {
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else { continue };
-                let (what, token) = (what.clone(), token.clone());
+                let (what, door) = (what.clone(), door.clone());
                 tokio::spawn(async move {
-                    let service = hyper::service::service_fn(move |request| answer(what.clone(), token.clone(), request));
+                    let service = hyper::service::service_fn(move |request| answer(what.clone(), door.clone(), request));
                     let connection = hyper::server::conn::http1::Builder::new().serve_connection(hyper_util::rt::TokioIo::new(stream), service);
                     let _ = connection.await;
                 });
@@ -329,6 +340,39 @@ fn presents(headers: &http::HeaderMap, token: &str) -> bool {
     given.len() == token.len() && given.bytes().zip(token.bytes()).fold(0u8, |differs, (a, b)| differs | (a ^ b)) == 0
 }
 
+/// Whether an authority (`host` or `host:port`) is this machine, by its
+/// loopback name or a loopback address.
+fn names_this_machine(authority: &str) -> bool {
+    let host = match authority.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or("", |(host, _)| host),
+        None => authority.rsplit_once(':').map_or(authority, |(host, _)| host),
+    };
+    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.to_canonical().is_loopback())
+}
+
+/// Why a request to an address that is for this machine's own callers is not
+/// one of theirs, when it is not. A page of any site can make a browser send
+/// a request here, and the browser says so in `Origin` and `Sec-Fetch-Site`.
+/// A name of somebody else's can be pointed at this machine, and a request
+/// sent to it carries that name in `Host`. A caller on this machine that is
+/// not a browser sends none of these, or this machine's own name.
+fn from_elsewhere(headers: &http::HeaderMap) -> Option<&'static str> {
+    let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
+    let another_site = "this address is for callers on this machine, and the request comes from a page of another site: name a token in the file for it to be called from elsewhere";
+    if let Some(origin) = text("origin") {
+        if !origin.split_once("://").is_some_and(|(_, authority)| names_this_machine(authority)) {
+            return Some(another_site);
+        }
+    }
+    if text("sec-fetch-site") == Some("cross-site") {
+        return Some(another_site);
+    }
+    if headers.contains_key(http::header::HOST) && !text("host").is_some_and(names_this_machine) {
+        return Some("this address is for callers on this machine, and the request names another host: call it as 127.0.0.1 or localhost, or name a token in the file");
+    }
+    None
+}
+
 type Reply = hyper::Response<http_body_util::Full<Bytes>>;
 
 fn reply_with(status: http::StatusCode, kind: &'static str, body: Vec<u8>) -> Reply {
@@ -338,13 +382,16 @@ fn reply_with(status: http::StatusCode, kind: &'static str, body: Vec<u8>) -> Re
     response
 }
 
-async fn answer(what: Arc<Published>, token: Arc<Option<String>>, request: hyper::Request<Incoming>) -> Result<Reply, std::convert::Infallible> {
+async fn answer(what: Arc<Published>, door: Arc<Door>, request: hyper::Request<Incoming>) -> Result<Reply, std::convert::Infallible> {
     use http_body_util::BodyExt;
     let plain = |status: http::StatusCode, text: &str| reply_with(status, "text/plain; charset=utf-8", format!("{text}\n").into_bytes());
     // Whether this process is up, for whatever started it. It says nothing
     // about the tools or the workload and runs nothing, so it asks no token.
     if request.method() == http::Method::GET && request.uri().path() == "/ping" {
         return Ok(reply_with(http::StatusCode::OK, "application/json", br#"{"status":"Healthy"}"#.to_vec()));
+    }
+    if let Some(why) = door.here_only.then(|| from_elsewhere(request.headers())).flatten() {
+        return Ok(plain(http::StatusCode::FORBIDDEN, why));
     }
     if matches!(*what, Published::Tools(_)) && !matches!(request.uri().path(), "/mcp" | "/") {
         return Ok(plain(http::StatusCode::NOT_FOUND, "the tools are at /mcp"));
@@ -355,7 +402,7 @@ async fn answer(what: Arc<Published>, token: Arc<Option<String>>, request: hyper
         response.headers_mut().insert(http::header::ALLOW, http::HeaderValue::from_static("POST"));
         return Ok(response);
     }
-    if let Some(token) = token.as_deref() {
+    if let Some(token) = door.token.as_deref() {
         if !presents(request.headers(), token) {
             let mut response = plain(http::StatusCode::UNAUTHORIZED, "a bearer token is required");
             response.headers_mut().insert(http::header::WWW_AUTHENTICATE, http::HeaderValue::from_static("Bearer"));

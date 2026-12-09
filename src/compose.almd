@@ -51,6 +51,9 @@ type Composition = {
   // request, and the host variable holding the callers' token. "" for none.
   invoke: String,
   invoke_token: String,
+  // Whether `[invoke]` is for callers on this machine only: it names no
+  // token and does not say `open = true` (see `door`).
+  invoke_here_only: Bool,
   // `[invoke] cgi = true`: each request's method, path, query and headers
   // reach the run as CGI variables, and the run's answer starts with a CGI
   // header block that sets the status and headers.
@@ -207,6 +210,8 @@ local fn entries(doc: Value, key: String) -> List[(String, Value)]! = match valu
 type Published = {
   listen: String,
   token: String,
+  // For callers on this machine only: no token, and not `open = true`.
+  here_only: Bool,
   audit: String,
   tools: List[Tool],
   checks: List[Check],
@@ -217,11 +222,15 @@ fn publishes(doc: Value) -> Bool = option.is_some(value.get(doc, "mcp"))
 local fn is_loopback(address: String) -> Bool =
   string.starts_with(address, "127.") or string.starts_with(address, "[::1]:") or string.starts_with(address, "localhost:")
 
-// Where a table listens and who may call: its address, and the name of the
-// host variable holding the callers' bearer token ("" for none). Whoever
-// reaches the address can call, so beyond this machine that is never left
-// unsaid.
-local fn door(table: Value, where: String) -> (String, String)! = {
+// Where a table listens and who may call: its address, the name of the
+// host variable holding the callers' bearer token ("" for none), and whether
+// it is for callers on this machine only. Whoever reaches the address can
+// call, so beyond this machine that is never left unsaid. A table that names
+// no token and does not say `open = true` listens on this machine and is
+// meant for it: the engine then refuses a request a browser was made to send
+// from a page of another site, or to a name of somebody else's that was
+// pointed at this machine. Neither is a caller on this machine.
+local fn door(table: Value, where: String) -> (String, String, Bool)! = {
   let listen = grants.parse_publish(text(table, "listen", where)! |> option.to_result("${where} needs listen = \"PORT\" or \"ADDRESS:PORT\"")!) |> result.map_err((e) => "${where} listen: ${e}")!
   let token = text(table, "token", where)! ?? ""
   let open = match value.get(table, "open") {
@@ -230,7 +239,7 @@ local fn door(table: Value, where: String) -> (String, String)! = {
   }
   guard not (open and token != "") else err("${where} says both `open = true` and a token; it is one or the other")
   guard token != "" or open or is_loopback(listen) else err("${where} listens on ${listen}, beyond this machine, and does not say who may call: name a host variable holding a bearer token (`token = \"NAME\"`), or write `open = true` where something in front of nautra decides that")
-  (listen, token)
+  (listen, token, token == "" and not open)
 }
 
 fn parse_published(doc: Value, base: String) -> Published! = {
@@ -238,7 +247,7 @@ fn parse_published(doc: Value, base: String) -> Published! = {
   only_keys(doc, ["mcp", "tools", "checks"], "nautra.toml")!
   let table = value.get(doc, "mcp") |> option.to_result("nautra.toml needs an [mcp] table")!
   only_keys(table, ["listen", "token", "open", "audit"], "[mcp]")!
-  let (listen, token) = door(table, "[mcp]")!
+  let (listen, token, here_only) = door(table, "[mcp]")!
   let tools = entries(doc, "tools")! |> list.map(((name, table)) => tool(name, table, base)!)!
   guard not list.is_empty(tools) else err("[mcp] publishes the file's tools, and it has none")
   let checks = entries(doc, "checks")! |> list.map(((name, table)) => check(name, table, base)!)!
@@ -251,6 +260,7 @@ fn parse_published(doc: Value, base: String) -> Published! = {
   Published {
     listen: listen,
     token: token,
+    here_only: here_only,
     audit: match text(table, "audit", "[mcp]")! { some(a) => beside(base, a), none => "" },
     tools: tools,
     checks: checks,
@@ -274,18 +284,18 @@ fn parse(doc: Value, base: String) -> Composition! = {
     }
   }
   // [invoke] publishes a workload that ends: each request is one run of it.
-  let (invoke, invoke_token, invoke_cgi) = match value.get(doc, "invoke") {
+  let (invoke, invoke_token, invoke_cgi, invoke_here_only) = match value.get(doc, "invoke") {
     some(table) => {
       only_keys(table, ["listen", "token", "open", "cgi"], "[invoke]")!
       guard list.is_empty(publish) else err("[agent] publish is for an HTTP service, which answers requests itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
-      let (listen, token) = door(table, "[invoke]")!
+      let (listen, token, here_only) = door(table, "[invoke]")!
       let cgi = match value.get(table, "cgi") {
         some(v) => value.as_bool(v) |> result.map_err((_) => "[invoke] cgi must be true or false")!,
         none => false,
       }
-      (listen, token, cgi)
+      (listen, token, cgi, here_only)
     },
-    none => ("", "", false),
+    none => ("", "", false, false),
   }
   Composition {
     image: image_at(base, image),
@@ -296,6 +306,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
     max_tool_calls: count(agent, "max_tool_calls", "[agent]")!,
     invoke: invoke,
     invoke_token: invoke_token,
+    invoke_here_only: invoke_here_only,
     invoke_cgi: invoke_cgi,
   }
 }
@@ -303,23 +314,21 @@ fn parse(doc: Value, base: String) -> Composition! = {
 // A `run` line with `-f FILE` taken out: the file, the other options, and
 // the workload's own arguments. The file is "" when there was no `-f`.
 fn split_file(args: List[String]) -> (String, List[String], List[String]) = {
-  let n = grants.option_count(args)
   var file = ""
   var options: List[String] = []
-  var take_file = false
-  for arg in list.take(args, n) {
-    if take_file then {
-      file = arg
-      take_file = false
-    } else if arg == "-f" or arg == "--file" then {
-      take_file = true
-    } else if string.starts_with(arg, "--file=") then {
-      file = string.drop(arg, 7)
+  // Option by option, each with its value: another option's value that is
+  // spelled like `--file=…` names no file.
+  for group in grants.option_groups(args) {
+    let flag = list.first(group) ?? ""
+    if flag == "-f" or flag == "--file" then {
+      file = list.get(group, 1) ?? ""
+    } else if string.starts_with(flag, "--file=") then {
+      file = string.drop(flag, 7)
     } else {
-      options = options + [arg]
+      options = options + group
     }
   }
-  (file, options, list.drop(args, n))
+  (file, options, list.drop(args, grants.option_count(args)))
 }
 
 // Turns a `run` line that names a composition file into the line it stands
@@ -406,6 +415,11 @@ test "-f is taken out of a run line" {
   assert_eq(split_file(["-v", "a:/a", "app", "x"]), ("", ["-v", "a:/a"], ["app", "x"]))
 }
 
+test "a value that is spelled like -f names no file" {
+  assert_eq(split_file(["-e", "--file=evil.toml", "-e", "-f", "app"]), ("", ["-e", "--file=evil.toml", "-e", "-f"], ["app"]))
+  assert_eq(split_file(["-e", "--file=evil.toml", "-f", "mine.toml", "task"]), ("mine.toml", ["-e", "--file=evil.toml"], ["task"]))
+}
+
 test "a tool may be another agent, and a check says when it runs" {
   let doc = value.object([
     ("agent", value.object([("image", value.string("a.wasm"))])),
@@ -479,6 +493,10 @@ test "a file with [mcp] publishes its tools" {
   let named = parse_published(published_doc([("listen", value.string("0.0.0.0:8000")), ("token", value.string("MCP_TOKEN"))], []), "/p")!
   assert_eq(named.token, "MCP_TOKEN")
   assert(result.is_ok(parse_published(published_doc([("listen", value.string("0.0.0.0:8000")), ("open", value.bool(true))], []), "/p")))
+  // With neither a token nor `open = true` the tools are for this machine.
+  assert(p.here_only)
+  assert(not named.here_only)
+  assert(not parse_published(published_doc([("listen", value.string("8000")), ("open", value.bool(true))], []), "/p")!.here_only)
 }
 
 test "tools are not published beyond this machine without a word on who may call" {
@@ -500,6 +518,8 @@ test "[invoke] publishes a workload that ends, with the same word on who may cal
   let c = with([("listen", value.string("8080"))], [])!
   assert_eq(c.invoke, "127.0.0.1:8080")
   assert_eq(c.invoke_token, "")
+  assert(c.invoke_here_only)
+  assert(not with([("listen", value.string("8080")), ("open", value.bool(true))], [])!.invoke_here_only)
   assert_eq(with([("listen", value.string("0.0.0.0:8080")), ("token", value.string("T"))], [])!.invoke_token, "T")
   assert(result.is_ok(with([("listen", value.string("0.0.0.0:8080")), ("open", value.bool(true))], [])))
   assert(result.is_err(with([("listen", value.string("0.0.0.0:8080"))], [])))

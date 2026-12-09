@@ -264,7 +264,11 @@ impl Outbound {
         // reason.
         let auths: Vec<AuthGrant> = request["auth"].as_array().into_iter().flatten().filter_map(AuthGrant::of).collect();
         rules.extend(auths.iter().map(|grant| (grant.host.clone(), Some(grant.port))));
-        Outbound { rules, reach: Reach::of(net), secrets, auths, audit, tools, journal }
+        // Where those hosts may lead is held to the same ranges as any other
+        // grant, whether or not `--allow-net` was given beside them.
+        let bound = secrets.iter().flat_map(|secret| secret.hosts.iter().map(|(host, port)| (host.as_str(), *port)));
+        let reach = Reach::with_hosts(net, bound.chain(auths.iter().map(|grant| (grant.host.as_str(), grant.port))));
+        Outbound { rules, reach, secrets, auths, audit, tools, journal }
     }
 
     /// Whether the request's host is granted by its own name, or, for a host

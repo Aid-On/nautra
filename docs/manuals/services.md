@@ -89,7 +89,9 @@ deadline of any run.
 Whoever reaches the address can run the workload, so beyond this machine
 the file must say who may: a `token`, or `open = true` where a platform in
 front of nautra authenticates. A file that listens beyond loopback and says
-neither is refused.
+neither is refused. A file that listens on this machine and says neither is
+for callers on this machine: a request from a web page of another site is
+answered 403 ([nautra.toml](../reference/nautra-toml.md#invoke)).
 
 ### As CGI
 

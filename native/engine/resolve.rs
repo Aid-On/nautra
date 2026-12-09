@@ -50,6 +50,10 @@ impl Reach {
     /// From the request's `net`. An entry that cannot be read opens nothing;
     /// the run was already refused for it when its sockets were set up.
     pub(super) fn of(net: &Value) -> Arc<Reach> {
+        Arc::new(Reach::read(net))
+    }
+
+    fn read(net: &Value) -> Reach {
         let listed = net["mode"].as_str() == Some("list");
         let explicit = if listed {
             net["allow"].as_array().into_iter().flatten().filter_map(|entry| address_rule(entry).ok().flatten()).collect()
@@ -62,7 +66,21 @@ impl Reach {
             Vec::new()
         };
         let refused = net["refused"].as_array().into_iter().flatten().filter_map(|range| Range::of(range.as_str()?).ok()).collect();
-        Arc::new(Reach { refused, explicit, public })
+        Reach { refused, explicit, public }
+    }
+
+    /// As `of`, for outbound HTTP, with the hosts HTTP is opened to besides
+    /// (a host a secret is bound to, a host named to authenticate to). One of
+    /// them that is written as an address is that address granted as itself,
+    /// on its port, as `--allow-net` would grant it; one that is a name is a
+    /// name, and leads where a name may.
+    pub(super) fn with_hosts<'a>(net: &Value, hosts: impl Iterator<Item = (&'a str, u16)>) -> Arc<Reach> {
+        let mut reach = Reach::read(net);
+        reach.explicit.extend(hosts.filter_map(|(host, port)| {
+            let ip = host.parse::<IpAddr>().ok()?;
+            Some(NetRule { to: Some(Range::single(ip)), port: Some(port), except: Vec::new() })
+        }));
+        Arc::new(reach)
     }
 
     /// The refused range `ip` is in, if it is in one.

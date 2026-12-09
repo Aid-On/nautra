@@ -141,7 +141,7 @@ local fn registry_says(resp: HttpResponse) -> String = {
   let first = (json.parse(http.body(resp))? |> option.flat_map((doc) => value.get_array(doc, "errors")) |> option.flat_map(list.first))
   let said = first |> option.map((e) => "${value.get_string(e, "code") ?? ""} ${value.get_string(e, "message") ?? ""}")
   match said {
-    some(text) => " (${string.take(string.filter(string.trim(text), (c) => (string.to_codepoint(c) ?? 0) >= 32), 200)})",
+    some(text) => " (${string.take(oci.printable(string.trim(text)), 200)})",
     none => "",
   }
 }
@@ -180,7 +180,13 @@ fn pick(index: oci.Index) -> oci.Descriptor! = {
     some(d) => d,
     none => match index.manifests {
       [only] => only,
-      _ => err("this image is published for ${index.manifests |> list.map(architecture) |> list.unique |> list.join(", ")}, not for WebAssembly"),
+      // What the index says, for a person to read: a few of them, and
+      // nothing in them that steers a terminal.
+      _ => {
+        let all = index.manifests |> list.map(architecture) |> list.unique
+        let shown = list.take(all, 8) |> list.map((a) => string.take(oci.printable(a), 32))
+        err("this image is published for ${list.join(shown, ", ")}${if list.len(all) > 8 then " and ${list.len(all) - 8} more" else ""}, not for WebAssembly")
+      },
     },
   }
 }
@@ -192,6 +198,9 @@ effect fn pull(store_dir: String, r: reference.Reference) -> oci.Descriptor = {
   let first_doc = json.parse(bytes.to_string_lossy(first)) |> result.map_err((e) => "the registry sent a manifest that is not JSON: ${e}")!
   let data = if option.is_some(value.get(first_doc, "manifests")) then {
     let chosen = pick(oci.parse_index(bytes.to_string_lossy(first))!)!
+    // What the index names is fetched by that name and checked against it,
+    // which nautra can do for a sha256 digest and for nothing else.
+    guard oci.is_blob_name(chosen.digest) else err("${reference.key(r)}'s index names its entry by something other than a sha256 digest, which nautra cannot check; refusing it")!
     get_manifest(s, chosen.digest)!
   } else first
   let manifest = oci.parse_manifest(bytes.to_string_lossy(data))!

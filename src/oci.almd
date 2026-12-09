@@ -63,9 +63,29 @@ fn is_index(media_type: String) -> Bool = media_type == INDEX or media_type == D
 // The layer a run executes: the first one that is a Wasm binary.
 fn wasm_layer(m: Manifest) -> Descriptor? = m.layers |> list.find((layer) => is_wasm_layer(layer.mediaType))
 
+// Text that came from an image, a registry or a record is someone else's:
+// this keeps it from steering the terminal or reading as what it is not.
+// Out go the control characters (C0, DEL, and C1, which some terminals obey)
+// and the marks that override the direction text is read in (U+202A to
+// U+202E, U+2066 to U+2069).
+fn printable(s: String) -> String = string.filter(s, (c) => {
+  let code = string.to_codepoint(c) ?? 0
+  code >= 32 and not (code >= 127 and code <= 159) and not (code >= 8234 and code <= 8238) and not (code >= 8294 and code <= 8297)
+})
+
+// Whether a descriptor names its blob as nautra checks one: `sha256:` and 64
+// hexadecimal digits. The store finds a blob by this name, so anything else
+// is refused before it is used as one.
+fn is_blob_name(digest: String) -> Bool = match string.strip_prefix(digest, "sha256:") {
+  some(hex) => string.len(hex) == 64 and string.to_list(hex) |> list.all((c) => string.is_digit(c) or string.contains("abcdef", c)),
+  none => false,
+}
+
 fn parse_manifest(text: String) -> Manifest! = {
   let doc = json.parse(text) |> result.map_err((e) => "manifest is not JSON: ${e}")!
-  Manifest.decode(doc) |> result.map_err((e) => "not an image manifest: ${e}")
+  let m = Manifest.decode(doc) |> result.map_err((e) => "not an image manifest: ${e}")!
+  guard list.all([m.config] + m.layers, (d) => is_blob_name(d.digest)) else err("not an image manifest nautra can check: it names a blob by something other than a sha256 digest")
+  ok(m)
 }
 
 fn parse_index(text: String) -> Index! = {
@@ -74,12 +94,31 @@ fn parse_index(text: String) -> Index! = {
 }
 
 test "a manifest roundtrips and omits what is unset" {
-  let layer = Descriptor { mediaType: WASM_LAYER, digest: "sha256:aa", size: 3 }
+  let layer = Descriptor { mediaType: WASM_LAYER, digest: "sha256:" + string.repeat("a", 64), size: 3 }
   let m = Manifest { schemaVersion: 2, mediaType: some(MANIFEST), config: layer, layers: [layer] }
   let text = json.stringify(Manifest.encode(m))
   assert(not string.contains(text, "annotations"))
   assert_eq(parse_manifest(text), ok(m))
   assert_eq(wasm_layer(m), some(layer))
+}
+
+test "a manifest that names a blob by anything but a sha256 digest is refused" {
+  let named = (digest: String) => {
+    let d = Descriptor { mediaType: WASM_LAYER, digest: digest, size: 3 }
+    parse_manifest(json.stringify(Manifest.encode(Manifest { schemaVersion: 2, config: d, layers: [d] })))
+  }
+  assert(result.is_ok(named("sha256:" + string.repeat("0", 64))))
+  assert(result.is_err(named("sha256:../../index.json")))
+  assert(result.is_err(named("sha256:" + string.repeat("0", 63))))
+  assert(result.is_err(named("sha256:" + string.repeat("A", 64))))
+  assert(result.is_err(named("sha512:" + string.repeat("0", 128))))
+  assert(result.is_err(named("")))
+}
+
+test "text from elsewhere cannot steer a terminal" {
+  assert_eq(printable("plain text, 日本語"), "plain text, 日本語")
+  assert_eq(printable("a\u{1b}[31mb\u{7}c\nd"), "a[31mbcd")
+  assert_eq(printable("del\u{7f} c1\u{9b}31m bidi\u{202e}txt\u{2066}"), "del c131m biditxt")
 }
 
 test "annotations are read by name" {

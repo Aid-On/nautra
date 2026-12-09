@@ -171,6 +171,11 @@ Whoever reaches the address can call the tools, so beyond this machine the
 file must say who may: a `token`, or `open = true` where a platform in
 front of nautra authenticates.
 
+A file that says neither listens on this machine, for callers on this
+machine. A web page is not one of them: a request a browser sends from a
+page of another site, or to a name of somebody else's that was pointed at
+this machine, is answered 403 and no tool is run.
+
 ## Native commands
 
 Nautra confines Wasm. When an agent needs a native program (git, a
