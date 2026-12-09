@@ -25,7 +25,7 @@ use wasmtime_wasi_http::{WasiBody, WasiHttpCtxView, WasiHttpView};
 use super::invoke::{invoke, prepare_invoke, with_env, Prepared};
 use super::outbound::Audit;
 use super::tools::Tools;
-use super::{engine_config, inspect, lookup, refused, wasi_builder, ComponentCtx, Limits};
+use super::{engine_config, is_component, lookup, refused, wasi_builder, ComponentCtx, Limits};
 
 /// How often a guest that is computing yields to the host, so that a request
 /// past its deadline can be abandoned even when the guest never waits.
@@ -58,7 +58,7 @@ fn serve(request: Value) -> Result<Value, String> {
         return publish_agent(address, &request);
     }
     let bytes = std::fs::read(&path).map_err(|error| format!("cannot read {path}: {error}"))?;
-    if !inspect::is_component(&bytes) {
+    if !is_component(&bytes) {
         return Err("-p publishes an HTTP service, and this is a core module with no HTTP handler".into());
     }
     let limits = Limits::of(&request);

@@ -2,8 +2,10 @@
 // Every call into the native engine (native/engine.rs). Policy is decided on
 // this side; the engine receives one finished request and applies it.
 
+import fs
 import json
 import secret
+import wasm
 import self.authenticator
 import self.grants
 
@@ -19,9 +21,6 @@ fn nt_spawn_self(request_json: String) -> String
 @extern(rs, "engine", "nt_init")
 fn nt_init(request: String) -> String
 
-@extern(rs, "engine", "nt_inspect")
-fn nt_inspect(path: String) -> String
-
 @extern(rs, "engine", "nt_toml_to_json")
 fn nt_toml_to_json(text: String) -> String
 
@@ -32,18 +31,22 @@ type Surface = { kind: String, imports: List[String], exports: List[String], siz
 // `replayed` counts the exchanges that were answered from a record.
 type Outcome = { exit_code: Int, error: String, replayed: Int }
 
-local fn strings(doc: Value, key: String) -> List[String] =
-  (value.get_array(doc, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
-
 effect fn inspect(path: String) -> Surface = {
-  let doc = json.parse(nt_inspect(path))!
-  guard let message = value.get_string(doc, "error") else none => Surface {
-    kind: value.get_string(doc, "kind") ?? "module",
-    imports: strings(doc, "imports"),
-    exports: strings(doc, "exports"),
-    size: value.get_int(doc, "size") ?? 0,
-  }
-  err(message)!
+  let b = fs.read_bytes(path) |> result.map_err((e) => "cannot read ${path}: ${e}")!
+  let s = wasm.surface(b) |> result.map_err((e) => "${path} is not WebAssembly: ${e}")!
+  Surface { kind: s.kind, imports: s.imports, exports: s.exports, size: bytes.len(b) }
+}
+
+// Whether every memory of the guest at `path` fits a slot of the pooling
+// allocator: at most 4 GiB, all a 32-bit memory can be. A guest with a 64-bit
+// or a shared memory, or one that cannot be read, runs the ordinary way. The
+// engine takes the answer only for a file of the length given here.
+effect fn pool_fit(path: String) -> (Bool, Int) = match fs.read_bytes(path) {
+  err(_) => (false, -1),
+  ok(b) => match wasm.surface(b) {
+    err(_) => (false, -1),
+    ok(s) => (s.memories |> list.all((m) => not m.memory64 and not m.shared), bytes.len(b)),
+  },
 }
 
 effect fn toml(text: String) -> Value = {
@@ -130,11 +133,19 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
     ("listen", value.string(g.publish)),
   ])
 
+local effect fn with_pool_fit(req: Value) -> Value = {
+  let (fits, size) = pool_fit(value.get_string(req, "path") ?? "")!
+  match value.as_object(req) {
+    ok(pairs) => value.object(pairs + [("fits_the_pool", value.bool(fits)), ("wasm_size", value.int(size))]),
+    err(_) => req,
+  }
+}
+
 // Runs to completion on this process's stdout and stderr. A request that
 // names an address to listen on is served there until interrupted.
 effect fn run(req: Value) -> Outcome = {
   let serving = (value.get_string(req, "listen") ?? "") != ""
-  let doc = json.parse(if serving then nt_serve(json.stringify(req)) else nt_run(json.stringify(req)))!
+  let doc = json.parse(if serving then nt_serve(json.stringify(with_pool_fit(req)!)) else nt_run(json.stringify(req)))!
   Outcome {
     exit_code: value.get_int(doc, "exit_code") ?? 125,
     error: value.get_string(doc, "error") ?? "",
