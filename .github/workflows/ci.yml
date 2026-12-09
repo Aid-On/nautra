@@ -22,7 +22,9 @@ jobs:
         # (Amazon Bedrock AgentCore Runtime); x86-64 is what the rest do.
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # About 20 minutes as a rule. The first run after a Rust example changes
+    # compiles DuckDB again, which is most of the rest.
+    timeout-minutes: 50
     services:
       registry:
         image: registry:2
@@ -65,6 +67,16 @@ jobs:
         with:
           go-version: stable
           cache: false
+      # Two of the Rust examples are SQLite and DuckDB themselves, which are
+      # C and C++: wasi-sdk compiles those. All of DuckDB is some 17 minutes
+      # of CPU time, so what the Rust examples compiled to is kept between
+      # runs, and built again only when one of them or the compiler changes.
+      - name: wasi-sdk
+        run: echo "WASI_SDK_PATH=$(bash scripts/install-wasi-sdk.sh "$HOME/wasi-sdk")" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: target/rust-examples
+          key: rust-examples-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-wasi-sdk.sh', 'examples/rust/**') }}
       - name: Examples in Go and Rust
         run: |
           rustup target add wasm32-wasip2

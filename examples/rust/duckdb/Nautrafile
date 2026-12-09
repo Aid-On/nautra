@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+wasm = "../../../target/wasm/rust/duckdb.wasm"
+description = "SQL in DuckDB, over files and in a database: duckdb FILE|:memory: 'STATEMENT'... (or statements on stdin, with -i)"
+
+[wants]
+mounts = ["/data"]

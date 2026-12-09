@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# How DuckDB's C++ is compiled for WASI. cargo reads this file only when it
+# is run from this directory.
+[env]
+# - Exceptions in the encoding wasmtime runs (clang's default is the older one).
+# - One thread: WASI 0.2 has no others.
+# - The parts of POSIX that wasi-libc emulates, and the few it has no word
+#   for at all, which wasi/wasi_shim.h answers.
+CXXFLAGS_wasm32_wasip2 = "-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false -DDUCKDB_NO_THREADS -D_WASI_EMULATED_MMAN -D_WASI_EMULATED_SIGNAL -D_WASI_EMULATED_PROCESS_CLOCKS -D_WASI_EMULATED_GETPID -include wasi_shim.h"
+# Where wasi_shim.h is, and the two headers that stand in for wasi-libc's.
+CPLUS_INCLUDE_PATH = { value = "wasi", relative = true }

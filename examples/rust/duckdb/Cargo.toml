@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "duckdb-example"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# DuckDB is C++, compiled here from the source the crate carries: this
+# example is built only when WASI_SDK_PATH names a wasi-sdk.
+[package.metadata.example]
+wasi-sdk = true
+
+[[bin]]
+name = "duckdb"
+path = "src/main.rs"
+
+[dependencies]
+# bundled: DuckDB's source, compiled here. parquet and json: those two
+# extensions linked in, since nothing can be loaded once it runs.
+duckdb = { version = "1.20001", default-features = false, features = ["bundled", "parquet", "json"] }
+
+[build-dependencies]
+cc = "1"
+
+# A smaller binary starts sooner: nautra compiles it each time it runs.
+[profile.release]
+opt-level = "s"
+panic = "abort"
+strip = true
