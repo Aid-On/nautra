@@ -189,6 +189,6 @@ anywhere. More in [Registries](../manuals/registries.md).
 
 ## Next
 
-- [Coming from Docker](../guides/coming-from-docker.md)
+- [Coming from a container engine](../guides/coming-from-containers.md)
 - [Building a workload](../guides/workloads.md) in your own language
 - The [command line reference](../reference/cli/README.md)

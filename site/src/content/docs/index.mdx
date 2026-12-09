@@ -1,5 +1,5 @@
 ---
-title: Nautra
+title: Build, ship and run WebAssembly workloads
 description: Build, ship and run WebAssembly workloads, with exactly what you grant them.
 template: splash
 hero:
@@ -14,8 +14,8 @@ hero:
       link: /nautra/get-started/quickstart/
       icon: right-arrow
       variant: primary
-    - text: Coming from Docker
-      link: /nautra/guides/coming-from-docker/
+    - text: Install
+      link: /nautra/get-started/install/
       variant: secondary
     - text: GitHub
       link: https://github.com/Aid-On/nautra
@@ -39,7 +39,7 @@ copied 5 characters from /data/in.txt to /data/out.txt
 
 Nautra is to WebAssembly what a container engine is to Linux containers: it
 packages a `.wasm` binary as an image, moves it through any OCI registry, and
-runs it. The commands are the ones you know. What is underneath them is not.
+runs it. It does not replace one: it runs WebAssembly, not Linux programs.
 
 <CardGrid>
 	<Card title="It starts with nothing" icon="approve-check">
@@ -69,7 +69,7 @@ runs it. The commands are the ones you know. What is underneath them is not.
 <CardGrid>
 	<LinkCard title="Install" description="A release, the container image, or from source." href="/nautra/get-started/install/" />
 	<LinkCard title="Quick start" description="Run a workload, grant it things, package it, publish it." href="/nautra/get-started/quickstart/" />
-	<LinkCard title="Coming from Docker" description="Each command and option you know, and what stands in its place." href="/nautra/guides/coming-from-docker/" />
+	<LinkCard title="Coming from a container engine" description="Each command and option you know, what nautra has for it, and what a container does that a workload here cannot." href="/nautra/guides/coming-from-containers/" />
 	<LinkCard title="Building a workload" description="Getting a .wasm file out of Go, Rust and other languages." href="/nautra/guides/workloads/" />
 	<LinkCard title="Command line reference" description="Every command, one page each." href="/nautra/reference/cli/" />
 	<LinkCard title="Security model" description="What is confined, by what, and what nautra promises." href="/nautra/manuals/security/" />

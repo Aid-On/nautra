@@ -14,8 +14,9 @@ nothing, and gets exactly what the `run` line grants it.
 
 ## Guides
 
-- [Coming from Docker](guides/coming-from-docker.md): each command and option
-  you know, and what stands in its place here
+- [Coming from a container engine](guides/coming-from-containers.md): each
+  command and option you know from Docker or Podman, what nautra has for
+  it, and what a container does that a workload here cannot
 - [Building a workload](guides/workloads.md): getting a `.wasm` file out of
   Go, Rust and other languages, and what such a program can and cannot do
 - [Running an HTTP service](guides/http-service.md): publish a service, keep
