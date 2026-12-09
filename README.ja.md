@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/Aid-On/nautra/actions/workflows/ci.yml"><img src="https://github.com/Aid-On/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-6447f0.svg" alt="License: Apache-2.0"></a>
-  <img src="https://img.shields.io/badge/status-pre--alpha-c679fc.svg" alt="Status: pre-alpha">
+  <img src="https://img.shields.io/badge/status-pre--release-c679fc.svg" alt="Status: pre-release">
 </p>
 
 <p align="center">
@@ -22,6 +22,7 @@
   <a href="#イメージ">イメージ</a> ·
   <a href="#レジストリ">レジストリ</a> ·
   <a href="#現状">現状</a> ·
+  <a href="./docs/README.md">ドキュメント</a> ·
   <a href="./docs/adr/">設計</a> ·
   <a href="./LICENSE">ライセンス</a>
 </p>
@@ -49,11 +50,19 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 
 開発元は [Aid-On](https://github.com/Aid-On) です。[Almide](https://github.com/almide/almide) で書かれ、[wasmtime](https://wasmtime.dev) の上で動きます。Nautra は [Porta](https://github.com/almide/porta) から派生しました。Porta はホストのカーネルでネイティブプロセスを閉じ込めます。Nautra が扱う単位は Wasm バイナリです。
 
+このページは要約です。詳しくは[ドキュメント](docs/README.md)（英語）にあります。[クイックスタート](docs/get-started/quickstart.md)、[Docker から来た人向けの対応表](docs/guides/coming-from-docker.md)、Go や Rust での[ワークロードの作り方](docs/guides/workloads.md)、コマンドとファイルごとの[リファレンス](docs/reference/cli/README.md)があります。
+
 ## クイックスタート
 
 リリースを使うか、ソースからビルドします。
 
-**リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
+**リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。次のスクリプトは、このマシン向けのアーカイブをダウンロードし、チェックサムの一覧と照合してから、`nautra` を `~/.local/bin` に置きます。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.4.0
+```
+
+Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
 
 ```bash
 docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.4.0 run /w/hello.wasm
@@ -397,12 +406,17 @@ web
 | | |
 |---|---|
 | `nautra run -d [--name NAME] [--rm] …` | バックグラウンドで始める。`--rm` を付けると、終わったときに記録を消す |
-| `nautra ps [-a]` | 実行中のものを一覧する。`-a` で、終わったものと終わり方も出す |
-| `nautra logs [-f] RUN` | 標準出力と標準エラーに書かれた内容を出す。`-f` で、終わるまで追い続ける |
+| `nautra ps [-a] [-q] [--json]` | 実行中のものを一覧する。`-a` で、終わったものと終わり方も出す |
+| `nautra logs [-f] [-n LINES] RUN` | 標準出力と標準エラーに書かれた内容を出す。`-f` で、終わるまで追い続ける |
+| `nautra inspect RUN` | どのプロセスか、どの行で始めたか、ログがどこにあるかを表示する |
 | `nautra stop [-t 10s] RUN…` | SIGTERM を送り、待っても終わらなければ SIGKILL を送る |
+| `nautra kill [-s SIGNAL] RUN…` | シグナルをすぐに送る |
+| `nautra wait RUN…` | 終わるまで待ち、終了コードを出す |
+| `nautra start RUN…`、`nautra restart RUN…` | 終わった実行を、始めたときと同じ行でもう一度始める。`restart` は実行中なら止めてから始める |
 | `nautra rm [-f] RUN…` | 終わった実行の記録とログを消す。`-f` で、実行中なら止めてから消す |
+| `nautra prune [-f]` | 終わった実行をすべて消し、どのイメージからも使われていない blob を消す |
 
-`RUN` には、名前、ID、ID の先頭部分のどれでも書けます。始めた直後に失敗した場合（ポートが使用中、マウント先がない、など）は、`ps` で探すまでもなく、`run -d` 自身が終了コードとともに報告します。バックグラウンドの実行は、マシンを止めれば終わります。自動では再開しません。
+`RUN` には、名前、ID、ID の先頭部分のどれでも書けます。始めた直後に失敗した場合（ポートが使用中、マウント先がない、など）は、`ps` で探すまでもなく、`run -d` 自身が終了コードとともに報告します。バックグラウンドの実行は、マシンを止めれば終わります。自動では再開しません。クラッシュや再起動のあとも動かし続けたいサービスは、ホストが持っているスーパーバイザ（systemd など）に任せます。[HTTP サービスを動かす](docs/guides/http-service.md#keeping-it-running)を見てください。
 
 ## イメージ
 
@@ -447,8 +461,8 @@ asks for  -v <dir>:/data, --allow-net api.example.com:443, -e API_TOKEN
 | | |
 |---|---|
 | `nautra build [-t NAME] [-f Nautrafile] [PATH]` | イメージを作る。`PATH` は Nautrafile のあるディレクトリか、`.wasm` ファイル |
-| `nautra images` | 一覧を出す |
-| `nautra inspect IMAGE\|FILE.wasm` | 中身、求めている権限、届きうる範囲を表示する |
+| `nautra images [-q] [--json]` | 一覧を出す。`-q` で名前だけを出す |
+| `nautra inspect [--json] IMAGE\|FILE.wasm` | 中身、求めている権限、届きうる範囲を表示する |
 | `nautra tag SOURCE NAME` | 別の名前を付ける |
 | `nautra rmi IMAGE…` | 名前を消す。どこからも参照されなくなった blob も消す |
 
@@ -463,7 +477,14 @@ nautra pull ghcr.io/you/app@sha256:…   # ダイジェストで固定する
 
 OCI Distribution API に対応したレジストリなら、どれでも使えます。レジストリ名のない名前（`app:v1`）はローカル専用です。Nautra には既定のレジストリがないので、書かれていないレジストリに接続することはありません。pull したものは、ストアに入れる前にすべてハッシュを計算し、指定されたダイジェストと照合します。Wasm のレイヤーを持たないイメージ（Linux コンテナのイメージ）は拒否します。
 
-ログイン情報は、環境変数 `NAUTRA_USERNAME` と `NAUTRA_PASSWORD` から読みます。パスワードにはレジストリのトークンも使えます。
+ログインを求めるレジストリには、そのレジストリ用に保存したログイン情報で答えます。
+
+```bash
+echo "$TOKEN" | nautra login -u you --password-stdin ghcr.io
+nautra logout ghcr.io
+```
+
+ログイン情報は、レジストリが受け付けることを確かめてから保存します。保存した情報は、そのレジストリにだけ送ります。保存先は `~/.nautra/auth.json` で、本人だけが読めるファイルです。暗号化はしていません。環境変数 `NAUTRA_USERNAME` と `NAUTRA_PASSWORD` の両方を設定すると、そのコマンドに限って、保存した情報の代わりにそちらを使います。パスワードにはレジストリのトークンも使えます。Docker Hub は `docker.io` と書きます。
 
 ## Linux で必要なもの
 
@@ -479,17 +500,25 @@ CI は、このチェックを `ubuntu-24.04`（x86-64）と `ubuntu-24.04-arm`�
 
 ## 現状
 
-**プレアルファです。** ここまでに書いた機能は動作し、macOS と CI 上の Linux で `scripts/integration.py` が検証しています。WASI 0.3 とその `wasi:http` は wasmtime でまだ実験的な扱いで、サービスの機能もその制約を受けます。push と pull はローカルの `registry:2` で検証済みですが、公開レジストリではまだ検証していません。
+**プレリリースです。** ここまでに書いた機能は動作し、macOS と、CI 上の Linux（x86-64 と arm64）で `scripts/integration.py` が検証しています。コマンドライン、Nautrafile、`nautra.toml`、ディスク上のストアは、今後のリリースの土台にするものです。ただし 1.0 までは、リリースでこれらを変えることがあります。変えたときは [CHANGELOG.md](CHANGELOG.md) に書きます。
+
+どこまで試したか：
+
+- **ワークロード。** 統合テストが動かしているのは Almide で書いたゲストです。Go（`GOOS=wasip1`）と Rust（`wasm32-wasip1`）のコアモジュール、Rust（`wasm32-wasip2`）のコンポーネントは、手で動かして確かめました。確かめたのは、ファイル、環境変数、標準入力、終了コードと、コンポーネントでのソケットです。
+- **レジストリ。** push と pull は CI で `registry:2` に対して検証しています。ログインは、ログインを求めるレジストリ（直接と、トークン経由の両方）に対して検証しています。手では、`ghcr.io` の公開 Wasm イメージをログインなしで pull しました。Docker Hub、Quay、Amazon ECR Public、`gcr.io`、`mcr.microsoft.com`、`registry.k8s.io` では、トークンの取得とマニフェストの取得を、Linux イメージとして拒否されるところまで試しました。公開レジストリへの push はまだ試していません。
+- **WASI 0.3** とその `wasi:http` は wasmtime でまだ実験的な扱いで、サービスの機能もその制約を受けます。
 
 [ADR-0002](docs/adr/0002-agents.md) に書いたエージェント向けの機能は実装済みです。エージェントの実行基盤に載せる話は [ADR-0003](docs/adr/0003-platforms.md) にまとめています。Nautra 側の動作は Linux の x86-64 と arm64 で検証していますが、各基盤の上ではまだ動かしていません。
 
 まだ無いもの：
 
-- 再起動ポリシーと、マシン再起動後の自動再開
+- 再起動ポリシーと、マシン再起動後の自動再開。いまは、手で始め直す（`nautra restart`）か、ホストのスーパーバイザに任せます
 - 公開したポートの TLS と HTTP/2
 - 複数のワークロードをまとめて動かす機能（compose）と、その間のネットワーク
 - 署名、来歴の証明、pull してよいものを決めるポリシー
-- 認証情報ヘルパー、コンパイル結果のキャッシュ
+- 認証情報ヘルパー。保存したログイン情報は、本人だけが読めるファイルです
+- コンパイル結果のキャッシュ。バイナリは実行を始めるたびにコンパイルします
+- Intel 版 macOS と Windows 向けのリリース
 
 ## ライセンス
 

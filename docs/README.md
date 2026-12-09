@@ -1,0 +1,72 @@
+# Nautra documentation
+
+Nautra builds, ships and runs WebAssembly workloads. A workload starts with
+nothing, and gets exactly what the `run` line grants it.
+
+## Get started
+
+- [What Nautra is](get-started/overview.md): the unit, the model, and how it
+  differs from a container engine
+- [Install](get-started/install.md): a release, the container image, or from
+  source
+- [Quick start](get-started/quickstart.md): run a workload, grant it things,
+  package it, run it in the background, publish it
+
+## Guides
+
+- [Coming from Docker](guides/coming-from-docker.md): each command and option
+  you know, and what stands in its place here
+- [Building a workload](guides/workloads.md): getting a `.wasm` file out of
+  Go, Rust and other languages, and what such a program can and cannot do
+- [Running an HTTP service](guides/http-service.md): publish a service, keep
+  it running, put it behind the host's supervisor
+
+## Manuals
+
+Running
+
+- [Grants](manuals/grants.md): the model, the environment, stdin, and the
+  ceilings on memory, time and instructions
+- [Networking](manuals/networking.md): destinations, ranges, the public
+  internet, and what a name may lead to
+- [Storage](manuals/storage.md): directories, read-only mounts, and where
+  nautra keeps its own files
+- [Secrets](manuals/secrets.md): keys a workload uses without holding, and
+  requests nautra authenticates as the host
+- [Services](manuals/services.md): HTTP components on a published port, and
+  workloads run once per request
+- [Background runs](manuals/background-runs.md): start, list, follow, stop,
+  start again, remove
+
+Images
+
+- [Images](manuals/images.md): the Nautrafile, building, inspecting, the
+  local store
+- [Registries](manuals/registries.md): pull, push, logins, digests
+
+Agents
+
+- [Agents and tools](manuals/agents.md): a workload with tools, checks,
+  agents as tools, tools published over MCP, native commands
+- [Record, replay, resume](manuals/record-replay.md): a run's exchanges
+  written down and followed again
+
+Security
+
+- [Security model](manuals/security.md): what is confined and by what, what
+  nautra promises, and what it does not
+
+## Reference
+
+- [Command line](reference/cli/README.md): every command, one page each
+- [Nautrafile](reference/nautrafile.md): the file an image is built from
+- [nautra.toml](reference/nautra-toml.md): the file a workload and its tools
+  are run from
+- [Audit record](reference/audit-record.md): each line `--audit` writes
+- [Exit codes](reference/exit-codes.md)
+- [Environment variables and files](reference/environment.md)
+
+## Design
+
+The decisions behind all of this are the [ADRs](adr/): start with
+[ADR-0001](adr/0001-foundations.md).

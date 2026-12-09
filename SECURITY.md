@@ -6,5 +6,19 @@ Report a vulnerability privately through GitHub:
 
 Please do not open a public issue for a vulnerability.
 
-Nautra has no release yet, so there are no supported versions to list. This
-file will name them once the first release exists.
+## What counts
+
+Nautra promises that a workload reaches nothing its `run` line did not
+grant. Anything that breaks one of the promises in the
+[security model](docs/manuals/security.md#what-nautra-promises) is a
+vulnerability: a workload that reads a file outside its mounts, reaches an
+address it was not granted, learns a secret's value or a registry login, or
+runs bytes that do not match the digest they were named by.
+
+What a grant allows is not one. A workload given `--allow-net '*'` can send
+what it holds to the public internet, and that is what the grant says.
+
+## Supported versions
+
+Nautra is a pre-release, and a fix is made in the newest release only.
+[Releases](https://github.com/Aid-On/nautra/releases) lists them.
