@@ -21,8 +21,8 @@ env = ["*"]
 proc = ["ps", "kill"]
 # Stores that last as long as the process (src/reach.almd): the addresses a
 # run has been told `*` does not reach, said once, and how often the test
-# hook has answered for each name. Almide's check names none of them here.
-kv = []
+# hook has answered for each name.
+kv = ["nautra-asked", "nautra-told"]
 # Porta's native sandbox, built in: what confines a tool or a check that is a
 # native command. Its native code is the kernel-facing half of nautra's
 # sister project. "." is nautra's own native code, the engine.
