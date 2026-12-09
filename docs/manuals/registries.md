@@ -98,8 +98,15 @@ logged out of ghcr.io
   user of the machine. A registry token works as the password, and is the
   better thing to use.
 - The registry is asked whether it takes the login **before** it is stored.
-  A wrong password is refused and nothing is written.
-- A login is offered to the registry it was stored for and to no other.
+  A wrong password is refused and nothing is written. A registry that asks
+  nobody for a login cannot be asked about yours: it is stored, and nautra
+  says that it was not checked.
+- A login is offered to the registry it was stored for and to no other. It
+  goes to the registry itself and to the place the registry names for
+  tokens, and to that only over https (or on this machine). It does not go
+  with a download the registry redirects elsewhere, or with an upload the
+  registry sends to another host: if that host asks for a login, the push
+  stops.
 - Logins are kept in `~/.nautra/auth.json`, readable by you alone. They are
   encoded as base64, as Docker's `config.json` keeps them, and are **not
   encrypted**: anyone who can read your files can read them. There are no
@@ -142,6 +149,8 @@ nautra push localhost:5000/app:v1
 | `the registry asks for a login` | it answers nobody without one: `nautra login REGISTRY` |
 | `the registry rejected the login` | the user or the password is wrong, or the token has expired |
 | `access denied (403)` | the login is right and may not do this: check the token's scopes and the repository's permissions |
+| `sent the upload … to HOST, which asks for a login` | the registry keeps uploads on another host that wants a login of its own; yours is not given to it |
+| `as the place to ask for a token, which is not https` | the registry's token service is in plain http on another machine; a login is not sent there |
 | `not found` | no such repository or tag, as far as this login can see |
 | `not a WebAssembly image`, `published for …, not for WebAssembly` | it is a Linux container image |
 | `arrived with different contents; refusing it` | what came is not what the digest names |

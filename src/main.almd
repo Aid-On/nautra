@@ -1166,9 +1166,10 @@ local effect fn cmd_login(args: List[String]) -> Int = {
     none => err("login needs a password on stdin, so it stays out of the shell's history: `echo \"$TOKEN\" | nautra login -u ${user} --password-stdin ${registry_name}` (or set NAUTRA_PASSWORD); a registry token works as the password")!,
   }
   guard password != "" else err("the password is empty")!
-  registry.check_login(registry_name, user, password)!
+  let checked = registry.check_login(registry_name, user, password)!
   credentials.remember(registry_name, user, password)!
-  println("logged in to ${registry_name} as ${user}")
+  println(if checked then "logged in to ${registry_name} as ${user}"
+    else "stored a login for ${registry_name} as ${user}; the registry asked for none, so this one was not checked")
   0
 }
 
