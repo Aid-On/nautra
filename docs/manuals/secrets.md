@@ -17,6 +17,8 @@ $ nautra run --secret API_TOKEN@api.example.com app.wasm
   `nautra-secret-3f9a…`: a value that means nothing.
 - The workload sends the placeholder in whatever header its HTTP client
   uses. On a request to `HOST`, nautra puts the real value in its place.
+  In `Authorization: Basic` it is found inside the encoded user and password,
+  so `curl -u user:$NAME` and `git` over HTTPS work as they are.
 - A request that carries the placeholder to any other host is refused.
 - The grant also opens HTTPS to `HOST`, on port 443 unless a port is
   written, and nothing more.

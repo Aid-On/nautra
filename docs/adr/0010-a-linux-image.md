@@ -80,8 +80,8 @@ decides nothing, so it is not where the policy has to be read.
 - Only HTTP/1.1 and HTTPS. No WebSocket, no other protocol, no address
   written as one.
 - A program that pins a certificate, or carries its own trust store, fails.
-- A placeholder inside an encoded value (HTTP Basic) is not found, so the
-  request goes out without the key.
+- A placeholder inside a value encoded in any way but HTTP Basic's is not
+  found, so the request goes out without the key.
 - `-p`, `--record`, `--fuel`, tools and checks are refused.
 - A mounted directory is held to the 512 names of §3.
 - Layers compressed with zstd are refused.
