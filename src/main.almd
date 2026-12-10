@@ -254,7 +254,7 @@ local effect fn with_counter(request: Value) -> Value =
 // other word is an image, pulled for the architecture the guest has when it
 // is not stored. A name stored as a WebAssembly image is pulled again, as
 // Docker does for another platform.
-local effect fn locate_linux(line: grants.RunLine) -> (String, linux.Launch) = {
+local effect fn locate_linux(line: grants.RunLine, runner: linux.Runner) -> (String, linux.Launch) = {
   let text = line.image
   if is_file_word(text)! then {
     guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
@@ -277,7 +277,7 @@ local effect fn locate_linux(line: grants.RunLine) -> (String, linux.Launch) = {
     }
     let manifest = store.read_manifest(store_dir, stored.digest)!
     let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
-    (linux.disk(store_dir, stored.digest, manifest, reference.key(r), line.quiet)!, launch)
+    (linux.disk(store_dir, stored.digest, manifest, runner, reference.key(r), line.quiet)!, launch)
   }
 }
 
@@ -285,9 +285,9 @@ local effect fn locate_linux(line: grants.RunLine) -> (String, linux.Launch) = {
 // as any run's, before anything is fetched for it.
 local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   grants.fits_linux(line)!
-  let runner = linux.runner()!
   let (secrets, auths) = credentials(line, true)!
-  let (disk, launch) = locate_linux(line)!
+  let runner = linux.runner(line.quiet)!
+  let (disk, launch) = locate_linux(line, runner)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
   value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
     ("runner", value.string(runner.program)),

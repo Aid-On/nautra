@@ -7,7 +7,7 @@
 Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
 Docker Hub, for python:3.13-alpine. The servers are local and the key is
 random."""
-import base64, gzip, hashlib, http.server, io, json, os, pathlib, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time
+import base64, gzip, hashlib, http.server, io, json, os, pathlib, re, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 nautra, runner = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
@@ -196,9 +196,50 @@ def run(*args, stdin=None, timeout=240):
     return going.returncode, out, err, time.time() - begun
 
 
+pinned = (HERE.parent / "src/parts.almd").read_text()
+expect("the helper built here is the one nautra names", hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest() in pinned, hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest())
+parts = work / "parts"
+parts.mkdir()
+(parts / "nautra-guest-linux-arm64").write_bytes((helper / "nautra-guest").read_bytes())
+asked = []
+
+
+class Parts(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args):
+        super().__init__(*args, directory=str(parts))
+
+    def do_GET(self):
+        asked.append(self.path)
+        super().do_GET()
+
+    def log_message(self, *_):
+        pass
+
+
+mirror = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Parts)
+threading.Thread(target=mirror.serve_forever, daemon=True).start()
+told = {name: env.pop(name) for name in ("NAUTRA_LINUX_RUNNER", "NAUTRA_LINUX_HELPER")}
+env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
+code, out, err, _ = run(image, "true")
+expect("a part that cannot be fetched is said", code != 0 and "unkernel-rs-v0.11.3" in err and "404" in err, (code, err))
+archive = re.search(r"unkernel-rs-v0.11.3-[a-z0-9_-]+.tar.gz", err)[0]
+released = urllib.request.urlopen(f"https://github.com/NJannasch/unkernel-rs/releases/download/v0.11.3/{archive}", timeout=120).read()
+(parts / archive).write_bytes(released[:-1] + bytes([released[-1] ^ 1]))
+code, out, err, _ = run(image, "true")
+expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("unkernel-rs")), (code, err))
+(parts / archive).write_bytes(released)
 code, out, err, took = run(image, "python3", "-c", "print(6 * 7)")
 expect("an image is pulled, unpacked and run by its name", (code, out) == (0, "42\n") and "pulling" in err and "unpacking" in err, (code, out, err))
 print(f"     the first time {took:.1f} s")
+before = len(asked)
+code, out, err, _ = run(image, "echo", "again")
+expect("the next run fetches nothing", (code, out, err, len(asked)) == (0, "again\n", "", before), (code, out, err, asked))
+kept_helper = next((home / "cache/parts").rglob("nautra-guest"))
+kept_helper.chmod(0o700)
+kept_helper.write_bytes(b"#!/bin/sh\n")
+code, out, err, _ = run(image, "echo", "again")
+expect("a part that was changed is fetched again", (code, out) == (0, "again\n") and "fetching nautra-guest" in err, (code, out, err))
+env.update(told)
 code, out, err, took = run(image, "sh", "-c", "echo out; echo err >&2; exit 7")
 expect("a command's output, errors and exit code are its own", (code, out, err) == (7, "out\n", "err\n"), (code, out, err))
 print(f"     start to end {took:.2f} s")

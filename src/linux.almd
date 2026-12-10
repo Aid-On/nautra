@@ -12,6 +12,7 @@ import zstd
 import self.engine
 import self.image
 import self.oci
+import self.parts
 import self.store
 
 let ARCHITECTURE = "arm64"
@@ -20,9 +21,16 @@ type Launch = { args: List[String], env: List[image.EnvVar], user: String, workd
 
 type Runner = { program: String, helper: String }
 
-effect fn runner() -> Runner = Runner {
-  program: env.get("NAUTRA_LINUX_RUNNER") ?? "unkernel-rs",
-  helper: env.get("NAUTRA_LINUX_HELPER") |> option.to_result("--linux: set NAUTRA_LINUX_HELPER to the directory that holds nautra-guest (scripts/build-linux-guest.sh)")!,
+// The two programs, each from where its variable says, or else fetched.
+effect fn runner(quiet: Bool) -> Runner = Runner {
+  program: match env.get("NAUTRA_LINUX_RUNNER") {
+    some(at) if at != "" => at,
+    _ => parts.at_hand(parts.runner_for(engine.machine())!, quiet)!,
+  },
+  helper: match env.get("NAUTRA_LINUX_HELPER") {
+    some(dir) if dir != "" => dir,
+    _ => path.dirname(parts.at_hand(parts.GUEST, quiet)!),
+  },
 }
 
 local fn texts(config: Value, key: String) -> List[String] =
@@ -92,11 +100,10 @@ local effect fn plain_layer(data: Bytes, target: String) -> Unit = {
 // and kept under its manifest's digest. The layers are unpacked inside a
 // guest, by the program that starts a workload there: nothing of an image is
 // read as an archive on this machine.
-effect fn disk(store_dir: String, digest: String, m: oci.Manifest, said: String, quiet: Bool) -> String = {
+effect fn disk(store_dir: String, digest: String, m: oci.Manifest, r: Runner, said: String, quiet: Bool) -> String = {
   let dir = disks()!
   let made = path.join(dir, "${string.strip_prefix(digest, "sha256:") ?? digest}.disk")
   if fs.is_file(made) then made else {
-    let r = runner()!
     if not quiet then eprintln("unpacking ${said}, once")
     let scratch = "${made}.tmp-${process.pid()}"
     let plain = "${scratch}.layers"

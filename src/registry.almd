@@ -148,6 +148,27 @@ local effect fn fetch(mut s: Session, target: String, accept: List[String]) -> H
   resp
 }
 
+// A file at an address, for anyone to have: no login is offered or sent.
+// Every step of the way is https, or plain http on this machine.
+effect fn download(target: String) -> Bytes = {
+  var at = target
+  var hops = 0
+  var found: Bytes? = none
+  while option.is_none(found) {
+    guard kept_private(at) else err("${oci.printable(at)} is not https")!
+    let resp = exchange("", "GET", at, [], none)!
+    if is_redirect(http.status(resp)) and hops < 5 then {
+      let location = http.header(resp, "location") |> option.to_result("${authority(at)} redirected nowhere")!
+      at = if string.starts_with(location, "/") then "${string.take_while(at, (c) => c != ":")}://${authority(at)}${location}" else location
+      hops = hops + 1
+    } else {
+      guard http.status(resp) == 200 else err("${authority(at)} answered ${http.status(resp)}")!
+      found = some(http.body_bytes(resp))
+    }
+  }
+  found ?? bytes.new()
+}
+
 // The registry's own words for a failure, when it sent the standard error
 // document; kept short and stripped of control characters.
 local fn registry_says(resp: HttpResponse) -> String = {

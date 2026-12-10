@@ -1,0 +1,83 @@
+# Linux images
+
+Most software is built for Linux and has no WebAssembly build. `--linux`
+runs an ordinary Linux image under the same grants as a Wasm workload, with
+no hypervisor, no root and no daemon:
+
+```bash
+nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)'
+```
+
+The image runs on a Linux kernel compiled to WebAssembly
+([unkernel](https://github.com/pithings/unkernel)), which
+[unkernel-rs](https://github.com/NJannasch/unkernel-rs) boots. It is for what
+exists only for Linux: its processor is emulated, so work that computes is
+many times slower than in a Wasm workload. Where there is a Wasm build, run
+that.
+
+## The first run
+
+The first `--linux` run fetches what it needs, and each is used only while it
+is, byte for byte, the file nautra names:
+
+| What | From | Size |
+|---|---|---|
+| unkernel-rs 0.11.3 | its release on GitHub | 6 to 8 MB, packed |
+| `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
+| the kernel | fetched and checked by unkernel-rs itself | |
+
+The image is then pulled and unpacked into a disk, once: about 8 seconds for
+`python:3.13-alpine` and 26 for `python:3.13-slim` on an Apple M4 Pro. Later
+runs start in about a third of a second. `nautra builder prune` removes the
+disks.
+
+Nautra runs the `linux/arm64` image on every machine. The machine itself is
+Linux on x86-64 or arm64 with glibc, or a Mac with Apple silicon.
+
+## Grants
+
+They are the ones a Wasm workload has.
+
+```bash
+nautra run --linux \
+  --secret API_KEY@api.example.com \
+  --only 'POST api.example.com/v1/messages max=20' \
+  -v ./work:/work \
+  docker.io/library/python:3.13-alpine python3 /work/agent.py
+```
+
+- **The network.** The guest has no network device. A connection leaves as a
+  name, a port and bytes, and nautra sends each HTTP or HTTPS request the
+  grants let out. Programs need no proxy setting.
+- **Secrets.** The program holds a placeholder, and the key is put on the
+  request outside the guest ([Secrets](secrets.md)). For HTTPS nautra answers
+  with a certificate made for this run, whose authority it adds to the
+  image's trust store.
+- **Files.** What a run writes to the image is gone when it ends. A
+  directory given with `-v` is this machine's.
+- **The image's own settings**: its entry point, command, user, working
+  directory and environment are used.
+
+## What it does not do
+
+- Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
+  no address in place of a name.
+- A program that pins a certificate, or carries its own trust store, cannot
+  connect.
+- `-p`, `--record` and `--fuel` are refused, and so is an image as a tool or
+  a check.
+- A mounted directory fails once 512 of its names have been looked at.
+- `nautra inspect` cannot say what a Linux image may reach. The grants are
+  the only bound.
+
+## Without access to GitHub
+
+`NAUTRA_LINUX_PARTS` names another place to fetch the two files from, by the
+same names; what they must be does not change. `NAUTRA_LINUX_RUNNER` (a
+program) and `NAUTRA_LINUX_HELPER` (a directory that holds `nautra-guest`)
+name your own, which are not checked.
+
+## See also
+
+- [ADR-0010](../adr/0010-a-linux-image.md): how it works, and why this way
+- [Secrets](secrets.md), [Networking](networking.md)

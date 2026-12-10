@@ -83,6 +83,15 @@ shared between threads that outlive a `fan` are not in the language, and
 every machine that builds nautra; Go builds it anywhere with one command. It
 decides nothing, so it is not where the policy has to be read.
 
+Its release is a file named by its SHA-256 in `src/parts.almd`, as
+unkernel-rs's is. The build is the same on every machine (one Go version, no
+paths, no cgo), and CI builds it and holds the result to that digest, so the
+file that is fetched is the source that is read.
+
+Both are fetched by the first run that needs them and hashed again at every
+run. `nautra-guest` is not inside nautra's own binary: it would add 3 MB for
+everyone, and make Go necessary to build nautra.
+
 ## 5. What it does not do
 
 - Only HTTP/1.1 and HTTPS. No WebSocket, no other protocol, no address
@@ -98,9 +107,6 @@ decides nothing, so it is not where the policy has to be read.
 
 ## 6. Before this is more than a trial
 
-- unkernel-rs and the kernel fetched and checked by nautra. The kernel is
-  GPL-2.0-only and stays outside nautra's own files; someone qualified checks
-  that reading before a release.
-- `--linux` in the help and the reference. Until then it needs
-  `NAUTRA_LINUX_RUNNER` and `NAUTRA_LINUX_HELPER`, and
-  `scripts/linux_guest.py` shows how.
+- The kernel is GPL-2.0-only and is never in nautra's own files: unkernel-rs
+  fetches it from where it is published. Someone qualified checks that
+  reading before a release.
