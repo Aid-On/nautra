@@ -3,6 +3,26 @@
 Nautra builds, ships and runs WebAssembly workloads. A workload starts with
 nothing, and gets exactly what the `run` line grants it.
 
+```text
+$ nautra run ghcr.io/aid-on/hello
+hello, world
+```
+
+## Docker compatibility
+
+The commands and their options are Docker's, with Docker's meaning. What
+cannot be is refused with the reason.
+
+| | |
+|---|---|
+| Commands | `run` `build` `images` `inspect` `tag` `rmi` `pull` `push` `login` `logout` `ps` `port` `rename` `logs` `stop` `kill` `start` `restart` `wait` `rm` `system prune` `system df` `info` `version`, and `image …` / `container …` |
+| `run` | `-d` `-it` `--rm` `--name` `-e` `--env-file` `-v` `--mount type=bind` `-p [ADDRESS:]PORT:PORT` `-m` `--pull` `--cidfile`; `--read-only`, `--cap-drop`, `--network none` and their like are accepted, as every run already is that |
+| Listings | Docker's columns; `--format json` or a template over Docker's field names; `--filter`; `-q` |
+| On purpose, closer | a port is on this machine unless an address is written; a name without a registry is local; no password on the command line |
+| Not a container | no Linux binaries, no shell, no second process or thread, no UDP yet |
+
+The whole list: [Docker compatibility](reference/docker-compatibility.md).
+
 ## Get started
 
 - [What Nautra is](get-started/overview.md): the unit, the model, and how it
@@ -63,6 +83,8 @@ Security
 ## Reference
 
 - [Command line](reference/cli/README.md): every command, one page each
+- [Docker compatibility](reference/docker-compatibility.md): what of Docker's
+  works here, what is refused, and what differs on purpose
 - [Nautrafile](reference/nautrafile.md): the file an image is built from
 - [nautra.toml](reference/nautra-toml.md): the file a workload and its tools
   are run from

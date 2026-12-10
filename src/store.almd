@@ -24,6 +24,15 @@ effect fn home() -> String = match env.get("NAUTRA_HOME") {
 
 effect fn root() -> String = path.join(home()!, "store")
 
+// Where a guest's compiled code is kept between runs (ADR-0009): native
+// code the engine loads only from a directory of the user's own. It is
+// what `system df` calls the build cache, and `builder prune` empties it.
+// NAUTRA_NO_CACHE=1 keeps nothing and loads nothing.
+effect fn compiled_dir() -> String = match env.get("NAUTRA_NO_CACHE") {
+  some(set) if set != "" and set != "0" => "",
+  _ => path.join(path.join(home()!, "cache"), "compiled"),
+}
+
 local fn index_path(store: String) -> String = path.join(store, "index.json")
 
 fn blob_path(store: String, digest: String) -> String =

@@ -41,6 +41,30 @@ Nautra is to WebAssembly what a container engine is to Linux containers: it
 packages a `.wasm` binary as an image, moves it through any OCI registry, and
 runs it. It does not replace one: it runs WebAssembly, not Linux programs.
 
+## Docker's commands, Docker's options
+
+```text
+$ nautra run ghcr.io/aid-on/hello
+hello, world
+
+$ nautra run -d --name kv -p 16379:6379 kv-server
+$ nautra ps --format '{{.Names}} {{.Ports}}'
+kv 127.0.0.1:16379->6379/tcp
+```
+
+Where Docker has a word for a thing, it is nautra's word for it, with
+Docker's meaning; what cannot be is refused with the reason.
+
+| | |
+|---|---|
+| Commands | `run` `build` `images` `inspect` `tag` `rmi` `pull` `push` `login` `logout` `ps` `port` `rename` `logs` `stop` `kill` `start` `restart` `wait` `rm` `system prune` `system df` `info` `version` |
+| `run` | `-d` `-it` `--rm` `--name` `-e` `--env-file` `-v` `--mount type=bind` `-p [ADDRESS:]PORT:PORT` `-m` `--pull` `--cidfile`; `--read-only`, `--cap-drop`, `--network none` are accepted, as every run already is that |
+| Listings | Docker's columns, `--format json` or a template over Docker's field names, `--filter`, `-q` |
+| On purpose, closer | a port is on this machine unless an address is written; a name without a registry is local |
+| Not a container | no Linux binaries, no shell, no second process or thread, no UDP yet |
+
+<LinkCard title="Docker compatibility, in full" href="/nautra/reference/docker-compatibility/" />
+
 <CardGrid>
 	<Card title="It starts with nothing" icon="approve-check">
 		No directory, no network, no environment, a closed stdin. Each option on

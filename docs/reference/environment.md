@@ -10,6 +10,7 @@ grants, and nothing else.
 |---|---|
 | `NAUTRA_HOME` | where nautra keeps everything: images, background runs, logins. `~/.nautra` unless set |
 | `NAUTRA_USERNAME`, `NAUTRA_PASSWORD` | a registry login for this one command. When both are set they are used in place of a login `nautra login` stored. `nautra login` also reads them, in place of `-u` and `--password-stdin` |
+| `NAUTRA_NO_CACHE` | `1` keeps no guest's compiled code and loads none: every run compiles its guest ([ADR-0009](../adr/0009-compiled-code-kept.md)) |
 | `SOURCE_DATE_EPOCH` | for `nautra build`: the moment recorded in the image, in seconds, in place of now, so that the same inputs build the same digest |
 | `HOME` | where `~/.nautra` is, when `NAUTRA_HOME` is not set |
 
@@ -46,8 +47,19 @@ Everything is under `NAUTRA_HOME`.
 │       ├── run.json             what was started, and as which process
 │       ├── log                  its stdout and stderr
 │       └── exit                 its exit code, once it has ended by itself
+├── cache/compiled/              guests' compiled code, yours alone (0700)
 └── auth.json                    registry logins, readable by you alone
 ```
+
+### `cache/compiled/`
+
+What each guest compiled to, kept so that its next run does not compile it
+again: one file for each guest and engine, named for the SHA-256 of the
+guest's bytes. It is native code, so it is loaded only from a directory and
+a file that are yours and that no other user can write, and only when
+wasmtime agrees it made it; anything else is compiled again and replaced.
+`nautra system df` counts it as the build cache, and `nautra builder prune`
+empties it ([ADR-0009](../adr/0009-compiled-code-kept.md)).
 
 ### `store/`
 

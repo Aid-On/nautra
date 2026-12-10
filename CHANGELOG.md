@@ -5,9 +5,20 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
-## Unreleased
+## 0.5.0 — 2026-12-10
 
 ### Added
+
+- A guest's compiled code is kept between runs, in
+  `$NAUTRA_HOME/cache/compiled`, so a guest starts at once from its second
+  run: DuckDB's first query went from about 6 s to 0.21 s. It is loaded
+  only from a directory and a file that are the user's alone, and only when
+  wasmtime agrees it made it for this engine; anything else is compiled
+  again ([ADR-0009](docs/adr/0009-compiled-code-kept.md)). `system df`
+  counts it as the build cache, `builder prune` and `system prune` empty
+  it, and `NAUTRA_NO_CACHE=1` turns it off.
+- `nautra run ghcr.io/aid-on/hello` works once nautra is installed: each
+  release publishes it.
 
 - The permissions an Almide artifact declares are shown by `nautra inspect`
   and compared with the grants of each run: nautra says on stderr which

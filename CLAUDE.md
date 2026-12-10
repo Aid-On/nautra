@@ -11,7 +11,8 @@ tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
 what a scheme is; ADR-0005 is the permissions an Almide artifact declares,
 and how a run is compared with them; ADR-0006 is where `native/` goes: into
 Almide, stage by stage, until Nautra's own code is Almide alone; ADR-0007 is
-a workload that listens itself; ADR-0008 is the command line: where Docker
+a workload that listens itself; ADR-0009 is a guest's compiled code kept
+between runs; ADR-0008 is the command line: where Docker
 has a word for a thing, that word with Docker's meaning is Nautra's only
 word for it.
 
@@ -131,7 +132,9 @@ about twice as slowly. CI builds the same way.
 - A blob is checked against its digest wherever it is used: pulled, read,
   pushed, run, inspected. A blob is named by a sha256 digest and by nothing
   else (`oci.is_blob_name`); a manifest or an index that names one otherwise
-  is refused.
+  is refused. A guest's compiled code, kept between runs, is loaded only
+  from a directory and a file the user alone can write, and only as
+  wasmtime's own for this engine (ADR-0009, `native/engine/compiled.rs`).
 - What is named is what is used: a name pinned to a digest is never a file
   (`is_file_word`), and a run's record is the record of the directory it is
   in (`runs.load`).

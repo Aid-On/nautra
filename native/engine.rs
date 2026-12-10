@@ -36,6 +36,8 @@ mod init;
 mod inspect;
 #[path = "engine/invoke.rs"]
 mod invoke;
+#[path = "engine/compiled.rs"]
+mod compiled;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/lookup.rs"]
@@ -322,10 +324,11 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }
     let deadline = Deadline::arm(limits.timeout_ms);
+    let kept = request["compiled"].as_str().filter(|dir| !dir.is_empty()).map(std::path::Path::new);
     let ended = if component {
-        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
+        run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        run_module(&engine, &bytes, wasi, &limits, &deadline)
+        run_module(&engine, &bytes, kept, wasi, &limits, &deadline)
     };
     let mut report = match ended {
         Ok(result) => exit_report(result, &limits),
@@ -700,9 +703,9 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
-fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
-    let module = compiled(&MODULES, limits, bytes, || Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
+    let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
     let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
@@ -748,9 +751,9 @@ fn component_linker(engine: &Engine, p3: bool) -> Result<ComponentLinker<Compone
 
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
 /// imports them and the 0.2 ones otherwise.
-fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_component(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
     static COMPONENTS: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Component>>> = LazyLock::new(Default::default);
-    let component = compiled(&COMPONENTS, limits, bytes, || Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
+    let component = compiled(&COMPONENTS, limits, bytes, || compiled::code::<Component>(kept, engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
     let p3 = imports_p3(engine, &component);
     let mut store = Store::new(engine, ctx);
     store.limiter(|ctx| &mut ctx.limits);

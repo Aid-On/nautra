@@ -21,6 +21,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -2194,7 +2195,7 @@ def sqlite_example_checks(n, work, built, examples):
 
 def duckdb_example_checks(n, work, built, examples):
     """examples/rust/duckdb: DuckDB itself, compiled for WASI. The binary is
-    43 MB and is compiled each time it runs, so the runs here are few: seven."""
+    43 MB; the first run compiles it, and the rest load what was kept."""
     wasm, base, csv = built / "duckdb.wasm", work / "duckdb-data", examples / "sql" / "data"
     base.mkdir()
     duckdb = lambda *words, mode="", stdin=None: n("run", *(["-i"] if stdin else []), "-v", f"{csv}:/in:ro", "-v", f"{base}:/data{mode}", wasm, *words, stdin=stdin)
@@ -2209,6 +2210,11 @@ def duckdb_example_checks(n, work, built, examples):
         "COPY tides TO '/data/tides.parquet';\n")), 0, out="Count\n5\nCount\n1\nCount\n4\nCount\n6\n")
     made = ["days.csv", "tides.duckdb", "tides.parquet"]
     expect("DuckDB: its files are there, and the lock it held is gone", left() == made, left())
+    # Compiled once, by the first run above, and loaded since (ADR-0009).
+    began = time.monotonic()
+    check("DuckDB: a run after the first", duckdb(":memory:", "SELECT 42 AS answer"), 0, out="answer\n42\n")
+    took = time.monotonic() - began
+    expect(f"DuckDB: starts in under a second once its code is kept ({took:.2f} s)", took < 1.0, f"{took:.2f} s")
     expect("DuckDB: the CSV file it wrote", (base / "days.csv").read_text() == "port,days\nHakodate,2\nKushiro,1\nNemuro,1\nOtaru,2\n", (base / "days.csv").read_text() if (base / "days.csv").exists() else "no file")
     before = (base / "tides.duckdb").read_bytes()
     check("DuckDB: a run given the directory read-only cannot write", duckdb("/data/tides.duckdb", "DELETE FROM tides", mode=":ro"), 1, err="read-only mode")
@@ -2397,6 +2403,41 @@ def listen_checks(n, work):
     expect("listen: inspect --json has what it asks for", shown["wants"]["ports"] == ["6379"], repr(shown.get("wants")))
 
 
+def compiled_cache_checks(n, wasm):
+    """A guest's compiled code is kept between runs (ADR-0009), and loaded
+    only from what the user alone can write."""
+    kept = n.home / "cache" / "compiled"
+    check("cache: a run keeps its guest's compiled code", n("run", wasm("hello"), "kept"), 0, out="hello, kept")
+    files = sorted(kept.glob("*.cwasm"))
+    expect("cache: one file, for this guest and this engine", len(files) == 1 and files[0].name.startswith("module-"), repr(files))
+    if os.name == "posix":
+        expect("cache: the directory is the user's alone", stat.S_IMODE(kept.stat().st_mode) == 0o700, oct(kept.stat().st_mode))
+        expect("cache: and so is the file", stat.S_IMODE(files[0].stat().st_mode) == 0o600, oct(files[0].stat().st_mode))
+    check("cache: the next run loads it", n("run", wasm("hello"), "again"), 0, out="hello, again")
+    # A file another user could have written is not loaded: it is compiled
+    # anew, and the file replaced by one of the user's own.
+    files[0].chmod(0o666)
+    check("cache: a file others can write is passed over", n("run", wasm("hello"), "anew"), 0, out="hello, anew")
+    expect("cache: and replaced by the user's own", stat.S_IMODE(files[0].stat().st_mode) == 0o600, oct(files[0].stat().st_mode))
+    files[0].write_bytes(b"not native code at all")
+    files[0].chmod(0o600)
+    check("cache: a file that does not load is passed over", n("run", wasm("hello"), "still"), 0, out="hello, still")
+    expect("cache: and made again", files[0].stat().st_size > 1000, files[0].stat().st_size)
+    other = n.home / "elsewhere"
+    other.mkdir()
+    target = other / files[0].name
+    target.write_bytes(files[0].read_bytes())
+    files[0].unlink()
+    files[0].symlink_to(target)
+    check("cache: a link is not followed", n("run", wasm("hello"), "linked"), 0, out="hello, linked")
+    expect("cache: and is replaced by a file", not files[0].is_symlink(), files[0])
+    check("cache: system df counts it as the build cache", n("system", "df"), 0, out="Build Cache    1")
+    check("cache: builder prune empties it", n("builder", "prune", "-f"), 0, out="Total reclaimed space: ")
+    expect("cache: and nothing is kept", not kept.exists() or not any(kept.iterdir()))
+    check("cache: NAUTRA_NO_CACHE keeps nothing", n("run", wasm("hello"), "uncached", env={"NAUTRA_NO_CACHE": "1"}), 0, out="hello, uncached")
+    expect("cache: and nothing was kept", not kept.exists() or not any(kept.iterdir()))
+
+
 def docker_line_checks(n, wasm, work):
     """The run line is Docker's where Docker has the word (ADR-0008): its
     spellings are read, an option that asks for what every run here already
@@ -2478,6 +2519,7 @@ def run_checks(n, work):
     check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
     check("unknown option is refused", n("run", "--frob", wasm("hello")), 125, err="unknown option '--frob'")
     docker_line_checks(Nautra(n.binary, work / "home-docker"), wasm, work)
+    compiled_cache_checks(Nautra(n.binary, work / "home-cache"), wasm)
     check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="an image exposes no ports to publish; name the port with -p")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")
 

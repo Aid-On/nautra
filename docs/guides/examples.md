@@ -103,9 +103,10 @@ example's README says how it deals with them:
   beside the database. DuckDB is given no lock at all, so its example takes
   one the same way itself. Runs take turns; a program on the host that locks
   the usual way is not kept out.
-- **A binary is compiled each time it starts.** SQLite is 1.2 MB and a query
-  takes about 0.18 s. DuckDB is 43 MB and a query takes about 6 s, nearly
-  all of it that compilation.
+- **A binary is compiled the first time it starts.** DuckDB is 43 MB and
+  its first query takes about 6 s, nearly all of it that compilation; nautra
+  keeps the compiled code, and every query after that takes about 0.2 s.
+  SQLite's take 0.13 s and then 0.01 s.
 
 ## See also
 
