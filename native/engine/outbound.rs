@@ -128,7 +128,7 @@ impl Secret {
     }
 
     fn bound_to(&self, host: &str, port: u16) -> bool {
-        self.hosts.iter().any(|(bound, bound_port)| bound.eq_ignore_ascii_case(host) && *bound_port == port)
+        self.hosts.iter().any(|(bound, bound_port)| same_host(bound, host) && *bound_port == port)
     }
 }
 
@@ -160,8 +160,17 @@ impl AuthGrant {
     }
 
     fn bound_to(&self, host: &str, port: u16) -> bool {
-        self.host.eq_ignore_ascii_case(host) && self.port == port
+        same_host(&self.host, host) && self.port == port
     }
+}
+
+/// Whether two spellings are the same host: without regard to case, and
+/// with or without the root's dot. A request to `api.example.com.` goes
+/// where one to `api.example.com` goes, so it is held to the same grants,
+/// secrets and authentication; were it not, a guest could spell a host
+/// another way to have a request leave unsigned.
+fn same_host(a: &str, b: &str) -> bool {
+    a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
 }
 
 /// The largest body read whole for a scheme that asks for its hash.
@@ -276,7 +285,7 @@ impl Outbound {
     fn names(&self, host: &str, port: u16) -> bool {
         let address = host.parse::<IpAddr>().ok();
         self.rules.iter().any(|(granted, granted_port)| {
-            let named = granted.eq_ignore_ascii_case(host)
+            let named = same_host(granted, host)
                 || address.is_some_and(|ip| granted.contains('/') && Range::of(granted).is_ok_and(|range| range.holds(ip.to_canonical())));
             named && granted_port.is_none_or(|granted| granted == port)
         })

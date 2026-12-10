@@ -1692,7 +1692,14 @@ def named_blob_checks(n, work):
         def do_GET(self):
             asked.append(self.path)
             name = self.path.split("/")[3] if self.path.count("/") >= 5 else ""
-            if self.path == "/v2/" or (name in indexes and self.path.endswith("/manifests/v1")):
+            if name == "huge" and self.path.endswith("/manifests/v1"):
+                # A manifest that says its config is a terabyte.
+                body = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "config": {"mediaType": "application/vnd.wasm.config.v0+json", "digest": "sha256:" + "1" * 64, "size": 2 ** 40},
+                    "layers": [{"mediaType": "application/wasm", "digest": "sha256:" + "2" * 64, "size": 2}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+            elif self.path == "/v2/" or (name in indexes and self.path.endswith("/manifests/v1")):
                 body = b"{}" if self.path == "/v2/" else json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": indexes[name]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/vnd.oci.image.index.v1+json")
@@ -1712,6 +1719,8 @@ def named_blob_checks(n, work):
     check("an index that names its entry by another kind of digest is refused", n("pull", f"{registry}/x/other-digest/app:v1"), 125, err="something other than a sha256 digest")
     check("so is one that names it by something that is no digest", n("pull", f"{registry}/x/a-path/app:v1"), 125, err="something other than a sha256 digest")
     expect("and what they named was never asked for", not any("sha512" in path or ".." in path for path in asked), repr(asked))
+    check("a blob said to be larger than nautra fetches for one is refused", n("pull", f"{registry}/x/huge/app:v1"), 125, err="more than nautra fetches for one")
+    expect("before it is asked for", not any("/blobs/" in path for path in asked), repr(asked))
     code, _, said = n("pull", f"{registry}/x/loud/app:v1")
     expect("what a registry says of an image reaches the terminal without what steers one", code == 125 and "arch0[31m2J, arch1" in said and not any(c in said for c in "\x1b\x07\u009b‮"), repr(said))
     expect("and at a length a person can read", "and 12 more" in said and "arch19" not in said, repr(said))
