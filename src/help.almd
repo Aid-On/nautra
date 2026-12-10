@@ -27,7 +27,7 @@ let GRANTS = list.join([
   "  -p, --publish [ADDRESS:]PORT:PORT",
   "                                 a port of this machine (this machine only unless an",
   "                                 address is named), then the workload's own: 80 for an",
-  "                                 HTTP service, the same port for one that listens itself",
+  "                                 HTTP service, the port it binds for one that listens itself",
   "  -i, --interactive              this terminal's stdin",
   "  -m, --memory SIZE              a memory ceiling (64m, 1g)",
   "      --timeout DURATION         a deadline (500ms, 30s, 2m)",

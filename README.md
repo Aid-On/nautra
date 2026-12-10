@@ -132,7 +132,7 @@ it belongs to the workload.
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
-| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own, as Docker writes it: 80 for an HTTP service, which nautra listens for; the same port for a server that listens itself, over TCP. This machine only unless an address is named |
+| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own, as Docker writes it: 80 for an HTTP service, which nautra listens for; the port it binds for a server that listens itself, over TCP. This machine only unless an address is named |
 | `-i` | this terminal's stdin |
 | `-m 64m` | a memory ceiling |
 | `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |

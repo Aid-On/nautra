@@ -26,9 +26,9 @@ own:
 
 - **80 for an HTTP service.** A component exports a handler and holds no
   socket, so it has no port it could choose; its port is the port of HTTP.
-- **the same port for a workload that listens itself.** It binds the port
-  of this machine, and nothing stands between the two sides to map one port
-  to another yet.
+- **the port it listens on, for a workload that listens itself.** It binds
+  that port on whatever address it likes, and nautra places the socket at
+  the port and address of this machine the line names.
 
 | | Reached on |
 |---|---|
@@ -162,19 +162,22 @@ kv-server: listening on 127.0.0.1:6379; no /data: keys are kept in memory, until
 written out, and `0.0.0.0:6379:6379` or `[::]:6379:6379` is every one. The
 option repeats, one port each time.
 
-**The workload binds the port of this machine.** Nautra does not move a
-socket somewhere other than where the workload asked, so both sides of the
-`-p` are the same port, and a server that binds every address by habit is
-refused where the port is published on this machine alone. Nautra says what
-would let it:
+**The line says where the socket is, as in Docker.** A server binds its own
+port on whatever address it is used to, often every address, `0.0.0.0`.
+Nautra makes that bind at the address and port of this machine the `-p`
+names, and tells the workload the address it asked for whenever it asks:
 
 ```text
-$ nautra run -p 16379:6379 kv-server.wasm
-nautra: -p 127.0.0.1:16379:6379 would map port 16379 of this machine to port 6379 of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p 6379:6379, or have it listen on 16379
-
-$ nautra run -p 6379:6379 kv-server.wasm 0.0.0.0:6379
-nautra: the workload asked to listen on 0.0.0.0:6379, and this run publishes the port on 127.0.0.1:6379: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:6379:6379
+$ nautra run -d --name kv -p 16379:6379 kv-server.wasm 0.0.0.0:6379
+$ nautra logs kv
+kv-server: listening on 0.0.0.0:6379; no /data: keys are kept in memory, until the run ends
+$ nautra port kv
+6379/tcp -> 127.0.0.1:16379
 ```
+
+It is reached at `127.0.0.1:16379`, and on this machine alone: port 6379 is
+not open, and no other address is. A bind to a port the line does not
+publish is refused, and nautra says the `-p` that would publish it.
 
 **It opens nothing else.** A run with only a published port can take a
 connection and cannot make one: where it may go is still `--allow-net`.
@@ -196,8 +199,9 @@ workload:
 | requests side by side | handled by nautra | one thread: one loop over sockets that do not block |
 | with `--record` | no | no |
 
-What it does not do yet: UDP, and a port of this machine mapped to another
-port of the workload. A workload is a WASI 0.2 component here (Rust's
+What it does not do yet: UDP, and placing the socket of a WASI 0.3
+component (one of those binds the port of this machine as it is written).
+A workload is a WASI 0.2 component here (Rust's
 `wasm32-wasip2`); Go's `wasip1` has no sockets to listen with. The
 [kv-server example](../../examples/rust/kv-server/README.md) is a server of
 this kind. [ADR-0007](../adr/0007-a-workload-that-listens.md) is why a

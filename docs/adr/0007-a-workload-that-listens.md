@@ -52,32 +52,31 @@ have been two ways to write a line.
 A workload starts with nothing (ADR-0001), and this is one more thing a run
 line can name. Without it every bind is refused as before.
 
-## 2. The workload binds the port of this machine
+## 2. The line says where the socket is
 
-There is no rewriting of the address. The engine is asked about each bind
-and says yes or no; it does not put a socket somewhere other than where the
-guest asked. So the two sides of the `-p` are the same port, and a line
-that names two different ones is refused before anything runs:
-
-```
-nautra: -p 127.0.0.1:16379:6379 would map port 16379 of this machine to port 6379 of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p 6379:6379, or have it listen on 16379
-```
-
-A server that binds every address out of habit (`0.0.0.0`) is likewise
-refused where its port is published on this machine alone. The guest sees
-*permission denied* with no words of the host's in it, so nautra says on
-stderr what it asked for, what the run lets it have, and the option that
-would let it:
-
-```
-nautra: the workload asked to listen on 0.0.0.0:6379, and this run publishes the port on 127.0.0.1:6379: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:6379:6379
-```
+*Revised 2026-12-10 (ADR-0008). At first the engine only said yes or no to
+each bind, so the two sides of a `-p` had to be the same port and a server
+that bound `0.0.0.0` was refused under a port published on this machine
+alone.*
 
 In a container the workload's side of a published port is a world of its
 own: it binds any address and any port there, and the engine joins that to
-a port of the machine. Giving a workload here the same, so that it binds
-what it likes and nautra places the socket where the line says, is the next
-step, and is what both refusals above are waiting for.
+a port of the machine. Nautra does the joining at the bind. It stands in
+front of wasmtime's `wasi:sockets/tcp` (0.2): a bind the workload makes to
+one of its published ports, on whatever address, is made at the address and
+port of this machine the `-p` names, in the socket's family; and when the
+workload asks where its socket is, it is told the address it asked for.
+The socket check then holds that bind to the grants as it holds any other.
+
+```
+$ nautra run -p 16379:6379 kv-server.wasm 0.0.0.0:6379
+```
+
+is reached at `127.0.0.1:16379` and nowhere else. A bind to a port the line
+does not publish is passed on as it was asked, and refused; the guest sees
+*permission denied* with no words of the host's in it, so nautra says on
+stderr the `-p` that would publish it. A WASI 0.3 component's sockets are
+not placed yet: they bind the port of this machine as it is written.
 
 ## 3. Who may connect
 
@@ -119,9 +118,7 @@ wider.
 
 ## Not decided yet
 
-- The workload's side of a port as its own, as in section 2: any address
-  and any port there, placed by nautra where the line says. With it comes a
-  port of this machine mapped to another port of the workload.
+- Placing the sockets of a WASI 0.3 component, as section 2 does for 0.2.
 - A list of who may connect, held by nautra at each accept. The check is
   already asked about every accept with the caller's address.
 - UDP, as above.

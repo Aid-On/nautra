@@ -42,6 +42,8 @@ mod journal;
 mod lookup;
 #[path = "engine/native.rs"]
 mod native;
+#[path = "engine/ports.rs"]
+mod ports;
 #[path = "engine/outbound.rs"]
 mod outbound;
 #[path = "engine/resolve.rs"]
@@ -218,6 +220,7 @@ struct ComponentCtx {
     http: WasiHttpCtx,
     outbound: Outbound,
     lookups: Arc<Lookups>,
+    ports: Arc<ports::Ports>,
 }
 
 impl ComponentCtx {
@@ -228,6 +231,7 @@ impl ComponentCtx {
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
             lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone()),
+            ports: ports::Ports::of(request),
             outbound: Outbound::of(request, audit, tools, journal),
         }
     }
@@ -737,6 +741,7 @@ fn component_linker(engine: &Engine, p3: bool) -> Result<ComponentLinker<Compone
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(setup)?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(setup)?;
         lookup::guard(&mut linker, true, false).map_err(setup)?;
+        ports::place(&mut linker).map_err(setup)?;
     }
     Ok(linker)
 }

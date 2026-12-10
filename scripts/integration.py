@@ -1848,7 +1848,11 @@ def store_checks(n, wasm):
         waiting = subprocess.Popen([n.binary, "tag", "side:v0", "side:waited"], **quiet)
         time.sleep(1.2)
         expect(f"a lock {what} is waited for", waiting.poll() is None and (left / name).exists(), f"exit {waiting.poll()}, lock there: {left.exists()}")
-        shutil.rmtree(left)
+        # Let go of at once, as nautra lets go of one: moved aside, then
+        # removed. The waiting nautra may take the lock the moment it is gone.
+        aside = left.with_name("lock.let-go")
+        left.rename(aside)
+        shutil.rmtree(aside)
         expect(f"and the wait ends when it is let go ({what})", waiting.wait(timeout=30) == 0)
         check(f"the name given after the wait is removed ({what})", n("rmi", "side:waited"), 0)
 
@@ -2329,8 +2333,26 @@ def listen_checks(n, work):
         stop(server)
 
     # What the grant holds: the address and the port it names, and nothing else.
-    check("listen: every address is not this machine's alone", n("run", "-p", f"{port}:{port}", wasm, f"0.0.0.0:{port}"), 1,
-        err=f"nautra: the workload asked to listen on 0.0.0.0:{port}, and this run publishes the port on {here}: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:{port}:{port}")
+    # As in Docker: the workload binds its own port on any address, and the
+    # line says where on this machine that is (ADR-0008).
+    server = published(n, "run", "-p", f"{port}:6379", wasm, "0.0.0.0:6379", port=port)
+    try:
+        expect("listen: a server on every address and its own port is reached at the port the line names", redis(port, typed="PING\r\n") == "+PONG\r\n")
+        with socket.socket() as probe:
+            expect("listen: and on this machine alone", probe.connect_ex(("127.0.0.1", 6379)) != 0)
+        if sys.platform.startswith("linux"):
+            bound = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True).stdout
+            expect("listen: the socket is bound to 127.0.0.1 and the line's port, whatever the workload asked", f"127.0.0.1:{port} " in bound and f"0.0.0.0:{port} " not in bound, bound)
+    finally:
+        stop(server)
+    check("listen: the workload is told the address it asked for", n("run", "-d", "--name", "mapped", "-p", f"{port}:6379", wasm, "0.0.0.0:6379"), 0)
+    for _ in range(100):
+        if "listening on" in n("logs", "mapped")[1]:
+            break
+        time.sleep(0.05)
+    check("listen: and says it listens there", n("logs", "mapped"), 0, out="kv-server: listening on 0.0.0.0:6379")
+    check("listen: port says where it is reached", n("port", "mapped"), 0, out=f"6379/tcp -> {here}")
+    n("rm", "-f", "mapped")
     check("listen: another port is not the one granted", n("run", "-p", f"{port}:{port}", wasm, f"127.0.0.1:{other}"), 1,
         err=f"nautra: the workload asked to listen on 127.0.0.1:{other}, which this run does not let it: publish the port with -p {other}:{other}")
     audit = work / "listen.jsonl"
@@ -2347,12 +2369,11 @@ def listen_checks(n, work):
 
     # The line is read before anything runs.
     check("listen: a name is not an address to bind", n("run", "-p", f"localhost:{port}:{port}", wasm), 125, err="'localhost', which is not an address")
-    check("listen: one port is not mapped to another", n("run", "-p", f"{other}:{port}", wasm), 125, err=f"nothing maps one port to another yet: write -p {port}:{port}, or have it listen on {other}")
+    check("listen: a port of the workload is published once", n("run", "-p", f"{port}:6379", "-p", f"{other}:6379", wasm), 125, err="the workload's port is named by more than one -p")
     check("listen: one port alone is not read as anything", n("run", "-p", port, wasm), 125, err=f"'-p {port}' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p {port}:{port}")
     check("listen: the old word for it is gone", n("run", "--allow-listen", port, wasm), 125, err="unknown option '--allow-listen'")
     check("listen: connections from outside are not in a record", n("run", "--record", work / "listen-record.jsonl", "-p", f"{port}:{port}", wasm), 125, err="which a record cannot replay")
     check("listen: an HTTP service has the port of HTTP", n("run", "-p", f"{port}:{port}", built / "notes-api.wasm"), 125, err=f"its port is 80, the port of HTTP, and -p {here}:{port} names {port}. Write -p {port}:80")
-    check("listen: which is not a port this workload has", n("run", "-p", f"{port}:80", wasm), 125, err=f"-p {here}:80 would map port {port} of this machine to port 80 of the workload")
     check("listen: an image that declares no listening is told the run is wider", n("run", "-p", f"{port}:{port}", WASM / "declared.wasm"), 1, err=f"this run grants more than the image declares: -p {here}:{port}")
 
     # In a composition file, and in what an image asks for.

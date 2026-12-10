@@ -77,10 +77,17 @@ local fn mount_value(m: grants.Mount) -> Value =
 // the only ones a socket of its may be bound to by name, and what lets it
 // accept a connection at all. It is apart from the rest, which is about
 // where the workload may go.
+//
+// `published` says, for each of them, which port of the workload it is: a
+// bind the workload makes to that port, on any address, is made there
+// instead (ADR-0008). The engine only places it; whether it may be made
+// is still `bind`'s to say.
 local fn net_value(g: grants.Grants) -> Value = {
   let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
   let bind = value.array(g.listen |> list.map((address) => value.string(address)))
-  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except), ("bind", bind)])
+  let placed = if list.is_empty(g.listen) then [] else g.ports
+  let published = value.array(placed |> list.map((p) => value.object([("host", value.string(p.host)), ("guest", value.int(p.guest))])))
+  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except), ("bind", bind), ("published", published)])
   else {
     let named = g.net |> list.filter((rule) => rule.host != grants.PUBLIC)
     let ranged = g.net |> list.filter((rule) => rule.host == grants.PUBLIC)
@@ -91,6 +98,7 @@ local fn net_value(g: grants.Grants) -> Value = {
       ("ranges", value.array(ranged |> list.map((rule) => value.object([("port", value.int(rule.port)), ("except", except)])))),
       ("refused", except),
       ("bind", bind),
+      ("published", published),
       ("lookup", value.object([
         ("any", value.bool(list.any(g.net, every))),
         ("names", value.array(named |> list.filter((rule) => not every(rule)) |> list.map((rule) => value.string(rule.host)))),

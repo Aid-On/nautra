@@ -95,13 +95,13 @@ $ nautra run target/wasm/rust/kv-server.wasm
 kv-server: cannot listen on 127.0.0.1:6379: Permission denied (os error 2); a run is given the port with -p, for example `nautra run -p 6379:6379 kv-server.wasm`
 ```
 
-`-p 6379:6379` is this machine only. A server that asks for every address
-is refused, and nautra says what would let it:
+`-p 6379:6379` is this machine only, whatever address the server binds. As
+in Docker, the port of this machine can be another one:
 
 ```text
-$ nautra run -p 6379:6379 target/wasm/rust/kv-server.wasm 0.0.0.0:6379
-nautra: the workload asked to listen on 0.0.0.0:6379, and this run publishes the port on 127.0.0.1:6379: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:6379:6379
-kv-server: cannot listen on 0.0.0.0:6379: Permission denied (os error 2); a run is given the port with -p, for example `nautra run -p 6379:6379 kv-server.wasm`
+$ nautra run -d --name kv -p 16379:6379 target/wasm/rust/kv-server.wasm 0.0.0.0:6379
+$ nautra port kv
+6379/tcp -> 127.0.0.1:16379
 ```
 
 Given the directory read-only, it answers and keeps nothing new:

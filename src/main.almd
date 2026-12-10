@@ -233,11 +233,11 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
       none => g,
     }
   } else {
-    let listen = g.ports |> list.map((p) => {
-      let here = grants.port_of(p.host)
-      guard p.guest == here else err("${grants.as_written(p)} would map port ${here} of this machine to port ${p.guest} of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p ${p.guest}:${p.guest}, or have it listen on ${here}")
-      grants.listening_at(p.host)!
-    })!
+    // A port of the workload is placed at one address of this machine:
+    // two -p for the same one would leave the bind with two places to go.
+    let guests = g.ports |> list.map((p) => p.guest)
+    guard list.len(list.unique(guests)) == list.len(guests) else err("the workload's port is named by more than one -p; each of its ports is published once")
+    let listen = g.ports |> list.map((p) => grants.listening_at(p.host)!)!
     { ...g, listen: listen }
   }
 }

@@ -40,9 +40,9 @@ Releases before this file was started are described on the
   `nautra run -p 6379:6379 IMAGE`. It is for a server that is not an HTTP
   handler, one that speaks a protocol of its own or keeps a connection
   open; until now a workload could take no connection at all. The workload
-  binds the port of this machine, on this machine only unless an address is
-  named; nothing maps one port to another yet, and nothing else is opened
-  by it. In a composition file it is `[agent] publish`, and an image asks
+  binds its own port on any address, and nautra places the socket at the
+  port of this machine the line names (`-p 16379:6379`), on this machine
+  only unless an address is named; nothing else is opened by it. In a composition file it is `[agent] publish`, and an image asks
   for it with `[wants] ports`
   ([ADR-0007](docs/adr/0007-a-workload-that-listens.md)).
   [`examples/rust/kv-server`](examples/rust/kv-server/README.md) is a
