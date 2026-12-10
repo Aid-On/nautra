@@ -196,9 +196,10 @@ local effect fn get_manifest(mut s: Session, selector: String) -> Bytes = {
 }
 
 // Of a multi-platform index, the entry for WebAssembly — or its only entry.
-fn pick(index: oci.Index) -> oci.Descriptor! = {
+fn pick(index: oci.Index, wanted: String) -> oci.Descriptor! = {
   let architecture = (d: oci.Descriptor) => match d.platform { some(p) => value.get_string(p, "architecture") ?? "", none => "" }
-  match index.manifests |> list.find((d) => architecture(d) == "wasm") {
+  let system = (d: oci.Descriptor) => match d.platform { some(p) => value.get_string(p, "os") ?? "", none => "" }
+  match index.manifests |> list.find((d) => architecture(d) == wanted and (wanted == "wasm" or system(d) == "linux")) {
     some(d) => d,
     none => match index.manifests {
       [only] => only,
@@ -207,26 +208,28 @@ fn pick(index: oci.Index) -> oci.Descriptor! = {
       _ => {
         let all = index.manifests |> list.map(architecture) |> list.unique
         let shown = list.take(all, 8) |> list.map((a) => string.take(oci.printable(a), 32))
-        err("this image is published for ${list.join(shown, ", ")}${if list.len(all) > 8 then " and ${list.len(all) - 8} more" else ""}, not for WebAssembly")
+        err("this image is published for ${list.join(shown, ", ")}${if list.len(all) > 8 then " and ${list.len(all) - 8} more" else ""}, not for ${if wanted == "wasm" then "WebAssembly" else "linux/${wanted}"}")
       },
     },
   }
 }
 
-// Pulls an image into the store and returns its manifest.
-effect fn pull(store_dir: String, r: reference.Reference) -> oci.Descriptor = {
+// Pulls an image into the store and returns its manifest: the one for
+// `wanted`, which is `wasm` or the architecture of a Linux image.
+effect fn pull(store_dir: String, r: reference.Reference, wanted: String) -> oci.Descriptor = {
   var s = session(r)!
   let first = get_manifest(s, reference.selector(r))!
   let first_doc = json.parse(bytes.to_string_lossy(first)) |> result.map_err((e) => "the registry sent a manifest that is not JSON: ${e}")!
   let data = if option.is_some(value.get(first_doc, "manifests")) then {
-    let chosen = pick(oci.parse_index(bytes.to_string_lossy(first))!)!
+    let chosen = pick(oci.parse_index(bytes.to_string_lossy(first))!, wanted)!
     // What the index names is fetched by that name and checked against it,
     // which nautra can do for a sha256 digest and for nothing else.
     guard oci.is_blob_name(chosen.digest) else err("${reference.key(r)}'s index names its entry by something other than a sha256 digest, which nautra cannot check; refusing it")!
     get_manifest(s, chosen.digest)!
   } else first
   let manifest = oci.parse_manifest(bytes.to_string_lossy(data))!
-  guard option.is_some(oci.wasm_layer(manifest)) else err("${reference.key(r)} is not a WebAssembly image: it has no ${oci.WASM_LAYER} layer (nautra runs Wasm, not Linux containers)")!
+  guard wanted != "wasm" or option.is_some(oci.wasm_layer(manifest)) else err("${reference.key(r)} is not a WebAssembly image: it has no ${oci.WASM_LAYER} layer (nautra runs Wasm, not Linux containers)")!
+  guard wanted == "wasm" or oci.is_linux(manifest) else err("${reference.key(r)} is not a Linux image: its layers are not file systems")!
   for blob in [manifest.config] + manifest.layers {
     pull_blob(s, store_dir, blob)!
   }
@@ -343,9 +346,12 @@ test "an index yields its wasm entry" {
     platform: some(value.object([("architecture", value.string(arch)), ("os", value.string("x"))])),
   }
   let mixed = oci.Index { schemaVersion: 2, manifests: [entry("amd64", "sha256:a"), entry("wasm", "sha256:w")] }
-  assert_eq(pick(mixed)!.digest, "sha256:w")
+  assert_eq(pick(mixed, "wasm")!.digest, "sha256:w")
   let linux = oci.Index { schemaVersion: 2, manifests: [entry("amd64", "sha256:a"), entry("arm64", "sha256:b")] }
-  assert(result.is_err(pick(linux)))
+  assert(result.is_err(pick(linux, "wasm")))
+  assert(result.is_err(pick(linux, "arm64")))
+  let real = { ...entry("arm64", "sha256:c"), platform: some(value.object([("architecture", value.string("arm64")), ("os", value.string("linux"))])) }
+  assert_eq(pick({ ...linux, manifests: linux.manifests + [real] }, "arm64")!.digest, "sha256:c")
   let single = oci.Index { schemaVersion: 2, manifests: [entry("", "sha256:s")] }
-  assert_eq(pick(single)!.digest, "sha256:s")
+  assert_eq(pick(single, "wasm")!.digest, "sha256:s")
 }

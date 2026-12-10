@@ -102,6 +102,9 @@ type Grants = {
   record: String,
   // Refuse to run wider than the image's declaration (ADR-0005).
   declared_only: Bool,
+  // The target is a Linux image, or its disk, run on a Linux kernel in Wasm
+  // (ADR-0010).
+  linux: Bool,
 }
 
 // A parsed `nautra run` line: the grants, the image, and the guest's arguments.
@@ -141,6 +144,7 @@ fn nothing() -> Grants = Grants {
   audit: "",
   record: "",
   declared_only: false,
+  linux: false,
 }
 
 // `HOST:GUEST[:ro|:rw]`. The guest path is where the workload sees the
@@ -412,7 +416,7 @@ fn wants_value(flag: String) -> Bool =
 
 // Whether an option of a `run` line stands alone, with no value.
 fn stands_alone(flag: String) -> Bool =
-  list.contains(["-i", "--interactive", "-d", "--detach", "--declared-only", "--rm", "-q", "--quiet"], flag)
+  list.contains(["-i", "--interactive", "-d", "--detach", "--declared-only", "--linux", "--rm", "-q", "--quiet"], flag)
 
 // The options with a value that are about how a run is started, not about
 // what it is given.
@@ -505,6 +509,7 @@ fn parse_run(args: List[String]) -> RunLine! = {
           "-i" | "--interactive" => { grants = { ...grants, stdin: true } },
           "-d" | "--detach" => { detach = true },
           "--declared-only" => { grants = { ...grants, declared_only: true } },
+          "--linux" => { grants = { ...grants, linux: true } },
           // A foreground run leaves nothing behind; a background one leaves
           // its record and log until removed, unless this is given.
           "--rm" => { remove = true },
@@ -523,6 +528,36 @@ fn parse_run(args: List[String]) -> RunLine! = {
   guard name == "" or detach or remove else err("--name names a run that stays, and a foreground run leaves nothing behind: add -d to run it in the background, or --rm to say it is to leave nothing")
   guard cidfile == "" or detach else err("--cidfile is where a background run's id is written, and a foreground run has none: add -d")
   RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id, pull: pull, quiet: quiet, cidfile: cidfile }
+}
+
+// What a run of a Linux image cannot be given yet, said before it starts.
+fn fits_linux(line: RunLine) -> Unit! = {
+  let g = line.grants
+  guard list.is_empty(g.ports) else err("--linux: a port of a Linux image cannot be published yet")
+  guard g.fuel == 0 else err("--linux: --fuel counts a Wasm workload's work, and a Linux image has none to count; use --timeout")
+  guard g.record == "" else err("--linux: a run of a Linux image cannot be recorded yet")
+  guard not g.declared_only else err("--linux: a Linux image declares nothing to hold the run to")
+  ok(())
+}
+
+// The ports a Linux workload's connections are answered on: every port a
+// grant names, a secret's and an authenticated host's among them.
+fn reached_ports(g: Grants) -> List[Int] =
+  (g.net + (g.secrets |> list.flat_map((s) => s.hosts)) + (g.auths |> list.map((a) => a.host)))
+    |> list.map((rule) => rule.port)
+    |> list.filter((port) => port != 0)
+    |> list.unique
+
+test "a Linux image takes its command from the line, and not what it cannot have" {
+  let line = parse_run(["--linux", "--secret", "KEY@api.example.com:8443", "--allow-net", "pypi.org:443", "./alpine.disk", "sh", "-c", "id"])!
+  assert(line.grants.linux)
+  assert_eq(line.args, ["sh", "-c", "id"])
+  assert_eq(fits_linux(line), ok(()))
+  assert_eq(list.sort(reached_ports(line.grants)), [443, 8443])
+  for refused in [["--linux", "-p", "80:80", "./a.disk", "sh"], ["--linux", "--fuel", "9", "./a.disk", "sh"], ["--linux", "--record", "r", "./a.disk", "sh"], ["--linux", "--declared-only", "./a.disk", "sh"]] {
+    assert(result.is_err(fits_linux(parse_run(refused)!)))
+  }
+  assert(not nothing().linux)
 }
 
 test "--help among the options asks for the usage" {

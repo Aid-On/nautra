@@ -19,6 +19,7 @@ import self.engine
 import self.grants
 import self.help
 import self.image
+import self.linux
 import self.native
 import self.oci
 import self.reference
@@ -63,9 +64,9 @@ local fn kind_of(config: Value) -> String = match value.get_string(config, "os")
 local effect fn config_doc(store_dir: String, m: oci.Manifest) -> Value =
   (store.read_blob(store_dir, m.config.digest)? |> option.flat_map((data) => json.parse(bytes.to_string_lossy(data))?)) ?? value.object([])
 
-local effect fn pull_into(store_dir: String, r: reference.Reference, quiet: Bool) -> oci.Descriptor = {
+local effect fn pull_into(store_dir: String, r: reference.Reference, wanted: String, quiet: Bool) -> oci.Descriptor = {
   if not quiet then eprintln("pulling ${reference.key(r)}")
-  registry.pull(store_dir, r)!
+  registry.pull(store_dir, r, wanted)!
 }
 
 // Whether a word names a file here rather than an image: one written as a
@@ -124,11 +125,11 @@ local effect fn locate(line: grants.RunLine) -> Target = {
       none => {
         guard r.registry != "" else err("no image named ${reference.key(r)}: build it with `nautra build -t ${reference.key(r)}`, or name a registry to pull from")!
         guard line.pull != "never" else err("no image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
-        pull_into(store_dir, r, line.quiet)!
+        pull_into(store_dir, r, "wasm", line.quiet)!
       },
     }
     let manifest = store.read_manifest(store_dir, stored.digest)!
-    let layer = oci.wasm_layer(manifest) |> option.to_result("${reference.key(r)} has no WebAssembly layer to run")!
+    let layer = oci.wasm_layer(manifest) |> option.to_result(if oci.is_linux(manifest) then "${reference.key(r)} is stored as a Linux image: run it with --linux" else "${reference.key(r)} has no WebAssembly layer to run")!
     // Reading the blob checks it against its digest before it is run.
     let _ = store.read_blob(store_dir, layer.digest)!
     Target {
@@ -243,10 +244,79 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
   }
 }
 
+// The disk and the start of a Linux image. A path is a disk as it is; any
+// other word is an image, pulled for the architecture the guest has when it
+// is not stored. A name stored as a WebAssembly image is pulled again, as
+// Docker does for another platform.
+local effect fn locate_linux(line: grants.RunLine) -> (String, linux.Launch) = {
+  let text = line.image
+  if is_file_word(text)! then {
+    guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
+    (text, linux.Launch { args: line.args, env: [], user: "", workdir: "" })
+  } else {
+    let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
+    let store_dir = store.open()!
+    let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
+    let kept = match found {
+      some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
+      none => none,
+    }
+    let stored = match kept {
+      some(d) => d,
+      none => {
+        guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
+        guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
+        pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
+      },
+    }
+    let manifest = store.read_manifest(store_dir, stored.digest)!
+    let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
+    (linux.disk(store_dir, stored.digest, manifest, reference.key(r), line.quiet)!, launch)
+  }
+}
+
+// A run of a Linux image (ADR-0010). Its secrets and credentials are bound
+// as any run's, before anything is fetched for it.
+local effect fn prepare_linux(line: grants.RunLine) -> Value = {
+  grants.fits_linux(line)!
+  let runner = linux.runner()!
+  let (secrets, auths) = credentials(line, true)!
+  let (disk, launch) = locate_linux(line)!
+  let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
+  value.merge(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths), value.object([("linux", value.object([
+    ("runner", value.string(runner.program)),
+    ("helper", value.string(runner.helper)),
+    ("user", value.string(launch.user)),
+    ("workdir", value.string(launch.workdir)),
+    ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
+  ]))]))
+}
+
+// A line's secrets and the hosts it authenticates to. Each --auth is given
+// its scheme's meaning. A replay (`live` false) sends nothing anywhere, so it
+// needs no secret's value and authenticates nothing; any other run is refused
+// now, not at its first request, when the host lacks what a scheme needs.
+local effect fn credentials(line: grants.RunLine, live: Bool) -> (List[engine.BoundSecret], List[authenticator.Resolved]) = {
+  let secrets = bind_secrets(line.grants.secrets, live)!
+  let auths = line.grants.auths |> list.map((g) => authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!)!
+  if live then {
+    for a in auths {
+      authenticator.ready(a) |> result.map_err((e) => "--auth ${a.scheme}@${a.host.host}: ${e}")!
+    }
+  }
+  (secrets, auths)
+}
+
+// The guest's environment, each secret's placeholder under its name.
+local effect fn held_env(config: image.Config, g: grants.Grants, secrets: List[engine.BoundSecret]) -> List[(String, String)] =
+  (environment(config, g.env)! |> list.filter(((name, _)) => not list.any(secrets, (s) => s.name == name)))
+    + (secrets |> list.map((s) => (s.name, s.placeholder)))
+
 local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[String]) -> Value = {
   for mount in written_as.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
+  guard not written_as.grants.linux else prepare_linux(written_as)!
   let target = locate(written_as)!
   let argv = [target.name] + (if list.is_empty(written_as.args) then target.config.args else written_as.args)
   let surface = engine.inspect(target.path)!
@@ -260,20 +330,8 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
     eprintln("nautra: this image asks for grants this run does not give: ${list.join(missing, "  ")}")
   }
   compare_declared(line, surface, target.config.env |> list.map((e) => e.name))!
-  // A replay sends nothing anywhere, so it needs no secret's value.
-  let secrets = bind_secrets(line.grants.secrets, mode != "replay")!
-  // Each --auth is given its scheme's meaning. A replay authenticates
-  // nothing; any other run is refused now, not at its first request, when
-  // the host lacks what a scheme needs.
-  let auths = line.grants.auths |> list.map((g) => authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!)!
-  if mode != "replay" then {
-    for a in auths {
-      authenticator.ready(a) |> result.map_err((e) => "--auth ${a.scheme}@${a.host.host}: ${e}")!
-    }
-  }
-  // The guest holds each secret's placeholder under the secret's name.
-  let env_pairs = (environment(target.config, line.grants.env)! |> list.filter(((name, _)) => not list.any(secrets, (s) => s.name == name)))
-    + (secrets |> list.map((s) => (s.name, s.placeholder)))
+  let (secrets, auths) = credentials(line, mode != "replay")!
+  let env_pairs = held_env(target.config, line.grants, secrets)!
   let request = value.merge(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths), value.object([("compiled", value.string(store.compiled_dir()!))]))
   if mode == "" then request else {
     // A record is tied to the exact binary it was made with.
@@ -1013,9 +1071,10 @@ local effect fn compiled_size() -> Int = {
 
 local effect fn forget_compiled() -> Int = {
   let freed = compiled_size()!
-  let dir = store.compiled_dir()!
-  if dir != "" and fs.is_dir(dir) then {
-    fs.remove_all(dir)!
+  for dir in [store.compiled_dir()!, linux.disks()!] {
+    if dir != "" and fs.is_dir(dir) then {
+      fs.remove_all(dir)!
+    }
   }
   freed
 }
@@ -1513,7 +1572,8 @@ local fn only_wasm(w: Words) -> Unit! = match valued(w, ["--platform"]) {
 // new, and its name. With -q, the name alone.
 local effect fn cmd_pull(args: List[String]) -> Int = {
   let w = words(args, ["-q", "--quiet"], ["--platform"], "pull")!
-  only_wasm(w)!
+  let as_linux = valued(w, ["--platform"]) == some("linux/${linux.ARCHITECTURE}")
+  if not as_linux then only_wasm(w)!
   let r = match w.names {
     [one] => reference.parse(one)!,
     _ => err("pull takes one image")!,
@@ -1521,7 +1581,7 @@ local effect fn cmd_pull(args: List[String]) -> Int = {
   let quiet = has(w, ["-q", "--quiet"])
   let store_dir = store.open()!
   let before = store.resolve(store_dir, reference.key(r))! |> option.map((d) => d.digest)
-  let stored = pull_into(store_dir, r, quiet)!
+  let stored = pull_into(store_dir, r, if as_linux then linux.ARCHITECTURE else "wasm", quiet)!
   if not quiet then {
     println("Digest: ${stored.digest}")
     println(if before == some(stored.digest) then "Status: Image is up to date for ${reference.key(r)}" else "Status: Downloaded newer image for ${reference.key(r)}")

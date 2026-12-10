@@ -1,0 +1,99 @@
+# ADR-0010: A Linux image runs under the same grants
+
+Status: proposed, 2026-12-10. Issue: [#59](https://github.com/Aid-On/nautra/issues/59)
+
+Most software is built for Linux, and nautra runs only what has a Wasm
+build. A Linux kernel compiled to Wasm
+([unkernel](https://github.com/pithings/unkernel)) makes it possible to run
+the rest without a hypervisor, root or a daemon. What nautra has to add is
+what it adds to a Wasm workload: a bound on what is reached, and keys that
+are used without being held.
+
+```text
+nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.13-alpine python3 script.py
+```
+
+## 1. Nautra does not boot Linux
+
+[unkernel-rs](https://github.com/NJannasch/unkernel-rs) does, as a process of
+its own, used as it is released. It is about 30,000 lines that change every
+few days; a copy here would be a second project, and Rust that ADR-0006 is
+removing. The process starts with an empty environment but for `PATH`,
+`HOME`, `TMPDIR` and `XDG_CACHE_HOME`, so it never holds a secret's value.
+
+## 2. The guest has no network device
+
+unkernel-rs can give a guest a network with a list of allowed hosts. Nautra
+does not use it: two policies that must agree are one too many, and a request
+to another process of the host could not be told from any other.
+
+The guest has `lo` and nothing else. One pipe, the standard input and output
+of `unkernel-rs wrap-mcp`, leads out of it. `nautra-guest` (`guest/linux`),
+the first program in the guest, answers every name with an address of its
+own in 127.64.0.0/16, accepts connections to them on 80, 443 and the ports
+the grants name, and passes each on as a name, a port and bytes. The
+workload is started in a chroot of the image, as the user and in the
+directory the image names.
+
+On the host, `native/engine/linux.rs` reads a connection as HTTP, and as
+HTTPS behind a certificate made for that name and that run, whose authority
+is in the image's trust store. Each request goes to `Outbound`, the one place
+a Wasm workload's requests go. Grants, secrets, `--auth`, the ranges a name
+may not lead into, the scrubbed answer and the audit record are that code and
+no other.
+
+Nothing in the guest is trusted. A workload that takes `nautra-guest` over
+can name a destination and send bytes to it, which is what it could do
+already; it can also say what its own output and exit code were.
+
+A connection whose TLS handshake or `Host` names another host than the one
+that was looked up is refused.
+
+## 3. The image is a disk, and a run's writes are dropped
+
+A directory shared from the host does not hold an image: unkernel-rs 0.11.3
+refuses a lookup once 512 names are held, and Linux holds each name it has
+seen. The image is unpacked once into a disk file, kept under its manifest's
+digest in `cache/linux`, and each run writes to a copy in memory
+(`--disk-snapshot`). `nautra builder prune` removes the disks.
+
+The layers are checked against their digests and unpacked inside a guest, by
+`nautra-guest` in a chroot of the new disk. An archive made to write outside
+the place it is unpacked in has nowhere else to write, and nothing on this
+machine reads it as an archive. python:3.13-slim takes about 26 seconds, once.
+
+`linux/arm64` is the only platform, since it is the guest's. A name stored as
+a WebAssembly image is pulled again with `--linux`, as Docker does for another
+`--platform`.
+
+## 4. The helper is Go
+
+It has to be a static Linux binary that accepts connections, starts a
+program, and carries both over one pipe at once. Almide 0.71 cannot: values
+shared between threads that outlive a `fan` are not in the language, and
+`process` gives a child's output as text. Rust would need a Linux linker on
+every machine that builds nautra; Go builds it anywhere with one command. It
+decides nothing, so it is not where the policy has to be read.
+
+## 5. What it does not do
+
+- Only HTTP/1.1 and HTTPS. No WebSocket, no other protocol, no address
+  written as one.
+- A program that pins a certificate, or carries its own trust store, fails.
+- A placeholder inside an encoded value (HTTP Basic) is not found, so the
+  request goes out without the key.
+- `-p`, `--record`, `--fuel`, tools and checks are refused.
+- A mounted directory is held to the 512 names of §3.
+- Layers compressed with zstd are refused.
+- `nautra inspect` has nothing to say of a Linux image. The grants are the
+  only bound.
+- The guest's processor is emulated. It is for what exists only for Linux.
+
+## 6. Before this is more than a trial
+
+- unkernel-rs and the kernel fetched and checked by nautra. The kernel is
+  GPL-2.0-only and stays outside nautra's own files; someone qualified checks
+  that reading before a release.
+- `--linux` in the help and the reference. Until then it needs
+  `NAUTRA_LINUX_RUNNER` and `NAUTRA_LINUX_HELPER`, and
+  `scripts/linux_guest.py` shows how.

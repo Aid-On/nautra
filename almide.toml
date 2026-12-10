@@ -57,7 +57,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 http = "1"
-tokio = { version = "1", features = ["net", "signal", "time", "rt", "macros"] }
+tokio = { version = "1", features = ["net", "signal", "time", "rt", "macros", "process", "io-util", "sync"] }
 wasmparser = "0.258.3"
 serde_json = "1"
 sha2 = "0.10"
@@ -67,6 +67,9 @@ mimalloc = { version = "0.1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
+# The certificates a Linux guest is answered with, made for one run
+# (native/engine/linux.rs).
+rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 # The flags a file is opened with that std does not name (O_NOFOLLOW), and
 # the user id a kept file must belong to (native/engine/files.rs).
 libc = "0.2"
