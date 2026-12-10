@@ -27,6 +27,12 @@ fn origin_of(registry: String) -> String = {
   "${if local_host then "http" else "https"}://${registry}"
 }
 
+// Whether what is sent to a URL is read by its two ends alone: https, or
+// plain http on this machine, as for a registry.
+fn kept_private(target: String) -> Bool =
+  string.starts_with(target, "https://")
+    or (string.starts_with(target, "http://") and string.starts_with(origin_of(authority(target)), "http://"))
+
 // Docker Hub is named `docker.io` and answers at another host, and an image
 // with a one-word name there is kept under `library/`. Both are that one
 // registry's own habits, so they are spelled here and nowhere else: the name
@@ -87,6 +93,7 @@ local effect fn authorize_as(challenge: String, login: String?, registry: String
     let params = challenge_params(challenge)
     let lookup = (name: String) => (params |> list.find(((k, _)) => k == name) |> option.map(((_, v)) => v)) ?? ""
     guard lookup("realm") != "" else err("the registry refused the request and named no way to authenticate")!
+    guard kept_private(lookup("realm")) else err("the registry names ${oci.printable(lookup("realm"))} as the place to ask for a token, which is not https: a login is not sent where anyone on the way can read it")!
     // What the challenge did not say is left out, not sent empty.
     let query = url.build_query([("service", lookup("service")), ("scope", lookup("scope"))] |> list.filter(((_, said)) => said != ""))
     let headers = match login { some(c) => [("Authorization", c)], none => [] }
@@ -99,11 +106,17 @@ local effect fn authorize_as(challenge: String, login: String?, registry: String
   }
 }
 
+// The host of a URL, with its port if it names one.
+fn authority(target: String) -> String = {
+  let (_, rest) = string.split_once(target, "://") ?? ("", target)
+  string.take_while(rest, (c) => c != "/" and c != "?" and c != "#")
+}
+
 // `body` is sent byte for byte when there is one.
 local effect fn exchange(token: String, method: String, target: String, headers: List[(String, String)], body: Bytes?) -> HttpResponse = {
   let all = headers + (if token == "" then [] else [("Authorization", token)])
   let req = http.new_request(method, target, "", all)
-  let unreachable = (e: String) => "cannot reach ${string.take_while(string.drop(target, 8), (c) => c != "/")}: ${e}"
+  let unreachable = (e: String) => "cannot reach ${authority(target)}: ${e}"
   http.send(match body { some(data) => http.set_body_bytes(req, data), none => req }) |> result.map_err(unreachable)!
 }
 
@@ -222,7 +235,12 @@ local effect fn push_blob(mut s: Session, store_dir: String, d: oci.Descriptor) 
     let target = "${location}${if string.contains(location, "?") then "&" else "?"}digest=${url.encode_component(d.digest)}"
     // Reading the blob checks it against its digest before it leaves.
     let data = store.read_blob(store_dir, d.digest)!
-    let done = send(s, "PUT", target, [("Content-Type", "application/octet-stream")], some(data))!
+    // The place a registry names for an upload may be another host. The
+    // login is the registry's own, and goes with the upload only where the
+    // upload stays with the registry.
+    let kind = [("Content-Type", "application/octet-stream")]
+    let done = if string.starts_with(target, "${s.origin}/") then send(s, "PUT", target, kind, some(data))! else exchange("", "PUT", target, kind, some(data))!
+    guard http.status(done) != 401 or string.starts_with(target, "${s.origin}/") else err("the registry sent the upload of ${d.digest} to ${oci.printable(authority(target))}, which asks for a login: a login is given only to the registry it is for")!
     guard http.status(done) == 201 else err(refusal(s, done, "uploading blob ${d.digest}"))!
     true
   }
@@ -230,17 +248,20 @@ local effect fn push_blob(mut s: Session, store_dir: String, d: oci.Descriptor) 
 
 // Whether a registry takes a login: the root of its API is asked for as that
 // login. Nothing is stored here. A registry that asks nobody for a login
-// takes any.
-effect fn check_login(registry: String, user: String, password: String) -> Unit = {
+// cannot be asked about this one: the answer is then `false`, the login was
+// not checked.
+effect fn check_login(registry: String, user: String, password: String) -> Bool = {
   let (host, _) = endpoint(registry, "")
   let root = "${origin_of(host)}/v2/"
   let first = exchange("", "GET", root, [], none)!
-  let status = if http.status(first) != 401 then http.status(first) else {
+  let asked = http.status(first) == 401
+  let status = if not asked then http.status(first) else {
     let token = authorize_as(http.header(first, "www-authenticate") ?? "", some("Basic " + credentials.pack(user, password)), registry)!
     http.status(exchange(token, "GET", root, [], none)!)
   }
   guard status != 401 and status != 403 else err("${registry} rejected the login (${status})")!
   guard status == 200 else err("${registry} does not answer as a registry: ${status} for ${root}")!
+  asked
 }
 
 // Pushes a stored image. Returns how many blobs had to be uploaded.
@@ -266,6 +287,25 @@ test "only a registry on this machine is spoken to in plain http" {
   assert_eq(origin_of("ghcr.io"), "https://ghcr.io")
   assert_eq(origin_of("localhost.example.com"), "https://localhost.example.com")
   assert_eq(origin_of("registry.example.com:5000"), "https://registry.example.com:5000")
+}
+
+test "a login is sent over https, or in plain http on this machine alone" {
+  assert(kept_private("https://auth.docker.io/token"))
+  assert(kept_private("http://localhost:5001/token"))
+  assert(kept_private("http://127.0.0.1:5001/token?service=x"))
+  assert(kept_private("http://[::1]:5001/token"))
+  assert(not kept_private("http://auth.example.com/token"))
+  assert(not kept_private("http://localhost@auth.example.com/token"))
+  assert(not kept_private("http://localhost.example.com/token"))
+  assert(not kept_private("ftp://localhost/token"))
+  assert(not kept_private("/token"))
+}
+
+test "a URL's host is read whatever its scheme" {
+  assert_eq(authority("https://ghcr.io/v2/"), "ghcr.io")
+  assert_eq(authority("http://127.0.0.1:5057/v2/x?digest=y"), "127.0.0.1:5057")
+  assert_eq(authority("http://localhost:5000"), "localhost:5000")
+  assert_eq(authority("https://example.com?x=1"), "example.com")
 }
 
 test "a challenge is read quote to quote" {

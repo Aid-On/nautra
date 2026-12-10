@@ -9,6 +9,7 @@
 // A process id is only a number the system hands out again, so a run is
 // identified by its pid together with the moment that process was born.
 
+import datetime
 import env
 import fs
 import json
@@ -45,11 +46,76 @@ effect fn log_path(id: String) -> String = path.join(dir(id)!, "log")
 
 effect fn new_id() -> String = hex.encode(random.bytes(6))
 
-// When the process with this id was started, as `ps` prints it; none when
-// there is no such process.
-effect fn born(pid: Int) -> String? = match process.output(process.ProcessCommand { cmd: "ps", args: ["-o", "lstart=", "-p", int.to_string(pid)] }) {
+// The start time in a line of /proc/PID/stat: its 22nd field, counted in
+// clock ticks since the machine started. The second field is the command's
+// name in parentheses, which may hold spaces and parentheses of its own, so
+// the count begins after the last one.
+fn proc_start(stat: String) -> String? = {
+  let fields = string.split(string.trim(list.last(string.split(stat, ") ")) ?? ""), " ")
+  match list.get(fields, 19) {
+    some(ticks) if result.is_ok(int.parse(ticks)) => some(ticks),
+    _ => none,
+  }
+}
+
+// The seconds in what `ps -o etime=` prints, how long a process has run:
+// [[DD-]HH:]MM:SS.
+fn elapsed_seconds(text: String) -> Int? = {
+  let whole = string.trim(text)
+  let (days, clock) = string.split_once(whole, "-") ?? ("0", whole)
+  let parts = string.split(clock, ":")
+  var total = 0
+  var sound = list.len(parts) == 2 or list.len(parts) == 3
+  for part in parts {
+    match int.parse(part) {
+      ok(n) if n >= 0 => { total = total * 60 + n },
+      _ => { sound = false },
+    }
+  }
+  match int.parse(days) {
+    ok(d) if sound and d >= 0 => some(d * 86400 + total),
+    _ => none,
+  }
+}
+
+// When a process was started is written down in one of two ways, and each
+// reads the same whoever asks and under whatever TZ and locale:
+//
+//   proc:TICKS   on Linux, the kernel's own count, read without another
+//                program (an image with no `ps` in it has this)
+//   at:SECOND    elsewhere, the second it began: now, less how long `ps`
+//                says it has run
+//
+// The second way is good to within two seconds, since `ps` counts whole
+// seconds; a pid is not handed out again that soon.
+//
+// Records were written before as the date `ps` prints, which changes with TZ
+// and the locale: a run started under one was taken for ended under another,
+// and `prune -f` forgot it while it ran. That way is still read (`as_dated`),
+// never written.
+local effect fn counted(pid: Int) -> String? = match fs.read_text("/proc/${int.to_string(pid)}/stat") {
+  ok(stat) => proc_start(stat) |> option.map((ticks) => "proc:${ticks}"),
+  err(_) => none,
+}
+
+local effect fn began(pid: Int) -> Int? = {
+  let now = datetime.now()
+  match process.output(process.ProcessCommand { cmd: "ps", args: ["-o", "etime=", "-p", int.to_string(pid)] }) {
+    ok(st) => if st.code == 0 then elapsed_seconds(st.stdout) |> option.map((run) => now - run) else none,
+    err(_) => none,
+  }
+}
+
+local effect fn as_dated(pid: Int) -> String? = match process.output(process.ProcessCommand { cmd: "ps", args: ["-o", "lstart=", "-p", int.to_string(pid)] }) {
   ok(st) => if st.code == 0 and string.trim(st.stdout) != "" then some(string.trim(st.stdout)) else none,
   err(_) => none,
+}
+
+// When the process with this id was started; none when there is no such
+// process, or no way here to tell.
+effect fn born(pid: Int) -> String? = match counted(pid)! {
+  some(ticks) => some(ticks),
+  none => began(pid)! |> option.map((second) => "at:${int.to_string(second)}"),
 }
 
 effect fn save(r: Run) -> Unit = {
@@ -76,7 +142,17 @@ effect fn all() -> List[Run] = {
 }
 
 // Still the process that was started, not another that got its pid since.
-effect fn alive(r: Run) -> Bool = born(r.pid)! == some(r.born)
+// The record says in which way its process's start was written down.
+effect fn alive(r: Run) -> Bool =
+  if r.born == "" then false
+  else if string.starts_with(r.born, "proc:") then counted(r.pid)! == some(r.born)
+  else match string.strip_prefix(r.born, "at:") {
+    some(second) => match (int.parse(second), began(r.pid)!) {
+      (ok(then_), some(now_)) => then_ - now_ <= 2 and now_ - then_ <= 2,
+      _ => false,
+    },
+    none => as_dated(r.pid)! == some(r.born),
+  }
 
 effect fn exit_code(id: String) -> Int? =
   (fs.read_text_if_exists(path.join(dir(id)!, "exit"))! |> option.flat_map((text) => int.parse(string.trim(text))?))
@@ -200,6 +276,24 @@ test "the background process is started without the background options" {
 test "a value that is spelled like a background option is kept" {
   assert_eq(child_options(["-d", "-e", "-d", "-v", "--name", "--name", "web"]), ["-e", "-d", "-v", "--name"])
   assert_eq(child_options(["-e", "--name=x", "--audit", "--detach"]), ["-e", "--name=x", "--audit", "--detach"])
+}
+
+test "a process's start is read from the kernel's line for it" {
+  let line = "4242 (nautra) S 1 4242 4242 0 -1 4194560 1017 0 0 0 5 3 0 0 20 0 9 0 8912345 12345678 2051 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0\n"
+  assert_eq(proc_start(line), some("8912345"))
+  assert_eq(proc_start(string.replace(line, "(nautra)", "(a) b (c) d)")), some("8912345"))
+  assert_eq(proc_start("4242 (nautra) S 1"), none)
+  assert_eq(proc_start(""), none)
+}
+
+test "how long a process has run is read as ps prints it" {
+  assert_eq(elapsed_seconds("   00:07\n"), some(7))
+  assert_eq(elapsed_seconds("14:33:27"), some(14 * 3600 + 33 * 60 + 27))
+  assert_eq(elapsed_seconds(" 3-02:00:05"), some(3 * 86400 + 2 * 3600 + 5))
+  assert_eq(elapsed_seconds(""), none)
+  assert_eq(elapsed_seconds("07"), none)
+  assert_eq(elapsed_seconds("Thu Dec 10 08:02:55 2026"), none)
+  assert_eq(elapsed_seconds("1:2:3:4"), none)
 }
 
 test "a run record roundtrips" {

@@ -67,25 +67,29 @@ local let LOCK_WAIT_MS = 10000
 // directory that holds something is refused by the system, so of any number
 // that try at once exactly one succeeds, and the rest try again.
 //
+// The directory holds one file, and that file's name says who answers for
+// the lock: `held-PID`. Whoever moves a lock away, its holder or one that
+// found the holder gone, first renames that file to a name of its own. A
+// file that is not there cannot be renamed, so one alone succeeds, and only
+// on the lock it looked at: one that changed hands meanwhile has another
+// file in it. After that the directory is that one's alone to move.
+//
 // Returns the lock's path, for `unlock`.
 local effect fn lock(store: String) -> String = {
   let target = path.join(store, "lock")
-  let mine = "${target}.${process.pid()}"
+  let me = process.pid()
+  let mine = "${target}.${me}"
   fs.mkdir_p(mine)!
-  fs.write_text(path.join(mine, "pid"), "${process.pid()}\n")!
+  fs.write_text(path.join(mine, "held-${me}"), "")!
   var waited = 0
   var held = false
   while not held {
     match fs.rename(mine, target) {
       ok(_) => { held = true },
       err(_) => {
-        // Whoever holds it may have been killed while it did. A holder that
-        // is no longer a process is moved aside, by one of those waiting.
-        if waited % 500 == 0 and not holder_alive(target)! then {
-          let aside = "${target}.left-${process.pid()}"
-          if result.is_ok(fs.rename(target, aside)) then {
-            let _ = fs.remove_all(aside)
-          }
+        // Whoever holds it may have been killed while it did.
+        if waited % 500 == 0 then {
+          let _ = clear_if_left(target)
         }
         if waited >= LOCK_WAIT_MS then {
           let _ = fs.remove_all(mine)
@@ -99,23 +103,66 @@ local effect fn lock(store: String) -> String = {
   target
 }
 
-// Whether the process that wrote the lock is still there. A lock that cannot
-// be read is one being taken or let go at this moment, so it counts as held.
-local effect fn holder_alive(target: String) -> Bool =
-  match fs.read_text(path.join(target, "pid")) {
-    ok(text) => match int.parse(string.trim(text)) {
-      ok(pid) => result.is_ok(process.kill(pid, 0)),
-      err(_) => true,
-    },
-    err(_) => true,
-  }
+// The process a file in a lock answers for: `held-PID` is the holder, and
+// `left-PID` or `done-PID` the one that is moving the lock away.
+fn answers(name: String) -> Option[Int] = {
+  let parts = string.split(name, "-")
+  if list.len(parts) == 2 and list.contains(["held", "left", "done"], list.get(parts, 0) ?? "") then
+    match int.parse(list.get(parts, 1) ?? "") {
+      ok(pid) if pid > 0 => some(pid),
+      _ => none,
+    }
+  else none
+}
 
-// Lets go in one step, so the lock is never seen empty and half removed.
-local effect fn unlock(target: String) -> Unit = {
-  let aside = "${target}.done-${process.pid()}"
-  if result.is_ok(fs.rename(target, aside)) then {
-    let _ = fs.remove_all(aside)
+// Moves a lock away when the process answering for it is gone. A lock that
+// cannot be read, or holds no file that says whose it is, is one being taken
+// or let go at this moment, and is left alone.
+local effect fn clear_if_left(target: String) -> Unit = {
+  let me = process.pid()
+  let names = match fs.list_dir(target) {
+    ok(found) => found,
+    err(_) => [],
   }
+  for name in names {
+    match answers(name) {
+      some(pid) if not result.is_ok(process.kill(pid, 0)) => {
+        // Only one of those waiting gets to rename the file, and not if the
+        // lock is by now another's: then this file is not in it.
+        if result.is_ok(fs.rename(path.join(target, name), path.join(target, "left-${me}"))) then {
+          let aside = "${target}.left-${me}"
+          if result.is_ok(fs.rename(target, aside)) then {
+            let _ = fs.remove_all(aside)
+          }
+        }
+      },
+      _ => (),
+    }
+  }
+}
+
+// Lets go, if the lock is still this process's own: its file is renamed
+// first, which fails on anyone else's. Then the directory is moved away in
+// one step, so the lock is never seen empty and half removed.
+local effect fn unlock(target: String) -> Unit = {
+  let me = process.pid()
+  if result.is_ok(fs.rename(path.join(target, "held-${me}"), path.join(target, "done-${me}"))) then {
+    let aside = "${target}.done-${me}"
+    if result.is_ok(fs.rename(target, aside)) then {
+      let _ = fs.remove_all(aside)
+    }
+  }
+}
+
+test "a lock's file says who answers for it" {
+  assert_eq(answers("held-4242"), some(4242))
+  assert_eq(answers("left-7"), some(7))
+  assert_eq(answers("done-7"), some(7))
+  assert_eq(answers("pid"), none)
+  assert_eq(answers("held-"), none)
+  assert_eq(answers("held-0"), none)
+  assert_eq(answers("held-12-3"), none)
+  assert_eq(answers("kept-12"), none)
 }
 
 effect fn read_index(store: String) -> oci.Index =

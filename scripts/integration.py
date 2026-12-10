@@ -1370,6 +1370,28 @@ def background_checks(n, wasm):
 
     check("a looping run starts", n("run", "-d", "--name", "loop", wasm("spin")), 0)
     check("it is running", n("ps"), 0, out="loop")
+
+    # A run is its process, whoever asks: another time zone or another
+    # language is the same reader, and does not take it for ended.
+    running = n("ps", "-q")[1].split()
+    expect("one run is running", len(running) == 1, repr(running))
+    for name, value in [("TZ", "UTC"), ("TZ", "America/New_York"), ("LC_ALL", "fr_FR.UTF-8"), ("LANG", "ja_JP.UTF-8")]:
+        seen = n("ps", "-q", env={name: value})[1].split()
+        expect(f"it is running for a reader with {name}={value}", seen == running, repr(seen))
+    check("a prune under another time zone would not forget it", n("prune", env={"TZ": "Pacific/Auckland"}), 0, absent="loop")
+    record = n.home / "runs" / running[0] / "run.json"
+    kept = json.loads(record.read_text())
+    expect("its record says when its process began in a way that does not change with the reader", re.fullmatch(r"(proc|at):\d+", kept["born"]), kept["born"])
+    # A record written before that says it as the date `ps` prints. It is still read.
+    dated = subprocess.run(["ps", "-o", "lstart=", "-p", str(kept["pid"])], capture_output=True, text=True, env={"PATH": os.environ["PATH"]}).stdout.strip()
+    record.write_text(json.dumps({**kept, "born": dated}))
+    expect("a record from before is still the record of its run", n("ps", "-q")[1].split() == running, f"{dated!r}: {n('ps', '-q')[1]!r}")
+    # The same pid begun at another moment is another process.
+    then = "proc:1" if kept["born"].startswith("proc:") else f"at:{int(kept['born'][3:]) - 60}"
+    record.write_text(json.dumps({**kept, "born": then}))
+    expect("a process begun at another moment is not the run", n("ps", "-q")[1].split() == [], n("ps", "-q")[1])
+    record.write_text(json.dumps(kept))
+
     check("rm -f stops and forgets it", n("rm", "-f", "loop"), 0, out="loop")
     check("rm forgets ended runs", n("rm", "web", "hi", "clash"), 0, out="clash")
     check("nothing is left", n("ps", "-a"), 0, absent="exited")
@@ -1785,9 +1807,31 @@ def store_checks(n, wasm):
     gone.wait()
     left = n.home / "store" / "lock"
     left.mkdir()
-    (left / "pid").write_text(f"{gone.pid}\n")
+    (left / f"held-{gone.pid}").write_text("")
     check("a lock whose holder is gone is taken over", n("tag", "side:v0", "side:v1"), 0, out="side:v1")
     expect("and let go of", not left.exists())
+
+    # Several find the same lock left at the same moment: one moves it away,
+    # and none of them moves away the lock another has taken since.
+    left.mkdir()
+    (left / f"held-{gone.pid}").write_text("")
+    crowd = [subprocess.Popen([n.binary, "tag", "side:v0", f"crowd:v{i}"], **quiet) for i in range(12)]
+    expect("a lock left behind does not stop a crowd", not any(p.wait(timeout=60) for p in crowd))
+    names = n("images", "-q")[1].split()
+    expect("and every one of their names is stored", all(f"crowd:v{i}" in names for i in range(12)) and not left.exists(), repr(names))
+    check("the crowd's names are removed", n("rmi", *[f"crowd:v{i}" for i in range(12)]), 0)
+
+    # A lock is taken over only from a process that is gone. One whose holder
+    # runs, and one nautra cannot read, are waited for.
+    for what, name in [("whose holder is running", f"held-{os.getpid()}"), ("it cannot read", "pid")]:
+        left.mkdir()
+        (left / name).write_text(f"{gone.pid}\n")
+        waiting = subprocess.Popen([n.binary, "tag", "side:v0", "side:waited"], **quiet)
+        time.sleep(1.2)
+        expect(f"a lock {what} is waited for", waiting.poll() is None and (left / name).exists(), f"exit {waiting.poll()}, lock there: {left.exists()}")
+        shutil.rmtree(left)
+        expect(f"and the wait ends when it is let go ({what})", waiting.wait(timeout=30) == 0)
+        check(f"the name given after the wait is removed ({what})", n("rmi", "side:waited"), 0)
 
     listed = [json.loads(line) for line in n("images", "--json")[1].splitlines()]
     expect("images --json is one object to a line", [i["name"] for i in listed] == ["side:v0", "side:v1"] and all(i["digest"].startswith("sha256:") and i["kind"] == "module" for i in listed), repr(listed))
@@ -1837,8 +1881,35 @@ def login_checks(n, work):
         check(f"logout of nothing fails ({how})", n("logout", registry), 1, err="no login for")
         n("rmi", name, f"{other}/team/hello:v1")
 
+    # A registry may name another host as the place for an upload. The login
+    # is the registry's own, and does not go there with the blob.
+    for bearer in (False, True):
+        how = "a token" if bearer else "a login"
+        heard_there = []
+        there, kept_there = scratch_registry(seen=heard_there)
+        registry, kept = scratch_registry(login=("tide", "p:ss word"), bearer=bearer, uploads_at=there)
+        name = f"{registry}/team/hello:v1"
+        n("build", "-t", name, source)
+        check(f"login to a registry that keeps uploads elsewhere ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out="logged in to")
+        check(f"a push whose uploads go to another host succeeds ({how})", n("push", name), 0, out=name)
+        expect(f"the blobs arrived there, and the login did not ({how})", len(kept_there) == 2 and kept == {} and heard_there == [], f"{len(kept_there)} blobs there, heard {heard_there!r}")
+        closed, _ = scratch_registry(login=("someone", "else"), seen=heard_there)
+        registry, _ = scratch_registry(login=("tide", "p:ss word"), bearer=bearer, uploads_at=closed)
+        name = f"{registry}/team/hello:v1"
+        n("build", "-t", name, source)
+        n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n")
+        check(f"an upload host that asks for a login is not given the registry's ({how})", n("push", name), 125, err=f"to {closed}, which asks for a login")
+        expect(f"and heard nothing ({how})", heard_there == [], repr(heard_there))
+
+    # A token is asked for where the registry says, and a login goes with the
+    # asking: not over plain http to another machine.
+    registry, _ = scratch_registry(login=("tide", "p:ss word"), bearer=True, realm="http://192.0.2.1/token")
+    check("a token service in plain http on another machine is not given the login", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 125, err="which is not https")
+    expect("and the login is not stored", registry not in auth.read_text(), auth.read_text())
+
     open_registry, _ = scratch_registry()
-    check("a registry that asks nobody takes any login", n("login", "-u", "anyone", open_registry, env={"NAUTRA_PASSWORD": "x"}), 0, out="logged in to")
+    check("a registry that asks nobody takes any login, and nautra says it was not checked", n("login", "-u", "anyone", open_registry, env={"NAUTRA_PASSWORD": "x"}), 0,
+        out=f"stored a login for {open_registry} as anyone; the registry asked for none, so this one was not checked")
     check("logout of it", n("logout", open_registry), 0)
     check("login needs a registry", n("login"), 125, err="login needs a registry")
     check("login takes a host, not a URL", n("login", "-u", "tide", "https://ghcr.io", stdin="x"), 125, err="is not a registry")
@@ -2249,14 +2320,16 @@ def with_custom_section(module, payload):
     return module + b"\x00" + uleb(len(content)) + content
 
 
-def scratch_registry(login=None, bearer=False, seen=None):
+def scratch_registry(login=None, bearer=False, seen=None, uploads_at=None, realm=None):
     """An OCI registry in memory on loopback, enough for push and pull. It keeps
     every blob exactly as it arrived and does not check it, so the test can.
 
     With `login`, a (user, password) pair, it answers nobody else: directly
     (a Basic challenge), or with `bearer` through a token it hands out at
     /token to whoever presents the login. Every Authorization header that
-    arrives is appended to `seen`."""
+    arrives is appended to `seen`. With `uploads_at`, the address of another
+    such registry, it sends each upload there. With `realm`, that is where
+    its bearer challenge says a token is to be had."""
     blobs, manifests = {}, {}
     basic = "Basic " + base64.b64encode(":".join(login).encode()).decode() if login else None
     token = "Bearer scratch-" + hashlib.sha256(repr(login).encode()).hexdigest()[:16]
@@ -2297,7 +2370,7 @@ def scratch_registry(login=None, bearer=False, seen=None):
             if login and said != (token if bearer else basic):
                 self.body()
                 here = f"http://{self.headers.get('Host')}"
-                challenge = f'Bearer realm="{here}/token",service="scratch"' if bearer else 'Basic realm="scratch"'
+                challenge = f'Bearer realm="{realm or here + "/token"}",service="scratch"' if bearer else 'Basic realm="scratch"'
                 return self.reply(401, headers=[("WWW-Authenticate", challenge)])
             if path == "/v2/":
                 return self.reply(200, b"{}")
@@ -2307,7 +2380,7 @@ def scratch_registry(login=None, bearer=False, seen=None):
             repo, kind, rest = match.groups()
             if kind == "blobs" and rest == "uploads/" and self.command == "POST":
                 self.body()
-                return self.reply(202, headers=[("Location", f"/v2/{repo}/blobs/uploads/{len(blobs)}")])
+                return self.reply(202, headers=[("Location", f"{'http://' + uploads_at if uploads_at else ''}/v2/{repo}/blobs/uploads/{len(blobs)}")])
             if kind == "blobs" and rest.startswith("uploads/") and self.command == "PUT":
                 digest = urllib.parse.parse_qs(query)["digest"][0]
                 blobs[digest] = self.body()

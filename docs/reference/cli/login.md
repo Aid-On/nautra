@@ -25,7 +25,8 @@ are set, are used for one command in place of a stored login.
 
 The registry is asked whether it takes the login before anything is stored;
 a wrong password is refused and nothing is written. A registry that asks
-nobody for a login takes any.
+nobody for a login cannot be asked about this one: it is stored, and nautra
+says that it was not checked.
 
 The password is never an argument. There is no `-p`.
 

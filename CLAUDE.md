@@ -133,7 +133,16 @@ about twice as slowly. CI builds the same way.
 - A name without a registry is never sent anywhere.
 - A stored registry login is offered to the registry it was stored for and
   to no other, is stored only after that registry took it, and is in a file
-  only its owner reads. A password is never read from the command line.
+  only its owner reads. A password is never read from the command line. A
+  login or a token goes to the registry and to the token service it names
+  (https, or this machine), and never with a redirect or an upload that
+  leaves the registry's origin (`registry.fetch`, `registry.push_blob`).
+- The store's lock is moved away only by whoever first renamed the file in
+  it that says whose it is (`store.clear_if_left`, `store.unlock`): looking
+  at a lock and then moving it are two steps, and the lock may be another's
+  by the second.
+- A background run's process is told by when it began in a way that does not
+  change with the reader's TZ or locale (`runs.born`).
 - The store's index is changed by one nautra at a time (`store.lock`), and a
   name is given only to an image whose blobs are all there.
 - A word that looks like an option and is not one is refused, never passed
@@ -168,6 +177,10 @@ about twice as slowly. CI builds the same way.
 
 - A local binding named after a module (`option`, `list`, `string`) shadows
   it silently; do not name one that way.
+- The command of a `process.ProcessCommand` has to be a string literal where
+  it is written, or `[permissions] proc` cannot check it and the build
+  stops. `proc` lists `ps` and `kill` and should stay that short: `env` or
+  `sh` there would be any command.
 - `[permissions]` in `almide.toml` lists exactly what the program reaches:
   Almide refuses a kind nothing uses, a group name (`IO`, `Net`) in place of
   the kinds it holds, a kind with places but no list, and a

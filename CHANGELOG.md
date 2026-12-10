@@ -19,7 +19,9 @@ Releases before this file was started are described on the
 - `nautra login REGISTRY` and `nautra logout REGISTRY`. A login is stored
   for one registry, after that registry has taken it, in
   `$NAUTRA_HOME/auth.json`, readable by its owner alone, and is offered to
-  that registry only. The password is read from stdin (`--password-stdin`)
+  that registry only. A registry that asks nobody for a login cannot be
+  asked about one, and nautra says then that it was not checked. The
+  password is read from stdin (`--password-stdin`)
   or from `NAUTRA_PASSWORD`, never from the command line.
   `NAUTRA_USERNAME` and `NAUTRA_PASSWORD`, when both are set, are still used
   for one command, in place of a stored login.
@@ -108,13 +110,29 @@ check in the integration suite that fails on the version before.
 - A background run's record that named another directory as its own had
   that directory's log shown and, on `rm` and `prune -f`, removed. A record
   is now the record of the directory it is in.
+- `nautra push` sent the registry's login, or the token it had been given,
+  to whatever host the registry named as the place for an upload. It now
+  goes with an upload only when the upload stays with the registry; another
+  host gets the blob and nothing else, and if it asks for a login the push
+  stops.
+- A registry could name a token service in plain http on another machine,
+  and the login was sent to it in the clear. A token is now asked for over
+  https only, or on this machine.
 
 ### Fixed
 
 - Names given to images by several nautras at the same moment were lost:
   each read the store's index, changed it and wrote it back, and the last
   one's index was the one that stayed. One nautra now changes the index at
-  a time.
+  a time: it holds `store/lock`. A lock left by a nautra that was killed is
+  moved away by the next one, and by one only, however many find it at the
+  same moment.
+- A background run was taken for ended by a nautra started with another
+  `TZ` or locale than the one that started it: `ps` did not list it, `stop`
+  did not stop it, and `prune -f` forgot it while it ran. A run's process is
+  now told by when it began in a way that does not change with the reader,
+  and on Linux without the `ps` program, which the container image does not
+  have.
 - `rmi` in one nautra could remove a blob another was in the middle of
   writing, or the blobs of an image whose name was about to be given,
   leaving a name that pointed at nothing. A blob that is being written is

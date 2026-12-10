@@ -54,7 +54,10 @@ Everything is under `NAUTRA_HOME`.
 A standard [OCI image layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md).
 A blob is named by its own SHA-256 digest and is checked against that name
 every time it is read. A `lock` directory appears there for the moment one
-nautra changes `index.json`.
+nautra changes `index.json`; the file in it is named for the process that
+holds it. A lock left by a nautra that was killed is moved away by the next
+one that needs it. One that nautra cannot tell the holder of is waited on
+for ten seconds, and then the command says which directory to remove.
 
 ### `runs/<id>/run.json`
 
@@ -64,7 +67,7 @@ nautra changes `index.json`.
   "name": "web",
   "image": "web.wasm",
   "pid": 26250,
-  "born": "Wed Dec  9 18:41:38 2026",
+  "born": "at:1796809298",
   "started": "2026-12-09T09:41:38Z",
   "publish": "127.0.0.1:8080",
   "args": [],
@@ -74,7 +77,13 @@ nautra changes `index.json`.
 ```
 
 A process id is a number the system hands out again, so a run is its `pid`
-together with `born`, the moment that process started. `line` and `cwd` are
+together with `born`, the moment that process started: `proc:` and the
+kernel's count for it on Linux, `at:` and the second elsewhere. Neither
+changes with the time zone or the language of whoever asks. A record
+written by an earlier nautra has the date `ps` printed instead, and is
+still read:
+under another `TZ` or locale than the one it was started in, such a run
+looks ended. `line` and `cwd` are
 what `start` and `restart` start it again with. No secret's value is in the
 file: the line names variables, and their values are read again each time.
 
