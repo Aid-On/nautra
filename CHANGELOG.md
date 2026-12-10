@@ -81,6 +81,25 @@ Releases before this file was started are described on the
 
 ### Changed
 
+- **Breaking.** Every command is Docker's, with Docker's options and
+  Docker's output ([ADR-0008](docs/adr/0008-dockers-words.md)):
+  - `nautra prune` is `nautra system prune`; `container prune` and `image
+    prune` do half each. Without `-f` it asks, as Docker does, where it only
+    said what would go.
+  - `ps` and `images` print Docker's columns. `--format` takes `json` or a
+    template over Docker's field names (`{{.Names}}`, `table {{.ID}}\t…`),
+    and `--json` is gone. `ps` takes `-n`, `-l`, `--no-trunc` and
+    `--filter`, and a run that was stopped from outside is `Exited`.
+  - `images -q` prints ids, one for each image, where it printed names. An
+    image's id does wherever its name does: `run`, `rmi`, `tag`, `inspect`.
+    `images REPOSITORY` lists one repository, `--digests` and `--filter
+    reference=PATTERN` are new.
+  - `tag` says nothing; `rmi` says `Untagged:` and `Deleted:`; `pull` says
+    `Digest:` and `Status:`; `push` says where and the digest; `login` says
+    `Login Succeeded`. `inspect --json` is `inspect --format json`.
+  - New: `port`, `rename`, `info`, `system df`, `-v` for the version, `build
+    -q`, `pull -q`, `push -q`, `rmi -f`, `logs --tail all`. One-letter
+    options go together everywhere (`ps -aq`).
 - **Breaking.** `-p` names both sides of a port, as Docker writes it:
   `-p [ADDRESS:]PORT:PORT`, the port of this machine and then the
   workload's own. An HTTP service's own port is 80, so `nautra run -p 8080

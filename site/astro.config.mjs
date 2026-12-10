@@ -13,7 +13,7 @@ const site = 'https://aid-on.github.io';
 const base = '/nautra';
 
 // The commands in the order `nautra help` lists them, not the alphabet's.
-const commands = ['run', 'replay', 'ps', 'logs', 'stop', 'kill', 'start', 'restart', 'wait', 'rm', 'build', 'images', 'inspect', 'tag', 'rmi', 'prune', 'pull', 'push', 'login', 'logout', 'version', 'help'];
+const commands = ['run', 'replay', 'ps', 'port', 'rename', 'logs', 'stop', 'kill', 'start', 'restart', 'wait', 'rm', 'build', 'images', 'inspect', 'tag', 'rmi', 'system', 'info', 'pull', 'push', 'login', 'logout', 'version', 'help'];
 
 export default defineConfig({
 	site,

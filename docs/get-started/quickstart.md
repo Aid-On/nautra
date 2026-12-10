@@ -174,7 +174,7 @@ An image is published under a name that starts with its registry:
 ```text
 $ nautra tag upper:v1 ghcr.io/you/upper:v1
 $ echo "$GITHUB_TOKEN" | nautra login -u you --password-stdin ghcr.io
-logged in to ghcr.io as you
+Login Succeeded
 
 $ nautra push ghcr.io/you/upper:v1
 ```

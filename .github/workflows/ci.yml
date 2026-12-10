@@ -22,9 +22,12 @@ jobs:
         # (Amazon Bedrock AgentCore Runtime); x86-64 is what the rest do.
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # About 20 minutes as a rule. The first run after a Rust example changes
-    # compiles DuckDB again, which is most of the rest.
-    timeout-minutes: 50
+    # About 20 minutes as a rule. The first run after a Rust example changes,
+    # and the first on a branch with no cache of its own (main after a merge),
+    # compiles DuckDB again: 45 minutes before the integration suite starts on
+    # x86-64. A job that is cut short saves no cache, so the next one is as
+    # slow; the limit leaves room for it.
+    timeout-minutes: 90
     services:
       registry:
         image: registry:2

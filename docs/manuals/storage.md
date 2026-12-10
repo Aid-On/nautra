@@ -86,7 +86,7 @@ names:
 | `runs/ID/` | a background run: `run.json`, `log`, and `exit` once it has ended |
 | `auth.json` | registry logins |
 
-Nothing of it is visible to a workload. `nautra prune -f` removes ended
+Nothing of it is visible to a workload. `nautra system prune -f` removes ended
 runs and blobs no image uses; see [Images](images.md#the-store).
 
 ## See also

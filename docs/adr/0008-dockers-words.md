@@ -27,9 +27,13 @@ know. Docker's own alternative spellings come with its vocabulary and are
 read as Docker reads them: one-letter options written together (`-dit`), a
 switch that says `=true` or `=false`, and `--mount type=bind,…` for `-v`.
 
-This starts with the `run` line. The other commands, the names of things in
-their output, and the files (`Dockerfile`, a Compose file) follow in the
-same way and are not part of this record yet.
+This holds for the commands as for the `run` line: their names, their
+options, and what they print, down to the column headers and the field
+names a `--format` template reads. A run is what Docker calls a container,
+and is shown as one. Nautra's own spellings where Docker has one are gone
+(`prune` for `system prune`, `--json` for `--format json`, names from
+`images -q` where Docker prints ids). The files (`Dockerfile`, a Compose
+file) are not part of this record yet.
 
 ## 2. A word is one of three things
 
@@ -114,9 +118,9 @@ decided, and nothing here depends on it.
 
 ## Not decided yet
 
-- The other commands and their options (`ps --filter`, `--format`
-  templates, `images -q` printing ids, `system prune`), and Docker's
-  spelling of what they print.
+- `inspect` laid out as Docker lays it out, so that its templates
+  (`{{.State.Status}}`) can be read.
+- Times in a run's log, for `logs -t`, `--since` and `--until`.
 - `-p PORT` alone with Docker's meaning: a port the system picks, and
   `nautra port` to learn it.
 - Images built by Docker for `wasi/wasm`, a `Dockerfile` that copies a

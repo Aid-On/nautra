@@ -35,10 +35,10 @@ registry first:
 
 ```text
 $ nautra tag upper:v1 ghcr.io/you/upper:v1
-ghcr.io/you/upper:v1  sha256:1c3ac94c0743ccd08b2be77d3bf610cab3e1c9abc8a4eca0729e45db3941557e
 
 $ nautra push ghcr.io/you/upper:v1
-ghcr.io/you/upper:v1  sha256:1c3ac94c0743ccd08b2be77d3bf610cab3e1c9abc8a4eca0729e45db3941557e  (2 blobs uploaded)
+The push refers to repository [ghcr.io/you/upper]
+v1: digest: sha256:1c3ac94c0743ccd08b2be77d3bf610cab3e1c9abc8a4eca0729e45db3941557e size: 712
 ```
 
 A blob the registry already has is not sent again, and each blob is checked
@@ -87,7 +87,7 @@ registry:
 
 ```text
 $ echo "$TOKEN" | nautra login -u you --password-stdin ghcr.io
-logged in to ghcr.io as you
+Login Succeeded
 
 $ nautra logout ghcr.io
 logged out of ghcr.io

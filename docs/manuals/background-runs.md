@@ -42,7 +42,7 @@ id when that is enough to tell it apart.
 | `nautra start RUN…` | start an ended run again |
 | `nautra restart [-t 10s] RUN…` | stop a run and start it again |
 | `nautra rm [-f] RUN…` | forget an ended run and its log; `-f` stops it first |
-| `nautra prune [-f]` | forget every ended run |
+| `nautra container prune [-f]` | forget every ended run |
 
 ## A run that fails at once
 
@@ -95,7 +95,7 @@ The log is kept until the run is removed. Nautra does not rotate it.
 ```bash
 nautra ps -q                                   # ids, one to a line
 nautra ps -a --json                            # one JSON object to a line
-nautra inspect --json web                      # one JSON object
+nautra inspect --format json web               # one JSON object
 nautra ps -a --json | jq -r 'select(.status == "exited" and .exit_code != 0) | .name'
 ```
 
@@ -144,8 +144,8 @@ describes.
 ```bash
 nautra rm web              # an ended run
 nautra rm -f web           # stop it first
-nautra prune               # say what would go: every ended run, every unused blob
-nautra prune -f            # remove them
+nautra system prune        # say what would go, and ask: every ended run, every unused blob
+nautra system prune -f     # remove them without asking
 ```
 
 Removing a run removes its log.

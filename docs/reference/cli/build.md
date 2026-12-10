@@ -5,7 +5,7 @@ Package a `.wasm` file as an image.
 ## Usage
 
 ```text
-Usage: nautra build [-t NAME]… [-f Nautrafile] [PATH]
+Usage: nautra build [-q] [-t NAME]… [-f Nautrafile] [PATH]
 
 Packages one .wasm file as an image in the local store, and prints each
 name with the image's digest.
@@ -13,6 +13,10 @@ name with the image's digest.
   PATH                a directory holding a Nautrafile (default: .), or a .wasm file
   -t, --tag NAME      a name for the image, [REGISTRY/]NAME[:TAG]; may be given again
   -f, --file FILE     the Nautrafile, when it is not PATH/Nautrafile
+  -q, --quiet         print the image's digest and nothing else
+
+--no-cache, --pull, --rm and --platform wasi/wasm are accepted and change
+nothing: there is no cache, no base image, and one platform.
 
 A Nautrafile is TOML: wasm = "app.wasm", description = "…", [run] args and
 [run.env], and [wants] mounts, net, env: what a run needs to be granted,

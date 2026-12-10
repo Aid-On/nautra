@@ -5,13 +5,15 @@ Say what an image, a `.wasm` file, a record or a background run is.
 ## Usage
 
 ```text
-Usage: nautra inspect [--json] IMAGE|FILE.wasm|RECORD|RUN
+Usage: nautra inspect [--format json] IMAGE|FILE.wasm|RECORD|RUN
 
 Says what something is, without running it: a stored image (its digest,
 what it can reach, what it asks to be granted), a .wasm file, a record
 written by `run --record`, or a background run.
 
-      --json          one JSON object (also --format json)
+  -f, --format json   the whole of it, as one JSON object
+      --type TYPE     image or container, as Docker asks; nautra tells
+                      them apart itself
 
 `reach` is read from the binary's imports: the outer bound of what it can
 ever use, whatever it is granted.
@@ -75,7 +77,7 @@ log       /home/you/.nautra/runs/19ec81a36e02/log
 As JSON, with the binary's imports and exports:
 
 ```bash
-nautra inspect --json upper:v1 | jq .reach
+nautra inspect --format json upper:v1 | jq .reach
 ```
 
 ## See also

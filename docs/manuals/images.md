@@ -132,7 +132,7 @@ anything: `reach`, written by the toolchain as the binary's own imports;
 `asks for`, written by whoever built the image. See
 [Grants](grants.md#what-an-almide-artifact-declares).
 
-`nautra inspect --json` gives the same as one JSON object, with the
+`nautra inspect --format json` gives the same as one JSON object, with the
 binary's imports and exports listed. `inspect` also reads a `.wasm` file
 that is not an image yet.
 
@@ -153,7 +153,7 @@ upper:v1  1c3ac94c0743  module  20.6 kB  2026-12-09T09:41:38Z
 | `nautra images [-q] [--json]` | list; `-q` prints only the names |
 | `nautra tag SOURCE NAME` | give a stored image another name |
 | `nautra rmi IMAGE…` | remove names, and the blobs nothing refers to any more |
-| `nautra prune [-f]` | remove every blob no name refers to |
+| `nautra image prune [-f]` | remove every blob no name refers to |
 
 Two names for the same image share its blobs. Removing one name leaves the
 image; removing the last removes the blobs.

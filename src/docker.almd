@@ -14,6 +14,7 @@
 //
 // No other file knows an option of Docker's that is not also nautra's own.
 
+import json
 import self.grants
 
 // Switches that every run here already holds to: there is no terminal to
@@ -137,21 +138,27 @@ local fn valued(flag: String) -> Bool = grants.wants_value(flag) or list.contain
 
 local fn alone(flag: String) -> Bool = grants.stands_alone(flag) or list.contains(HELD, flag) or option.is_some(refused(flag))
 
+// Every one-letter option there could be, to ask the two questions above of.
+local fn every_letter() -> List[String] =
+  string.to_list("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") |> list.map((letter) => "-${letter}")
+
 // One word of one-letter options written together, apart: `-dit` is
-// `-d -i -t`, and `-eA=1` is `-e A=1`. None when a letter in it is not an
-// option of `run`, so that the word is refused as it was written.
-fn apart(word: String) -> List[String]? = {
+// `-d -i -t`, and `-eA=1` is `-e A=1`. `switches` are the command's options
+// that stand alone and `with_value` the ones that take a value. None when a
+// letter in the word is neither, so that the word is refused as it was
+// written.
+fn apart(word: String, switches: List[String], with_value: List[String]) -> List[String]? = {
   var out: List[String] = []
   var letters = string.to_list(string.drop(word, 1))
   var known = true
   while known and not list.is_empty(letters) {
     let letter = list.first(letters) ?? ""
     letters = list.drop(letters, 1)
-    if valued("-${letter}") then {
+    if list.contains(with_value, "-${letter}") then {
       // What is left of the word is this option's value.
       out = out + (if list.is_empty(letters) then ["-${letter}"] else ["-${letter}", list.join(letters, "")])
       letters = []
-    } else if alone("-${letter}") then {
+    } else if list.contains(switches, "-${letter}") then {
       out = out + ["-${letter}"]
     } else {
       known = false
@@ -163,6 +170,8 @@ fn apart(word: String) -> List[String]? = {
 // The options of a `run` line in nautra's own words. What follows the image
 // is the workload's, and is passed on as it is.
 fn run_words(args: List[String]) -> List[String]! = {
+  let short_valued = every_letter() |> list.filter((flag) => valued(flag))
+  let short_alone = every_letter() |> list.filter((flag) => alone(flag))
   var out: List[String] = []
   var rest = args
   var reading = true
@@ -185,8 +194,8 @@ fn run_words(args: List[String]) -> List[String]! = {
     if not string.starts_with(arg, "-") or arg == "-" then {
       out = out + [arg]
       reading = false
-    } else if clustered and option.is_some(apart(arg)) then {
-      rest = (apart(arg) ?? []) + rest
+    } else if clustered and option.is_some(apart(arg, short_alone, short_valued)) then {
+      rest = (apart(arg, short_alone, short_valued) ?? []) + rest
     } else if flag == "-h" and list.is_empty(rest) then {
       // Alone at the end it asks for the usage, as it always has here.
       out = out + [arg]
@@ -214,6 +223,192 @@ fn run_words(args: List[String]) -> List[String]! = {
     }
   }
   out + rest
+}
+
+// What a listing prints, as Docker prints it: how long ago, how large, and
+// the `--format` that picks the columns.
+
+// A length of time: "5 minutes", "About an hour", "3 days".
+fn lasting(seconds: Int) -> String = {
+  let minutes = seconds / 60
+  let hours = (seconds + 1800) / 3600
+  if seconds < 1 then "Less than a second"
+  else if seconds == 1 then "1 second"
+  else if seconds < 60 then "${seconds} seconds"
+  else if minutes == 1 then "About a minute"
+  else if minutes < 60 then "${minutes} minutes"
+  else if hours == 1 then "About an hour"
+  else if hours < 48 then "${hours} hours"
+  else if hours < 24 * 7 * 2 then "${hours / 24} days"
+  else if hours < 24 * 30 * 2 then "${hours / 24 / 7} weeks"
+  else if hours < 24 * 365 * 2 then "${hours / 24 / 30} months"
+  else "${hours / 24 / 365} years"
+}
+
+local fn without_trailing_zeros(text: String) -> String = match string.strip_suffix(text, "0") {
+  some(rest) => without_trailing_zeros(rest),
+  none => text,
+}
+
+// A size in four figures and decimal units: 512B, 1.235MB, 43.2MB.
+fn size(n: Int) -> String = match [("GB", 1000000000), ("MB", 1000000), ("kB", 1000)] |> list.find(((_, unit)) => n >= unit) {
+  none => "${n}B",
+  some((name, unit)) => {
+    let whole = n / unit
+    let scale = if whole >= 1000 then 1 else if whole >= 100 then 10 else if whole >= 10 then 100 else 1000
+    let rounded = (n * scale + unit / 2) / unit
+    // The part after the point, to the width of the scale: 35 of 1000 is 035.
+    let after = without_trailing_zeros(string.drop(int.to_string(rounded % scale + scale), 1))
+    "${rounded / scale}${if after == "" then "" else "." + after}${name}"
+  },
+}
+
+local fn as_json(fields: List[(String, String)]) -> String =
+  json.stringify(value.object(fields |> list.map(((name, text)) => (name, value.string(text)))))
+
+// One `{{…}}` of a template: a field by its name, or the whole row as JSON.
+local fn action(written: String, fields: List[(String, String)]) -> String! = {
+  let parts = string.split(written, " ") |> list.filter((part) => part != "")
+  let known = fields |> list.map(((name, _)) => ".${name}") |> list.join(" ")
+  let named = (wanted: String) => fields
+    |> list.find(((name, _)) => ".${name}" == wanted)
+    |> option.map(((_, text)) => text)
+    |> option.to_result("--format has no ${wanted} here: there are ${known}")
+  match parts {
+    ["json", "."] => ok(as_json(fields)),
+    ["json", wanted] => named(wanted) |> result.map((text) => json.stringify(value.string(text))),
+    [wanted] if string.starts_with(wanted, ".") => named(wanted),
+    _ => err("--format reads {{.Field}} and {{json .}}, and '{{${written}}}' is more of the template language than that"),
+  }
+}
+
+// A Go template, for the part of that language a listing needs: text,
+// `{{.Field}}`, `{{json .}}` and `{{json .Field}}`.
+fn render(template: String, fields: List[(String, String)]) -> String! = {
+  var out = ""
+  var rest = template
+  var more = true
+  while more {
+    match string.split_once(rest, "{{") {
+      none => {
+        out = out + rest
+        more = false
+      },
+      some((before, after)) => {
+        let (written, tail) = string.split_once(after, "}}") |> option.to_result("--format '${template}' opens '{{' and does not close it")!
+        out = out + before + action(string.trim(written), fields)!
+        rest = tail
+      },
+    }
+  }
+  out
+}
+
+// What a listing prints: the rows of a table, header first, or lines.
+type Listing = { table: Bool, rows: List[List[String]], lines: List[String] }
+
+// A listing in the format asked for, as `--format` takes it in Docker:
+// `json` is one object to a line, `table TEMPLATE` a table under a header,
+// and any other template one line for each row. With none it is `standard`.
+// `headers` names each field as a header does.
+fn listing(format: String, standard: String, headers: List[(String, String)], records: List[List[(String, String)]]) -> Listing! = {
+  let asked = if format == "" or format == "table" then standard else format
+  // A tab and a new line are written `\t` and `\n` on a command line.
+  let chosen = string.replace(string.replace(asked, "\\t", "\t"), "\\n", "\n")
+  if chosen == "json" then ok(Listing { table: false, rows: [], lines: records |> list.map((record) => as_json(record)) })
+  else match string.strip_prefix(chosen, "table ") {
+    some(body) => {
+      let head = string.split(render(body, headers)!, "\t")
+      let rows = records |> list.map((record) => string.split(render(body, record)!, "\t"))!
+      ok(Listing { table: true, rows: [head] + rows, lines: [] })
+    },
+    none => {
+      let lines = records |> list.map((record) => render(chosen, record)!)!
+      ok(Listing { table: false, rows: [], lines: lines })
+    },
+  }
+}
+
+// A `--filter KEY=VALUE`, apart. `known` are the keys the command has.
+fn filter(text: String, known: List[String]) -> (String, String)! = {
+  let (key, wanted) = string.split_once(text, "=") |> option.to_result("--filter '${text}' is not KEY=VALUE")!
+  guard list.contains(known, key) else err("--filter has no '${key}' here: there are ${list.join(known, ", ")}")
+  (key, wanted)
+}
+
+// Whether a name fits a pattern in which `*` is any run of characters.
+fn like(pattern: String, name: String) -> Bool = match string.split_once(pattern, "*") {
+  none => pattern == name,
+  some((before, after)) => string.starts_with(name, before) and fits_after(after, string.drop(name, string.len(before))),
+}
+
+// The rest of a pattern, after a `*`, against the rest of a name: the star
+// may take any number of characters first.
+local fn fits_after(pattern: String, name: String) -> Bool =
+  like(pattern, name) or (name != "" and fits_after(pattern, string.drop(name, 1)))
+
+test "a length of time is said as Docker says it" {
+  assert_eq(lasting(0), "Less than a second")
+  assert_eq(lasting(1), "1 second")
+  assert_eq(lasting(45), "45 seconds")
+  assert_eq(lasting(60), "About a minute")
+  assert_eq(lasting(300), "5 minutes")
+  assert_eq(lasting(3600), "About an hour")
+  assert_eq(lasting(3 * 3600), "3 hours")
+  assert_eq(lasting(3 * 86400), "3 days")
+  assert_eq(lasting(21 * 86400), "3 weeks")
+  assert_eq(lasting(90 * 86400), "3 months")
+  assert_eq(lasting(800 * 86400), "2 years")
+}
+
+test "a size is four figures in decimal units" {
+  assert_eq(size(0), "0B")
+  assert_eq(size(512), "512B")
+  assert_eq(size(1000), "1kB")
+  assert_eq(size(1234567), "1.235MB")
+  assert_eq(size(43200000), "43.2MB")
+  assert_eq(size(512300000), "512.3MB")
+  assert_eq(size(2000000000), "2GB")
+}
+
+test "a template picks fields by Docker's names" {
+  let row = [("ID", "0d132e0c60ab"), ("Names", "web"), ("Status", "Up 5 minutes")]
+  assert_eq(render("{{.Names}}", row), ok("web"))
+  assert_eq(render("{{.ID}}: {{ .Status }}", row), ok("0d132e0c60ab: Up 5 minutes"))
+  assert_eq(render("{{json .Names}}", row), ok("\"web\""))
+  assert_eq(render("{{json .}}", row), ok("{\"ID\":\"0d132e0c60ab\",\"Names\":\"web\",\"Status\":\"Up 5 minutes\"}"))
+  assert(result.is_err(render("{{.Nmaes}}", row)))
+  assert(result.is_err(render("{{.Names", row)))
+  assert(result.is_err(render("{{if .Names}}x{{end}}", row)))
+}
+
+test "a listing is a table, lines or JSON" {
+  let headers = [("ID", "CONTAINER ID"), ("Names", "NAMES")]
+  let rows = [[("ID", "aaa"), ("Names", "web")], [("ID", "bbb"), ("Names", "api")]]
+  let standard = "table {{.ID}}\t{{.Names}}"
+  assert_eq(listing("", standard, headers, rows)!.rows, [["CONTAINER ID", "NAMES"], ["aaa", "web"], ["bbb", "api"]])
+  assert_eq(listing("table {{.Names}}", standard, headers, rows)!.rows, [["NAMES"], ["web"], ["api"]])
+  assert_eq(listing("{{.Names}}\\t{{.ID}}", standard, headers, rows)!.lines, ["web\taaa", "api\tbbb"])
+  assert_eq(listing("json", standard, headers, rows)!.lines, ["{\"ID\":\"aaa\",\"Names\":\"web\"}", "{\"ID\":\"bbb\",\"Names\":\"api\"}"])
+  assert(result.is_err(listing("{{.Size}}", standard, headers, rows)))
+}
+
+test "a filter is a key the command has, and a value" {
+  assert_eq(filter("name=web", ["name", "status"]), ok(("name", "web")))
+  assert_eq(filter("label=a=b", ["label"]), ok(("label", "a=b")))
+  assert(result.is_err(filter("name", ["name"])))
+  assert(result.is_err(filter("colour=red", ["name"])))
+}
+
+test "a star in a pattern is any run of characters" {
+  assert(like("app", "app"))
+  assert(like("ghcr.io/acme/*", "ghcr.io/acme/tool"))
+  assert(like("*:v1", "app:v1"))
+  assert(like("a*c*e", "abcde"))
+  assert(like("*", ""))
+  assert(not like("app", "apple"))
+  assert(not like("ghcr.io/acme/*", "ghcr.io/other/tool"))
+  assert(not like("a*c", "abd"))
 }
 
 test "one-letter options written together are read apart" {

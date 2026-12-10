@@ -77,6 +77,31 @@ local effect fn is_file_word(text: String) -> Bool = {
   (as_path or not string.contains(text, "@sha256:")) and fs.is_file(text)
 }
 
+// A stored image by its id: the start of its manifest's digest, as `images`
+// shows it, with `sha256:` in front or without. The names it has, and none
+// when the word is no id or is the start of more than one image's.
+local effect fn by_id(store_dir: String, text: String) -> List[(String, oci.Descriptor)] = {
+  let written = string.strip_prefix(text, "sha256:") ?? text
+  let is_id = string.len(written) >= 3 and string.to_list(written) |> list.all((c) => string.contains("0123456789abcdef", c))
+  if not is_id then [] else {
+    let found = store.list_refs(store_dir)! |> list.filter(((_, d)) => string.starts_with(d.digest, "sha256:${written}"))
+    if list.len(list.unique(found |> list.map(((_, d)) => d.digest))) == 1 then found else []
+  }
+}
+
+// A stored image by what a person calls it: its name, or else its id. An id
+// is looked for in this store only, and is never sent anywhere.
+local effect fn stored_image(store_dir: String, text: String) -> (String, oci.Descriptor)? = {
+  let named = match reference.parse(text) {
+    ok(r) => store.resolve(store_dir, reference.key(r))! |> option.map((d) => (reference.key(r), d)),
+    err(_) => none,
+  }
+  match named {
+    some(found) => some(found),
+    none => list.first(by_id(store_dir, text)!),
+  }
+}
+
 // Finds what `run` was pointed at: a .wasm file as it is, or an image from
 // the store, pulled first when it names a registry and is not stored yet.
 // `--pull always` fetches it whether it is stored or not, and `--pull never`
@@ -87,7 +112,12 @@ local effect fn locate(line: grants.RunLine) -> Target = {
   if is_file_word(text)! then Target { path: text, name: path.basename(text), config: image.empty() } else {
     let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
     let store_dir = store.open()!
-    let kept = if line.pull == "always" and r.registry != "" then none else store.resolve(store_dir, reference.key(r))!
+    let named = if line.pull == "always" and r.registry != "" then none else store.resolve(store_dir, reference.key(r))!
+    // A word that is no stored name may be a stored image's id.
+    let kept = match named {
+      some(d) => some(d),
+      none => stored_image(store_dir, text)! |> option.map(((_, d)) => d),
+    }
     let stored = match kept {
       some(d) => d,
       none => {
@@ -584,7 +614,7 @@ local effect fn run_line(args: List[String]) -> Int = {
   // Where the run takes requests, for `ps` to show: the port a service is
   // published on, the ones the workload may listen on itself, or the one
   // its file's [invoke] listens on.
-  let listens = if not list.is_empty(line.grants.ports) then line.grants.ports |> list.map((p) => p.host) |> list.join(",")
+  let listens = if not list.is_empty(line.grants.ports) then line.grants.ports |> list.map((p) => "${p.host}->${p.guest}/tcp") |> list.join(", ")
     else match composed { some(c) => c.invoke, none => "" }
   if line.detach then start_detached(args, line, listens)!
   else if line.run_id == "" then run_here(line, composed, mode, written)!
@@ -611,7 +641,8 @@ type Words = { flags: List[String], values: List[(String, String)], names: List[
 // stand alone, `valued` the ones that take the next word (or `--option=word`).
 // A word that looks like an option and is neither is a mistake, and is
 // refused, not passed over. After `--`, every word is a name.
-fn words(args: List[String], switches: List[String], valued: List[String], command: String) -> Words! = {
+fn words(typed: List[String], switches: List[String], valued: List[String], command: String) -> Words! = {
+  let args = spread(typed, switches, valued)
   var read = Words { flags: [], values: [], names: [] }
   var i = 0
   var open = true
@@ -650,16 +681,48 @@ local fn has(w: Words, spellings: List[String]) -> Bool = list.any(w.flags, (f) 
 local fn valued(w: Words, spellings: List[String]) -> String? =
   w.values |> list.filter(((flag, _)) => list.contains(spellings, flag)) |> list.last |> option.map(((_, text)) => text)
 
-// Whether a listing is asked for as JSON, one object to a line: `--json`, or
-// `--format json` as the tools this one sits beside spell it. Nautra has no
-// templates, so any other format is refused.
-local fn as_json(w: Words) -> Bool! = match valued(w, ["--format"]) {
-  some("json") => true,
-  some(other) => err("--format takes only json, got '${other}': without it nautra prints a table, with it one JSON object to a line"),
-  none => has(w, ["--json"]),
+// Every value given for an option that repeats, in the order written.
+local fn each(w: Words, spellings: List[String]) -> List[String] =
+  w.values |> list.filter(((flag, _)) => list.contains(spellings, flag)) |> list.map(((_, text)) => text)
+
+// One-letter options written together, apart, as Docker reads them: `-aq`
+// is `-a -q`, and `-n5` is `-n 5`. An option's value goes with it, whatever
+// it looks like, and a word with a letter the command has no option for is
+// left as it was written, to be refused whole.
+fn spread(args: List[String], switches: List[String], valued: List[String]) -> List[String] = {
+  var out: List[String] = []
+  var i = 0
+  var open = true
+  while i < list.len(args) {
+    let arg = list.get(args, i) ?? ""
+    i = i + 1
+    let together = open and string.starts_with(arg, "-") and not string.starts_with(arg, "--") and string.len(arg) > 2
+      and not list.contains(switches, arg) and not list.contains(valued, arg)
+    if arg == "--" then {
+      open = false
+      out = out + [arg]
+    } else if open and list.contains(valued, arg) and i < list.len(args) then {
+      out = out + [arg, list.get(args, i) ?? ""]
+      i = i + 1
+    } else if together then {
+      out = out + (docker.apart(arg, switches, valued) ?? [arg])
+    } else {
+      out = out + [arg]
+    }
+  }
+  out
 }
 
-local fn json_lines(rows: List[Value]) -> String = rows |> list.map((row) => json.stringify(row)) |> list.join("\n")
+// Prints a listing in the format `--format` asks for, or as the command's
+// own table: Docker's templates, under Docker's names for the fields.
+local effect fn show(w: Words, standard: String, headers: List[(String, String)], records: List[List[(String, String)]]) -> Unit = {
+  let l = docker.listing(valued(w, ["--format"]) ?? "", standard, headers, records)!
+  if l.table then println(table(l.rows))
+  else if not list.is_empty(l.lines) then println(list.join(l.lines, "\n"))
+}
+
+local fn field_of(fields: List[(String, String)], name: String) -> String =
+  (fields |> list.find(((n, _)) => n == name) |> option.map(((_, text)) => text)) ?? ""
 
 // A run's state as a word, and the exit code when it ended by itself.
 local effect fn run_state(r: runs.Run) -> (String, Int?) = match runs.exit_code(r.id)! {
@@ -685,44 +748,87 @@ local effect fn run_doc(r: runs.Run) -> Value = {
   ])
 }
 
+// What `ps` shows of a run, under Docker's names for the fields, and the
+// header each has in a table.
+let PS_HEADERS = [("ID", "CONTAINER ID"), ("Image", "IMAGE"), ("Command", "COMMAND"), ("CreatedAt", "CREATED AT"), ("RunningFor", "CREATED"), ("Ports", "PORTS"), ("State", "STATE"), ("Status", "STATUS"), ("Names", "NAMES")]
+let PS_TABLE = "table {{.ID}}\t{{.Image}}\t{{.Command}}\t{{.RunningFor}}\t{{.Status}}\t{{.Ports}}\t{{.Names}}"
+
+// A run that was ended from outside is `exited` like one that ended itself:
+// Docker has one word for both, and only the second has a code to show.
+local effect fn run_fields(r: runs.Run, whole: Bool) -> List[(String, String)] = {
+  let (state, code) = run_state(r)!
+  let since = match datetime.parse_iso(r.started) {
+    ok(at) => docker.lasting(datetime.now() - at),
+    err(_) => "",
+  }
+  let status = if state == "running" then "Up ${since}" else match code {
+    some(c) => "Exited (${c})",
+    none => "Exited",
+  }
+  let said = list.join([path.basename(r.image)] + r.args, " ")
+  let command = if whole or string.len(said) <= 20 then said else string.take(said, 19) + "…"
+  [
+    ("ID", r.id),
+    ("Image", image.printable(r.image)),
+    ("Command", "\"${image.printable(command)}\""),
+    ("CreatedAt", r.started),
+    ("RunningFor", if since == "" then "" else "${since} ago"),
+    ("Ports", r.publish),
+    ("State", if state == "running" then "running" else "exited"),
+    ("Status", status),
+    ("Names", r.name),
+  ]
+}
+
 local effect fn cmd_ps(args: List[String]) -> Int = {
-  let w = words(args, ["-a", "--all", "-q", "--quiet", "--json"], ["--format"], "ps")!
+  let w = words(args, ["-a", "--all", "-q", "--quiet", "--no-trunc", "-s", "--size", "-l", "--latest"], ["-f", "--filter", "--format", "-n", "--last"], "ps")!
   guard list.is_empty(w.names) else err("ps takes no name; `nautra inspect ${list.first(w.names) ?? ""}` shows one run")!
-  let everything = has(w, ["-a", "--all"])
-  var shown: List[runs.Run] = []
-  for r in runs.all()! {
-    let (state, _) = run_state(r)!
-    if everything or state == "running" then {
-      shown = shown + [r]
+  let last = match valued(w, ["-n", "--last"]) {
+    some(text) => int.parse(text) |> result.map_err((_) => "-n takes a number of runs, got '${text}'")!,
+    none => if has(w, ["-l", "--latest"]) then 1 else -1,
+  }
+  let wanted = each(w, ["-f", "--filter"]) |> list.map((text) => docker.filter(text, ["name", "id", "status", "ancestor", "exited"])!)!
+  // Ended runs are shown when the line asks for them: with -a, with a
+  // number of the latest, or with a filter that names how a run ended.
+  let everything = has(w, ["-a", "--all"]) or last >= 0 or list.any(wanted, ((key, _)) => key == "status" or key == "exited")
+  var records: List[List[(String, String)]] = []
+  // The newest first, as Docker lists them.
+  for r in runs.all()! |> list.sort_by((r) => r.started) |> list.reverse {
+    let fields = run_fields(r, has(w, ["--no-trunc"]))!
+    let state = field_of(fields, "State")
+    let fits = wanted |> list.all(((key, text)) => match key {
+      "name" => string.contains(r.name, text),
+      "id" => string.starts_with(r.id, text),
+      "status" => state == text,
+      "ancestor" => r.image == text or string.starts_with(r.image, "${text}:"),
+      _ => string.starts_with(field_of(fields, "Status"), "Exited (${text})"),
+    })
+    if fits and (everything or state == "running") then {
+      records = records + [fields]
     }
   }
-  if as_json(w)! then {
-    var docs: List[Value] = []
-    for r in shown {
-      docs = docs + [run_doc(r)!]
-    }
-    if not list.is_empty(docs) then println(json_lines(docs))
-  } else if has(w, ["-q", "--quiet"]) then {
-    if not list.is_empty(shown) then println(shown |> list.map((r) => r.id) |> list.join("\n"))
+  let listed = if last >= 0 then list.take(records, last) else records
+  if has(w, ["-q", "--quiet"]) then {
+    if not list.is_empty(listed) then println(listed |> list.map((fields) => field_of(fields, "ID")) |> list.join("\n"))
   } else {
-    var rows = [["ID", "NAME", "IMAGE", "STATUS", "PORT", "STARTED"]]
-    for r in shown {
-      rows = rows + [[r.id, r.name, image.printable(r.image), runs.status(r)!, if r.publish == "" then "-" else r.publish, r.started]]
-    }
-    println(table(rows))
+    show(w, PS_TABLE, PS_HEADERS, listed)!
   }
   0
 }
 
 // Prints what a run has written so far; with -f, keeps printing until it ends.
 local effect fn cmd_logs(args: List[String]) -> Int = {
-  let w = words(args, ["-f", "--follow"], ["-n", "--tail"], "logs")!
+  let w = words(args, ["-f", "--follow", "-t", "--timestamps", "--details"], ["-n", "--tail", "--since", "--until"], "logs")!
+  // A log is what the run wrote and nothing else: no line in it has a time.
+  guard not has(w, ["-t", "--timestamps"]) and option.is_none(valued(w, ["--since", "--until"])) else err("a run's log has no times in it yet, so there is none to show or to choose lines by: -n LINES takes the last ones")!
   let follow = has(w, ["-f", "--follow"])
   guard list.len(w.names) == 1 else err("logs takes one run: nautra logs [-f] [-n LINES] RUN")!
   let r = runs.find(list.get(w.names, 0) ?? "")!
   let file = runs.log_path(r.id)!
   // With -n, what was written before the last LINES lines counts as seen.
   var seen = match valued(w, ["-n", "--tail"]) {
+    // `all` is every line, which is what no -n gives.
+    some("all") => 0,
     some(text) => {
       let lines = int.parse(text) |> result.map_err((_) => "'${text}' is not a number of lines")!
       guard lines >= 0 else err("'${text}' is not a number of lines")!
@@ -834,38 +940,171 @@ local effect fn cmd_start(args: List[String], again: Bool) -> Int = {
 
 // Forgets every run that has ended and removes every blob no stored name
 // reaches. Without -f it only says what would go.
-local effect fn cmd_prune(args: List[String]) -> Int = {
-  let w = words(args, ["-f", "--force"], [], "prune")!
-  guard list.is_empty(w.names) else err("prune takes no name: it forgets every ended run and removes every blob no image uses")!
-  let force = has(w, ["-f", "--force"])
+// `system prune`, `container prune` and `image prune`: ended runs, blobs no
+// image uses, or both (`scope` is the word before `prune`). As Docker does,
+// it says what it is about to remove and asks; -f is the answer given
+// beforehand, and anything but yes leaves everything where it is.
+local effect fn cmd_prune(args: List[String], scope: String) -> Int = {
+  let command = "${scope} prune"
+  let w = words(args, ["-f", "--force", "-a", "--all", "--volumes"], ["--filter"], command)!
+  guard list.is_empty(w.names) else err("${command} takes no name")!
+  guard option.is_none(valued(w, ["--filter"])) else err("${command} --filter: nothing is filtered here yet; it removes every ended run and every blob no image uses")!
+  let of_runs = scope != "image"
+  let of_blobs = scope != "container"
+  let store_dir = store.open()!
   var ended: List[runs.Run] = []
-  for r in runs.all()! {
-    if not runs.alive(r)! then {
-      ended = ended + [r]
+  if of_runs then {
+    for r in runs.all()! {
+      if not runs.alive(r)! then {
+        ended = ended + [r]
+      }
     }
   }
-  let store_dir = store.open()!
-  if force then {
-    for r in ended {
-      runs.remove(r)!
+  let blobs = if of_blobs then store.unreached(store_dir)! else []
+  let agreed = if has(w, ["-f", "--force"]) then true else {
+    eprintln("WARNING! This will remove:")
+    if of_runs then eprintln("  - all stopped containers: ${counted(list.len(ended), "ended run")}")
+    if of_blobs then eprintln("  - all dangling images: ${counted(list.len(blobs), "blob")} no image uses")
+    io.eprint("\nAre you sure you want to continue? [y/N] ")
+    let answer = string.to_lower(string.trim(io.read_line() ?? ""))
+    answer == "y" or answer == "yes"
+  }
+  if agreed then {
+    var reclaimed = 0
+    for digest in blobs {
+      reclaimed = reclaimed + (fs.stat(store.blob_path(store_dir, digest)) |> result.map((s) => s.size) ?? 0)
     }
-    let blobs = store.prune(store_dir)!
-    println("removed ${counted(list.len(ended), "ended run")} and ${counted(blobs, "unused blob")}")
-  } else {
-    let blobs = list.len(store.unreached(store_dir)!)
-    println("would remove ${counted(list.len(ended), "ended run")}${if list.is_empty(ended) then "" else " (" + list.join(ended |> list.map((r) => r.name), ", ") + ")"} and ${counted(blobs, "unused blob")}")
-    if not list.is_empty(ended) or blobs > 0 then {
-      println("run `nautra prune -f` to remove them")
+    if not list.is_empty(ended) then {
+      println("Deleted Containers:")
+      for r in ended {
+        runs.remove(r)!
+        println(r.id)
+      }
+      println("")
     }
+    if of_blobs then {
+      let _ = store.prune(store_dir)!
+      if not list.is_empty(blobs) then println("Deleted Images:\n${blobs |> list.map((digest) => "deleted: ${digest}") |> list.join("\n")}\n")
+    }
+    println("Total reclaimed space: ${docker.size(reclaimed)}")
   }
   0
 }
 
+// What there is here, as `info` lists it.
+local effect fn cmd_info(args: List[String]) -> Int = {
+  let _ = words(args, [], ["-f", "--format"], "info")!
+  var running = 0
+  let known = runs.all()!
+  for r in known {
+    if runs.alive(r)! then {
+      running = running + 1
+    }
+  }
+  let store_dir = store.open()!
+  let images = list.len(list.unique(store.list_refs(store_dir)! |> list.map(((_, d)) => d.digest)))
+  println(list.join([
+    "Containers: ${list.len(known)}",
+    " Running: ${running}",
+    " Stopped: ${list.len(known) - running}",
+    "Images: ${images}",
+    "Server Version: ${help.VERSION}",
+    "Runtimes: wasmtime",
+    "Default Runtime: wasmtime",
+    "OSType: ${env.os()}",
+    "Nautra Root Dir: ${store.home()!}",
+  ], "\n"))
+  0
+}
+
+// What the store and the runs take, as `system df` lays it out.
+local effect fn cmd_df(args: List[String]) -> Int = {
+  let _ = words(args, ["-v", "--verbose"], ["--format"], "system df")!
+  let store_dir = store.open()!
+  let digests = list.unique(store.list_refs(store_dir)! |> list.map(((_, d)) => d.digest))
+  var stored = 0
+  for digest in digests {
+    stored = stored + (match store.read_manifest(store_dir, digest) {
+      ok(m) => (oci.wasm_layer(m) |> option.map((layer) => layer.size)) ?? 0,
+      err(_) => 0,
+    })
+  }
+  var unused = 0
+  for digest in store.unreached(store_dir)! {
+    unused = unused + (fs.stat(store.blob_path(store_dir, digest)) |> result.map((s) => s.size) ?? 0)
+  }
+  let known = runs.all()!
+  var running: List[runs.Run] = []
+  for r in known {
+    if runs.alive(r)! then {
+      running = running + [r]
+    }
+  }
+  // An image is active when a running run was started from it. A run of a
+  // .wasm file was started from no image.
+  var used: List[String] = []
+  for r in running {
+    match stored_image(store_dir, r.image)! {
+      some((_, d)) => { used = used + [d.digest] },
+      none => (),
+    }
+  }
+  let active = list.len(list.unique(used))
+  println(table([
+    ["TYPE", "TOTAL", "ACTIVE", "SIZE", "RECLAIMABLE"],
+    ["Images", int.to_string(list.len(digests)), int.to_string(active), docker.size(stored + unused), docker.size(unused)],
+    ["Containers", int.to_string(list.len(known)), int.to_string(list.len(running)), "0B", "0B"],
+    ["Local Volumes", "0", "0", "0B", "0B"],
+    ["Build Cache", "0", "0", "0B", "0B"],
+  ]))
+  0
+}
+
+// Where a run's ports are published, as Docker prints it: the workload's
+// port, then the address of this machine. With a port named, that one's
+// address alone.
+local effect fn cmd_port(args: List[String]) -> Int = {
+  let w = words(args, [], [], "port")!
+  let (r, only) = match w.names {
+    [name] => (runs.find(name)!, ""),
+    [name, port] => (runs.find(name)!, if string.contains(port, "/") then port else "${port}/tcp"),
+    _ => err("port takes a run, and one of its ports when only that one is asked for")!,
+  }
+  var found = 0
+  for entry in string.split(r.publish, ", ") |> list.filter((entry) => entry != "") {
+    // A port is kept as `ADDRESS:PORT->PORT/tcp`. What nautra listens on
+    // itself for a file's [invoke] has no second side.
+    let (host, inside) = string.split_once(entry, "->") ?? (entry, "")
+    if only == "" then {
+      println(if inside == "" then host else "${inside} -> ${host}")
+      found = found + 1
+    } else if inside == only then {
+      println(host)
+      found = found + 1
+    }
+  }
+  guard only == "" or found > 0 else err("no public port '${only}' published for ${r.name}")!
+  0
+}
+
+// Gives a run another name.
+local effect fn cmd_rename(args: List[String]) -> Int = match args {
+  [old, fresh] => {
+    let r = runs.find(old)!
+    guard grants.is_run_name(fresh) else err("'${fresh}' is not a name: use letters, digits, '_', '.' and '-'")!
+    guard not runs.is_name_taken(fresh)! else err("a run named '${fresh}' already exists")!
+    runs.save({ ...r, name: fresh })!
+    0
+  },
+  _ => err("rename takes a run and its new name: nautra rename RUN NAME")!,
+}
+
 local fn counted(n: Int, what: String) -> String = "${n} ${what}${if n == 1 then "" else "s"}"
 
-// Forgets runs that have ended; -f stops one that has not.
+// Forgets runs that have ended; -f stops one that has not. A run keeps no
+// volumes, so -v has nothing to remove with it.
 local effect fn cmd_rm(args: List[String]) -> Int = {
-  let w = words(args, ["-f", "--force"], [], "rm")!
+  let w = words(args, ["-f", "--force", "-v", "--volumes"], [], "rm")!
   let force = has(w, ["-f", "--force"])
   let names = w.names
   guard not list.is_empty(names) else err("rm needs at least one run")!
@@ -881,26 +1120,16 @@ local effect fn cmd_rm(args: List[String]) -> Int = {
   0
 }
 
-type BuildLine = { tags: List[String], file: String, context: String }
+type BuildLine = { tags: List[String], file: String, context: String, quiet: Bool }
 
+// The options of Docker's `build` that mean something here, and the ones
+// that hold of every build: there is no cache to pass over, no base image
+// to pull again, no container to remove afterwards, and one platform.
 local fn parse_build(args: List[String]) -> BuildLine! = {
-  var line = BuildLine { tags: [], file: "", context: "" }
-  var i = 0
-  while i < list.len(args) {
-    let arg = list.get(args, i) ?? ""
-    i = i + 1
-    if arg == "-t" or arg == "--tag" or arg == "-f" or arg == "--file" then {
-      let text = list.get(args, i) |> option.to_result("${arg} needs a value")!
-      i = i + 1
-      line = if string.starts_with(arg, "-t") or arg == "--tag" then { ...line, tags: line.tags + [text] } else { ...line, file: text }
-    } else if string.starts_with(arg, "-") then {
-      err("unknown option '${arg}'")!
-    } else {
-      guard line.context == "" else err("build takes one path, got '${line.context}' and '${arg}'")
-      line = { ...line, context: arg }
-    }
-  }
-  line
+  let w = words(args, ["-q", "--quiet", "--no-cache", "--pull", "--rm", "--force-rm", "--load"], ["-t", "--tag", "-f", "--file", "--platform", "--progress"], "build")!
+  only_wasm(w)!
+  guard list.len(w.names) <= 1 else err("build takes one path, got '${list.get(w.names, 0) ?? ""}' and '${list.get(w.names, 1) ?? ""}'")
+  BuildLine { tags: each(w, ["-t", "--tag"]), file: valued(w, ["-f", "--file"]) ?? "", context: list.first(w.names) ?? "", quiet: has(w, ["-q", "--quiet"]) }
 }
 
 // The moment recorded in an image. SOURCE_DATE_EPOCH pins it, so the same
@@ -926,9 +1155,10 @@ local effect fn cmd_build(args: List[String]) -> Int = {
   let manifest = image.build(store_dir, wasm_path, r, created_now()!)!
   for n in names {
     store.set_ref(store_dir, reference.key(n), manifest)!
-    println("${reference.key(n)}  ${manifest.digest}")
+    if not line.quiet then println("${reference.key(n)}  ${manifest.digest}")
   }
-  if list.is_empty(names) then {
+  // With -q, the image's id and nothing else, as Docker prints it.
+  if list.is_empty(names) or line.quiet then {
     println(manifest.digest)
   }
   0
@@ -939,43 +1169,73 @@ local effect fn cmd_build(args: List[String]) -> Int = {
 local fn created_of(m: oci.Manifest, config: Value) -> String? =
   option.or_else(oci.annotation(m.annotations, oci.CREATED), () => value.get_string(config, "created"))
 
+// What `images` shows of an image, under Docker's names for the fields, and
+// the header each has in a table.
+let IMAGE_HEADERS = [("Repository", "REPOSITORY"), ("Tag", "TAG"), ("Digest", "DIGEST"), ("ID", "IMAGE ID"), ("CreatedSince", "CREATED"), ("CreatedAt", "CREATED AT"), ("Size", "SIZE")]
+let IMAGES_TABLE = "table {{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedSince}}\t{{.Size}}"
+let IMAGES_WITH_DIGESTS = "table {{.Repository}}\t{{.Tag}}\t{{.Digest}}\t{{.ID}}\t{{.CreatedSince}}\t{{.Size}}"
+
+// A stored name apart: the repository, and the tag after it. A colon that
+// is followed by a slash belongs to a registry's port and not to a tag.
+fn name_apart(key: String) -> (String, String) = match string.last_index_of(key, ":") {
+  some(i) if not string.contains(string.drop(key, i + 1), "/") => (string.take(key, i), string.drop(key, i + 1)),
+  _ => (key, "<none>"),
+}
+
+// An image's id is the start of its manifest's digest, as `images` shows
+// it; `whole` is the digest itself (`--no-trunc`). An image whose manifest
+// cannot be read is listed with what is known of it: its name and its id.
+local effect fn image_fields(store_dir: String, name: String, d: oci.Descriptor, whole: Bool) -> List[(String, String)] = {
+  let (repository, tag) = name_apart(name)
+  let (created, size) = match store.read_manifest(store_dir, d.digest) {
+    ok(m) => (created_of(m, config_doc(store_dir, m)!), oci.wasm_layer(m) |> option.map((layer) => docker.size(layer.size))),
+    err(_) => (none, none),
+  }
+  let since = match created {
+    some(at) => match datetime.parse_iso(at) {
+      ok(then_) => "${docker.lasting(datetime.now() - then_)} ago",
+      err(_) => "N/A",
+    },
+    none => "N/A",
+  }
+  [
+    ("Repository", repository),
+    ("Tag", tag),
+    ("Digest", d.digest),
+    ("ID", if whole then d.digest else short(d.digest)),
+    ("CreatedSince", since),
+    ("CreatedAt", image.printable(created ?? "N/A")),
+    ("Size", size ?? "N/A"),
+  ]
+}
+
 local effect fn cmd_images(args: List[String]) -> Int = {
-  let w = words(args, ["-q", "--quiet", "--json"], ["--format"], "images")!
-  guard list.is_empty(w.names) else err("images takes no name; `nautra inspect ${list.first(w.names) ?? ""}` shows one image")!
+  let w = words(args, ["-a", "--all", "-q", "--quiet", "--no-trunc", "--digests"], ["-f", "--filter", "--format"], "images")!
+  guard list.len(w.names) <= 1 else err("images takes one name at most: a repository, with its tag or without")!
+  let wanted = each(w, ["-f", "--filter"]) |> list.map((text) => docker.filter(text, ["reference", "dangling"])!)!
   let store_dir = store.open()!
-  let stored = store.list_refs(store_dir)! |> list.sort_by(((n, _)) => n)
-  if as_json(w)! then {
-    var docs: List[Value] = []
-    for (name, d) in stored {
-      let about = match store.read_manifest(store_dir, d.digest) {
-        ok(m) => {
-          let config = config_doc(store_dir, m)!
-          [("kind", value.string(kind_of(config)))]
-            + (match oci.wasm_layer(m) { some(layer) => [("size", value.int(layer.size))], none => [] })
-            + (match created_of(m, config) { some(at) => [("created", value.string(image.printable(at)))], none => [] })
-        },
-        err(_) => [("kind", value.string("damaged"))],
-      }
-      docs = docs + [value.object([("name", value.string(name)), ("digest", value.string(d.digest))] + about)]
+  var records: List[List[(String, String)]] = []
+  for (name, d) in store.list_refs(store_dir)! |> list.sort_by(((n, _)) => n) {
+    let (repository, _) = name_apart(name)
+    let named = match list.first(w.names) {
+      some(asked) => asked == name or asked == repository,
+      none => true,
     }
-    if not list.is_empty(docs) then println(json_lines(docs))
-  } else if has(w, ["-q", "--quiet"]) then {
-    // An image is handled by its name, so the names are what a script wants.
-    if not list.is_empty(stored) then println(stored |> list.map(((name, _)) => name) |> list.join("\n"))
+    let fits = wanted |> list.all(((key, text)) => match key {
+      "reference" => docker.like(text, name) or docker.like(text, repository),
+      // Every image here has a name, so none is dangling.
+      _ => text == "false",
+    })
+    if named and fits then {
+      records = records + [image_fields(store_dir, name, d, has(w, ["--no-trunc"]))!]
+    }
+  }
+  if has(w, ["-q", "--quiet"]) then {
+    // One id for an image, however many names it has.
+    let ids = list.unique(records |> list.map((fields) => field_of(fields, "ID")))
+    if not list.is_empty(ids) then println(list.join(ids, "\n"))
   } else {
-    var rows = [["NAME", "DIGEST", "KIND", "SIZE", "CREATED"]]
-    for (name, d) in stored {
-      let row = match store.read_manifest(store_dir, d.digest) {
-        ok(m) => {
-          let config = config_doc(store_dir, m)!
-          let size = oci.wasm_layer(m) |> option.map((layer) => human_size(layer.size))
-          [name, short(d.digest), kind_of(config), size ?? "-", image.printable(created_of(m, config) ?? "-")]
-        },
-        err(_) => [name, short(d.digest), "damaged", "-", "-"],
-      }
-      rows = rows + [row]
-    }
-    println(table(rows))
+    show(w, if has(w, ["--digests"]) then IMAGES_WITH_DIGESTS else IMAGES_TABLE, IMAGE_HEADERS, records)!
   }
   0
 }
@@ -1123,9 +1383,10 @@ local effect fn run_view(r: runs.Run) -> View = View {
 // otherwise a background run.
 local effect fn named_view(text: String) -> View = {
   let store_dir = store.open()!
-  let found = match reference.parse(text) {
-    ok(r) => store.resolve(store_dir, reference.key(r))! |> option.map((stored) => (r, stored)),
-    err(_) => none,
+  // By its name, or by its id as `images` shows it.
+  let found = match stored_image(store_dir, text)! {
+    some((key, stored)) => reference.parse(key)? |> option.map((r) => (r, stored)),
+    none => none,
   }
   match found {
     some((r, stored)) => image_view(store_dir, r, stored)!,
@@ -1137,8 +1398,21 @@ local effect fn named_view(text: String) -> View = {
 }
 
 local effect fn cmd_inspect(args: List[String]) -> Int = {
-  let w = words(args, ["--json"], ["--format"], "inspect")!
-  let wanted = as_json(w)!
+  let w = words(args, ["-s", "--size"], ["-f", "--format", "--type"], "inspect")!
+  // In words, or the whole of it as JSON. Docker's templates are not read
+  // here yet: what is inspected is not laid out as Docker lays it out.
+  let wanted = match valued(w, ["-f", "--format"]) {
+    some("json") => true,
+    some(other) => err("--format ${other}: inspect says what a thing is in words, or gives the whole of it with --format json; it reads no other template yet")!,
+    none => false,
+  }
+  match valued(w, ["--type"]) {
+    some(kind) => {
+      guard kind == "image" or kind == "container" else err("--type ${kind}: there are images and runs (container) to inspect here")!
+      ()
+    },
+    none => (),
+  }
   let text = match w.names {
     [one] => one,
     _ => err("inspect takes one thing: an image, a .wasm file, a record or a background run")!,
@@ -1153,45 +1427,92 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
 
 local effect fn cmd_tag(args: List[String]) -> Int = {
   let (source, target) = match args {
-    [s, t] => (reference.parse(s)!, reference.parse(t)!),
+    [s, t] => (s, reference.parse(t)!),
     _ => err("tag takes two names: nautra tag SOURCE NAME")!,
   }
   guard target.digest == "" else err("a new name cannot carry a digest")!
   let store_dir = store.open()!
-  let stored = store.resolve(store_dir, reference.key(source))! |> option.to_result("no image named ${reference.key(source)}")!
+  // The source is an image by its name or by its id. Like Docker's, the
+  // command says nothing when it has done what it was asked.
+  let (_, stored) = stored_image(store_dir, source)! |> option.to_result("no image named ${image.printable(source)}")!
   store.set_ref(store_dir, reference.key(target), stored)!
-  println("${reference.key(target)}  ${stored.digest}")
   0
 }
 
+// Removes images by name or by id, and says what Docker says: `Untagged:`
+// for each name taken away, and `Deleted:` for an image that has no name
+// left. An id that several names share removes them all only with -f.
 local effect fn cmd_rmi(args: List[String]) -> Int = {
-  guard not list.is_empty(args) else err("rmi needs at least one image")!
+  let w = words(args, ["-f", "--force", "--no-prune"], [], "rmi")!
+  guard not list.is_empty(w.names) else err("rmi needs at least one image")!
   let store_dir = store.open()!
   var missing = 0
-  for text in args {
-    let key = reference.key(reference.parse(text)!)
-    if store.remove_ref(store_dir, key)! then println("removed ${key}") else {
-      eprintln("nautra: no image named ${key}")
+  for text in w.names {
+    let named = match reference.parse(text) {
+      ok(r) => if option.is_some(store.resolve(store_dir, reference.key(r))!) then [reference.key(r)] else [],
+      err(_) => [],
+    }
+    let keys = if list.is_empty(named) then by_id(store_dir, text)! |> list.map(((key, _)) => key) else named
+    guard list.len(keys) <= 1 or has(w, ["-f", "--force"]) else err("${image.printable(text)} is the id of an image with ${list.len(keys)} names (${list.join(keys, ", ")}): remove it by one of them, or all of them with -f")!
+    if list.is_empty(keys) then {
+      eprintln("nautra: no image named ${image.printable(text)}")
       missing = missing + 1
     }
+    for key in keys {
+      let digest = (store.resolve(store_dir, key)! |> option.map((d) => d.digest)) ?? ""
+      let _ = store.remove_ref(store_dir, key)!
+      println("Untagged: ${key}")
+      if not list.any(store.list_refs(store_dir)!, ((_, d)) => d.digest == digest) then println("Deleted: ${digest}")
+    }
   }
-  let _ = store.prune(store_dir)!
+  if not has(w, ["--no-prune"]) then {
+    let _ = store.prune(store_dir)!
+  }
   if missing == 0 then 0 else 1
 }
 
+// Whether a platform, as Docker writes one, is the one nautra has images
+// for. `pull` and `build` take the option, and it has one answer.
+local fn only_wasm(w: Words) -> Unit! = match valued(w, ["--platform"]) {
+  some(text) => docker.run_words(["--platform", text]) |> result.map((_) => ()),
+  none => ok(()),
+}
+
+// Fetches an image and says what Docker says: its digest, whether it was
+// new, and its name. With -q, the name alone.
 local effect fn cmd_pull(args: List[String]) -> Int = {
-  let r = reference.parse(list.get(args, 0) |> option.to_result("pull needs an image")!)!
-  let stored = pull_into(store.open()!, r, false)!
-  println("${reference.key(r)}  ${stored.digest}")
+  let w = words(args, ["-q", "--quiet"], ["--platform"], "pull")!
+  only_wasm(w)!
+  let r = match w.names {
+    [one] => reference.parse(one)!,
+    _ => err("pull takes one image")!,
+  }
+  let quiet = has(w, ["-q", "--quiet"])
+  let store_dir = store.open()!
+  let before = store.resolve(store_dir, reference.key(r))! |> option.map((d) => d.digest)
+  let stored = pull_into(store_dir, r, quiet)!
+  if not quiet then {
+    println("Digest: ${stored.digest}")
+    println(if before == some(stored.digest) then "Status: Image is up to date for ${reference.key(r)}" else "Status: Downloaded newer image for ${reference.key(r)}")
+  }
+  println(reference.key(r))
   0
 }
 
+// Publishes an image and says what Docker says. With -q, its name alone.
 local effect fn cmd_push(args: List[String]) -> Int = {
-  let r = reference.parse(list.get(args, 0) |> option.to_result("push needs an image")!)!
+  let w = words(args, ["-q", "--quiet"], [], "push")!
+  let r = match w.names {
+    [one] => reference.parse(one)!,
+    _ => err("push takes one image")!,
+  }
   let store_dir = store.open()!
-  let uploaded = registry.push(store_dir, r)!
+  let quiet = has(w, ["-q", "--quiet"])
+  let (repository, tag) = name_apart(reference.key(r))
+  if not quiet then println("The push refers to repository [${repository}]")
+  let _ = registry.push(store_dir, r)!
   let stored = store.resolve(store_dir, reference.key(r))! |> option.to_result("no image named ${reference.key(r)}")!
-  println("${reference.key(r)}  ${stored.digest}  (${uploaded} blob${if uploaded == 1 then "" else "s"} uploaded)")
+  println(if quiet then reference.key(r) else "${tag}: digest: ${stored.digest} size: ${stored.size}")
   0
 }
 
@@ -1200,6 +1521,9 @@ local effect fn cmd_push(args: List[String]) -> Int = {
 // command line, where it would be left in the shell's history and shown to
 // every user of the machine.
 local effect fn cmd_login(args: List[String]) -> Int = {
+  // Docker's -p is refused on purpose, and with the reason: the option is
+  // known here, and what it would do is not done.
+  guard not list.any(args, (a) => a == "-p" or a == "--password" or string.starts_with(a, "--password=")) else err("login takes no password on the command line, where it would stay in the shell's history and show to every user of the machine: give it on stdin with --password-stdin")!
   let w = words(args, ["--password-stdin"], ["-u", "--username"], "login")!
   let registry_name = match w.names {
     [one] => one,
@@ -1219,8 +1543,10 @@ local effect fn cmd_login(args: List[String]) -> Int = {
   guard password != "" else err("the password is empty")!
   let checked = registry.check_login(registry_name, user, password)!
   credentials.remember(registry_name, user, password)!
-  println(if checked then "logged in to ${registry_name} as ${user}"
-    else "stored a login for ${registry_name} as ${user}; the registry asked for none, so this one was not checked")
+  // Docker's words for it. A registry that asks for no login cannot say
+  // whether this one is right, and that is said beside them.
+  if not checked then eprintln("nautra: ${registry_name} asked for no login, so this one was stored without being checked")
+  println("Login Succeeded")
   0
 }
 
@@ -1232,7 +1558,7 @@ local effect fn cmd_logout(args: List[String]) -> Int = {
     _ => err("logout takes one registry: nautra logout REGISTRY")!,
   }
   if credentials.forget(registry_name)! then {
-    println("logged out of ${registry_name}")
+    println("Removing login credentials for ${registry_name}")
     0
   } else {
     eprintln("nautra: there is no login for ${registry_name}")
@@ -1253,25 +1579,51 @@ local effect fn dispatch(args: List[String]) -> Int = {
   match word {
     "run" => cmd_run(said)!,
     "build" => cmd_build(said)!,
-    "images" | "ls" => cmd_images(said)!,
-    // The spellings with a noun in front, as the container tools have them.
+    "images" => cmd_images(said)!,
+    // The spellings with a noun in front, as Docker has them.
     "image" => match said {
-      [] => cmd_images([])!,
       ["ls", ..more] => cmd_images(more)!,
+      ["list", ..more] => cmd_images(more)!,
       ["rm", ..more] => cmd_rmi(more)!,
-      [verb, ..more] if list.contains(["build", "inspect", "tag", "pull", "push", "prune"], verb) => dispatch([verb] + more)!,
-      [other, ..] => err("unknown command 'image ${other}'; see `nautra help`")!,
+      ["remove", ..more] => cmd_rmi(more)!,
+      ["prune", ..more] => cmd_prune(more, "image")!,
+      [verb, ..more] if list.contains(["build", "inspect", "tag", "pull", "push"], verb) => dispatch([verb] + more)!,
+      _ => err("unknown command 'image ${image.printable(list.first(said) ?? "")}'; see `nautra help`")!,
     },
     "container" => match said {
       ["ls", ..more] => cmd_ps(more)!,
-      [verb, ..more] if list.contains(["run", "inspect", "logs", "stop", "kill", "start", "restart", "wait", "rm", "prune"], verb) => dispatch([verb] + more)!,
-      _ => err("unknown command 'container ${list.first(said) ?? ""}'; see `nautra help`")!,
+      ["list", ..more] => cmd_ps(more)!,
+      ["ps", ..more] => cmd_ps(more)!,
+      ["prune", ..more] => cmd_prune(more, "container")!,
+      [verb, ..more] if list.contains(["run", "inspect", "logs", "stop", "kill", "start", "restart", "wait", "rm", "port", "rename"], verb) => dispatch([verb] + more)!,
+      _ => err("unknown command 'container ${image.printable(list.first(said) ?? "")}'; see `nautra help`")!,
+    },
+    "system" => match said {
+      ["prune", ..more] => cmd_prune(more, "system")!,
+      ["df", ..more] => cmd_df(more)!,
+      ["info", ..more] => cmd_info(more)!,
+      _ => err("unknown command 'system ${image.printable(list.first(said) ?? "")}'; see `nautra help`")!,
+    },
+    "info" => cmd_info(said)!,
+    "port" => cmd_port(said)!,
+    "rename" => cmd_rename(said)!,
+    // There is no build cache to clear, and one builder.
+    "builder" => match said {
+      ["prune", ..] => {
+        println("Total reclaimed space: 0B")
+        0
+      },
+      ["build", ..more] => cmd_build(more)!,
+      _ => err("unknown command 'builder ${image.printable(list.first(said) ?? "")}'; see `nautra help`")!,
+    },
+    "buildx" => match said {
+      ["build", ..more] => cmd_build(more)!,
+      _ => err("unknown command 'buildx ${image.printable(list.first(said) ?? "")}'; see `nautra help`")!,
     },
     "inspect" => cmd_inspect(said)!,
     "replay" => cmd_replay(said)!,
     "tag" => cmd_tag(said)!,
     "rmi" => cmd_rmi(said)!,
-    "prune" => cmd_prune(said)!,
     "ps" => cmd_ps(said)!,
     "logs" => cmd_logs(said)!,
     "stop" => cmd_stop(said)!,
@@ -1290,7 +1642,7 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
-    "version" | "--version" | "-V" => {
+    "version" | "--version" | "-v" | "-V" => {
       println("nautra ${help.VERSION}")
       0
     },
@@ -1303,11 +1655,19 @@ local effect fn dispatch(args: List[String]) -> Int = {
         // `image` and `container` in front of a command change nothing in it.
         let named = match said {
           ["image", "ls", ..] => "images",
+          ["image", "list", ..] => "images",
           ["image", "rm", ..] => "rmi",
+          ["image", "remove", ..] => "rmi",
           ["container", "ls", ..] => "ps",
+          ["container", "list", ..] => "ps",
+          [_, "prune", ..] => "system",
+          ["system", "info", ..] => "info",
+          ["system", ..] => "system",
+          ["builder", ..] => "build",
+          ["buildx", ..] => "build",
           ["image", verb, ..] => verb,
           ["container", verb, ..] => verb,
-          _ => if topic == "ls" then "images" else topic,
+          _ => topic,
         }
         println(help.of(named) |> option.to_result(unknown(named))!)
         0

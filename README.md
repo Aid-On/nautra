@@ -584,7 +584,7 @@ web
 | `nautra wait RUN…` | wait for runs to end, and print their exit codes |
 | `nautra start RUN…`, `nautra restart RUN…` | start an ended run again as it was; `restart` stops it first |
 | `nautra rm [-f] RUN…` | forget an ended run and its log; `-f` stops it first |
-| `nautra prune [-f]` | forget every ended run, and remove every blob no image uses |
+| `nautra system prune [-f]` | forget every ended run, and remove every blob no image uses |
 
 A `RUN` is a name, an id, or the start of an id. A run that fails at once —
 a port already taken, a missing mount — is reported by `run -d` itself, with
