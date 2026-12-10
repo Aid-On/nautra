@@ -42,6 +42,8 @@ mod compiled;
 mod files;
 #[path = "engine/scrub.rs"]
 mod scrub;
+#[path = "engine/basic.rs"]
+mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/linux.rs"]

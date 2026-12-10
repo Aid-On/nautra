@@ -21,7 +21,7 @@ use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
 use super::journal::Journal;
 use super::only::{same_host, Only};
-use super::auth;
+use super::{auth, basic};
 use super::resolve::{self, Reach};
 use super::Range;
 use super::tools::{self, Tools};
@@ -223,6 +223,7 @@ pub(super) struct Outbound {
     secrets: Vec<Secret>,
     auths: Vec<AuthGrant>,
     only: Only,
+    basic: basic::Sent,
     audit: Option<Arc<Audit>>,
     tools: Option<Arc<Tools>>,
     journal: Option<Arc<Journal>>,
@@ -270,7 +271,7 @@ impl Outbound {
         // grant, whether or not `--allow-net` was given beside them.
         let bound = secrets.iter().flat_map(|secret| secret.hosts.iter().map(|(host, port)| (host.as_str(), *port)));
         let reach = Reach::with_hosts(net, bound.chain(auths.iter().map(|grant| (grant.host.as_str(), grant.port))));
-        Outbound { rules, reach, secrets, auths, only: Only::of(request), audit, tools, journal }
+        Outbound { rules, reach, secrets, auths, only: Only::of(request), basic: basic::Sent::default(), audit, tools, journal }
     }
 
     /// Whether the request's host is granted by its own name, or, for a host
@@ -311,8 +312,10 @@ impl Outbound {
             }
         };
         let target = request.uri().to_string();
+        let written: Vec<Option<Vec<u8>>> = request.headers().values().map(|value| basic::read(value.as_bytes())).collect();
         for secret in &self.secrets {
-            let carried = request.headers().values().any(|value| contains(value.as_bytes(), secret.placeholder.as_bytes()));
+            let placeholder = secret.placeholder.as_bytes();
+            let carried = request.headers().values().any(|value| contains(value.as_bytes(), placeholder) || basic::read(value.as_bytes()).is_some_and(|pair| contains(&pair, placeholder)));
             if target.contains(&secret.placeholder) {
                 verdict.refusal = Some(format!("secret {} may travel only in a header", secret.name));
             } else if carried && !secret.bound_to(host, port) {
@@ -321,7 +324,9 @@ impl Outbound {
                 verdict.refusal = Some(format!("secret {} is not sent over an unencrypted connection", secret.name));
             } else if carried {
                 for value in request.headers_mut().values_mut() {
-                    if let Some(real) = substitute(value.as_bytes(), secret.placeholder.as_bytes(), secret.value.as_bytes()) {
+                    let plain = substitute(value.as_bytes(), placeholder, secret.value.as_bytes());
+                    let real = plain.or_else(|| Some(basic::write(&substitute(&basic::read(value.as_bytes())?, placeholder, secret.value.as_bytes())?)));
+                    if let Some(real) = real {
                         if let Ok(mut replaced) = HeaderValue::from_bytes(&real) {
                             replaced.set_sensitive(true);
                             *value = replaced;
@@ -332,6 +337,17 @@ impl Outbound {
             }
             if verdict.refusal.is_some() {
                 return verdict;
+            }
+        }
+        if !verdict.secrets.is_empty() {
+            for (value, written) in request.headers().values().zip(&written) {
+                let (Some(real), Some(written)) = (basic::read(value.as_bytes()), written) else { continue };
+                if real != *written {
+                    if let Err(reason) = self.basic.keep(&real, written) {
+                        verdict.refusal = Some(reason);
+                        return verdict;
+                    }
+                }
             }
         }
         // An answer is scrubbed as text (scrub.rs), so one that may quote a
@@ -597,7 +613,7 @@ impl WasiHttpHooks for Outbound {
             record["auth"] = json!(grant.scheme);
         }
         let named = self.names(&host, port);
-        let values = super::scrub::Values::of(self.secrets.iter().map(|secret| (secret.value.clone(), secret.placeholder.clone())));
+        let values = super::scrub::Values::of(self.secrets.iter().map(|secret| (secret.value.clone(), secret.placeholder.clone())).chain(self.basic.pairs()));
         let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named, values };
         match self.journal.clone() {
             Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),
