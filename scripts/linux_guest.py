@@ -7,7 +7,7 @@
 Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
 Docker Hub, for python:3.13-alpine. The servers are local and the key is
 random."""
-import gzip, hashlib, http.server, io, json, os, pathlib, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time
+import base64, gzip, hashlib, http.server, io, json, os, pathlib, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 nautra, runner = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
@@ -111,7 +111,7 @@ def server(name, real):
 
         def do_GET(self):
             seen.append(f"{self.path}\n{self.headers}{self.body()[:4096].decode(errors='replace')}")
-            good = self.headers.get("Authorization") == f"Bearer {real}"
+            good = self.headers.get("Authorization") in (f"Bearer {real}", "Basic " + base64.b64encode(f"git:{real}".encode()).decode())
             said = (f"200 welcome, you sent {self.headers.get('Authorization')}" if good else "401 bad key").encode()
             if self.path == "/away":
                 self.send_response(302)
@@ -213,6 +213,33 @@ code, out, err, _ = run("--secret", "API_KEY@api.test", f"{made}:zstd", look)
 expect("layers compressed with zstd make the same image", out == same, (code, out, err))
 code, out, err, _ = run(f"{made}:damaged")
 expect("a layer that cannot be unpacked is said, and leaves nothing behind", code != 0 and "cannot unpack" in err and "zstd" in err and not [p for p in (home / "cache/linux").iterdir() if ".tmp-" in p.name], (code, err))
+use = """
+import http.client, os, ssl
+def ask(method, path, **headers):
+    c = http.client.HTTPSConnection(os.environ["API"]); c.putrequest(method, path, skip_accept_encoding=True)
+    for name, value in {"Authorization": "Bearer " + os.environ["API_KEY"], "Content-Length": "0", **headers}.items(): c.putheader(name.replace("_", "-"), value)
+    c.endheaders(); r = c.getresponse(); r.read(); return r.status
+print(ask("POST", "/only/m"), ask("GET", "/only/m"), ask("POST", "/only/m/../k"), ask("POST", "/only/%6d"), ask("POST", "/only/m", X_HTTP_Method_Override="DELETE"), ask("POST", "/only/k"), ask("POST", "/only/m"), ask("POST", "/only/m"))
+"""
+code, out, err, _ = run("--secret", f"API_KEY@api.test:{api}", "--allow-net", f"127.0.0.0/8:{api}", "-e", f"API=api.test:{api}", "--only", f"POST api.test:{api}/only/m max=2", image, "python3", "-c", use)
+expect("--only lets out the requests it names, as many as it says", out == "200 403 403 403 403 403 200 403\n", (code, out, err))
+expect("the server saw those and no others", [request.split("\n")[0] for request in api_seen if "/only/" in request.split("\n")[0]] == ["/only/m", "/only/m"], api_seen)
+use = """
+import base64, os, urllib.error, urllib.request
+key = os.environ["API_KEY"]
+def ask(host, scheme="Basic", pad=True):
+    token = base64.b64encode(f"git:{key}".encode()).decode()
+    try: return token, urllib.request.urlopen(urllib.request.Request(f"https://{host}/basic", headers={"Authorization": f"{scheme} {token if pad else token.rstrip('=')}"})).read().decode()
+    except urllib.error.HTTPError as e: return token, str(e.code)
+token, said = ask(os.environ["API"])
+print(said[:11], token.rstrip("=") in said, ask(os.environ["API"], "basic", False)[1][:11], ask(os.environ["EVIL"])[1])
+print(said)
+"""
+before = len(evil_seen)
+code, out, err, _ = run("--secret", f"API_KEY@api.test:{api}", "--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{api}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"API=api.test:{api}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use)
+encoded = base64.b64encode(f"git:{real}".encode()).decode().rstrip("=")
+expect("a key inside HTTP Basic is put on for its host, and refused for another", out.split("\n")[0] == "200 welcome True 200 welcome 403" and len(evil_seen) == before, (out.replace(encoded, "<the key, encoded>"), err))
+expect("and an answer that quotes it gives back what the workload wrote", encoded not in out and real not in out, "the key came back")
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
 expect("without --linux a stored Linux image says what to add", going.returncode != 0 and "--linux" in going.stderr, going.stderr)
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")

@@ -31,6 +31,10 @@ with nothing, and each grant opens one thing:
                                  host; the workload holds nothing. Schemes: sigv4 (AWS and
                                  S3-compatible; region= and service= where HOST does not
                                  say them, env= for the variables' prefix)
+      --only 'METHOD HOST/PATH [max=N]'
+                                 HTTP requests to HOST are these and no others: GET,HEAD
+                                 for two methods, * for any, /files/* for all under a
+                                 path, max= for how many in the whole run. Opens nothing
       --audit FILE               append every network decision of the run to FILE
   -p, --publish [ADDRESS:]PORT:PORT
                                  a port of this machine (this machine only unless an

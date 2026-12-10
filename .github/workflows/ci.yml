@@ -121,6 +121,8 @@ jobs:
           cache: false
       - name: Rust 1.97 or newer
         run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: What a request may be, decided
+        run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
       - run: bash scripts/install-almide.sh
       - run: .tools/almide/almide build src/main.almd -o target/nautra
       - run: bash scripts/install-unkernel-rs.sh

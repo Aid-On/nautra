@@ -42,6 +42,8 @@ mod compiled;
 mod files;
 #[path = "engine/scrub.rs"]
 mod scrub;
+#[path = "engine/basic.rs"]
+mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/linux.rs"]
@@ -52,6 +54,8 @@ mod lookup;
 mod native;
 #[path = "engine/ports.rs"]
 mod ports;
+#[path = "engine/only.rs"]
+mod only;
 #[path = "engine/outbound.rs"]
 mod outbound;
 #[path = "engine/resolve.rs"]

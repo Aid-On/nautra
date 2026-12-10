@@ -221,6 +221,43 @@ def first_process_checks(n, wasm, work):
     check("as pid 1 of a pid namespace, a run's output and exit code come through", (done.returncode, done.stdout, done.stderr), 0, out="hello, pid1")
 
 
+def only_checks(n, wasm, work, env, token):
+    """--only: a key is used for the requests it was given for, and no others (ADR-0011)."""
+    seen = []
+
+    class Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "3")
+            self.end_headers()
+            self.wfile.write(b"ok\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    host = f"127.0.0.1:{server.server_address[1]}"
+    audit = work / "only.jsonl"
+
+    def ask(path, *only, grant=("--secret", f"API_TOKEN@{host}")):
+        return n("run", *grant, *(word for rule in only for word in ("--only", rule)), "--audit", audit, wasm("fetch"), f"http://{host}{path}", env=env)
+
+    check("a request --only covers goes out", ask("/v1/models?x=1", f"GET {host}/v1/models"), 0, out="200 3 characters")
+    check("one under a path it covers does too", ask("/v1/files/a", f"POST {host}/v1/models", f"GET,HEAD {host}/v1/files/*"), 0, out="200 3 characters")
+    expect("the server was asked for both", seen == ["/v1/models?x=1", "/v1/files/a"], seen)
+    for path, rule in (("/v1/models", f"POST {host}/v1/models"), ("/v1/keys", f"GET {host}/v1/models"), ("/v1/models/", f"GET {host}/v1/models"), ("/v1/files/../keys", f"GET {host}/v1/files/*"), ("/v1/files/%2e%2e/keys", f"GET {host}/v1/files/*"), ("/v1/files//a", f"GET {host}/v1/files/*"), ("/v1/files/a?_method=DELETE", f"GET {host}/v1/files/*")):
+        check(f"{path} is refused under '{rule.replace(host, 'HOST')}'", ask(path, rule), 1, err="denied", absent=token)
+    check("a host with no key is held to it too", ask("/v1/keys", f"GET {host}/v1/models", grant=("--allow-net", host)), 1, err="denied")
+    expect("the server was sent none of these", len(seen) == 2, seen)
+    reasons = [r["reason"] for r in map(json.loads, audit.read_text().splitlines()) if r["kind"] == "http" and r["decision"] == "deny"]
+    expect("the audit says why for each", len(reasons) == 8 and any("no --only" in r for r in reasons) and any("more than one way" in r for r in reasons), reasons)
+    check("--only about a host the run does not name is refused", n("run", "--secret", f"API_TOKEN@{host}", "--only", "GET api.example.com/v1", wasm("env"), env=env), 125, err="would bound nothing")
+    check("--only without a path is refused", n("run", "--secret", f"API_TOKEN@{host}", "--only", f"GET {host}", wasm("env"), env=env), 125, err="names no path")
+    server.shutdown()
+
+
 def secret_checks(n, wasm, work):
     """--secret: the guest holds a placeholder; the value reaches only the bound host."""
     seen = []
@@ -281,6 +318,7 @@ def secret_checks(n, wasm, work):
     expect("and the record of the run holds no value either", token not in record.read_text(), "the value is in the record")
     echo.shutdown()
     check("a secret's host is not opened to sockets", n("run", "--secret", f"API_TOKEN@127.0.0.1:{bound}", wasm("dial"), "127.0.0.1", bound, env=env), 1, err="permission denied")
+    only_checks(n, wasm, work, env, token)
     check("a secret missing from the host is refused", n("run", "--secret", "API_TOKEN@api.example.com", wasm("env")), 125, err="is not set")
     check("a secret needs a host", n("run", "--secret", "API_TOKEN", wasm("env"), env=env), 125, err="binds a secret to no host")
 

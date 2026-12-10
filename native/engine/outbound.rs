@@ -20,7 +20,8 @@ use serde_json::{json, Value};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
 use super::journal::Journal;
-use super::auth;
+use super::only::{same_host, Only};
+use super::{auth, basic};
 use super::resolve::{self, Reach};
 use super::Range;
 use super::tools::{self, Tools};
@@ -164,15 +165,6 @@ impl AuthGrant {
     }
 }
 
-/// Whether two spellings are the same host: without regard to case, and
-/// with or without the root's dot. A request to `api.example.com.` goes
-/// where one to `api.example.com` goes, so it is held to the same grants,
-/// secrets and authentication; were it not, a guest could spell a host
-/// another way to have a request leave unsigned.
-fn same_host(a: &str, b: &str) -> bool {
-    a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
-}
-
 /// The largest body read whole for a scheme that asks for its hash.
 const MAX_HASHED_BODY: usize = 32 << 20;
 
@@ -230,6 +222,8 @@ pub(super) struct Outbound {
     reach: Arc<Reach>,
     secrets: Vec<Secret>,
     auths: Vec<AuthGrant>,
+    only: Only,
+    basic: basic::Sent,
     audit: Option<Arc<Audit>>,
     tools: Option<Arc<Tools>>,
     journal: Option<Arc<Journal>>,
@@ -277,7 +271,7 @@ impl Outbound {
         // grant, whether or not `--allow-net` was given beside them.
         let bound = secrets.iter().flat_map(|secret| secret.hosts.iter().map(|(host, port)| (host.as_str(), *port)));
         let reach = Reach::with_hosts(net, bound.chain(auths.iter().map(|grant| (grant.host.as_str(), grant.port))));
-        Outbound { rules, reach, secrets, auths, audit, tools, journal }
+        Outbound { rules, reach, secrets, auths, only: Only::of(request), basic: basic::Sent::default(), audit, tools, journal }
     }
 
     /// Whether the request's host is granted by its own name, or, for a host
@@ -310,9 +304,18 @@ impl Outbound {
             verdict.refusal = Some("the destination is not granted".into());
             return verdict;
         }
+        let covered = match self.only.admits(request, host, port) {
+            Ok(covered) => covered,
+            Err(reason) => {
+                verdict.refusal = Some(reason);
+                return verdict;
+            }
+        };
         let target = request.uri().to_string();
+        let written: Vec<Option<Vec<u8>>> = request.headers().values().map(|value| basic::read(value.as_bytes())).collect();
         for secret in &self.secrets {
-            let carried = request.headers().values().any(|value| contains(value.as_bytes(), secret.placeholder.as_bytes()));
+            let placeholder = secret.placeholder.as_bytes();
+            let carried = request.headers().values().any(|value| contains(value.as_bytes(), placeholder) || basic::read(value.as_bytes()).is_some_and(|pair| contains(&pair, placeholder)));
             if target.contains(&secret.placeholder) {
                 verdict.refusal = Some(format!("secret {} may travel only in a header", secret.name));
             } else if carried && !secret.bound_to(host, port) {
@@ -321,7 +324,9 @@ impl Outbound {
                 verdict.refusal = Some(format!("secret {} is not sent over an unencrypted connection", secret.name));
             } else if carried {
                 for value in request.headers_mut().values_mut() {
-                    if let Some(real) = substitute(value.as_bytes(), secret.placeholder.as_bytes(), secret.value.as_bytes()) {
+                    let plain = substitute(value.as_bytes(), placeholder, secret.value.as_bytes());
+                    let real = plain.or_else(|| Some(basic::write(&substitute(&basic::read(value.as_bytes())?, placeholder, secret.value.as_bytes())?)));
+                    if let Some(real) = real {
                         if let Ok(mut replaced) = HeaderValue::from_bytes(&real) {
                             replaced.set_sensitive(true);
                             *value = replaced;
@@ -332,6 +337,17 @@ impl Outbound {
             }
             if verdict.refusal.is_some() {
                 return verdict;
+            }
+        }
+        if !verdict.secrets.is_empty() {
+            for (value, written) in request.headers().values().zip(&written) {
+                let (Some(real), Some(written)) = (basic::read(value.as_bytes()), written) else { continue };
+                if real != *written {
+                    if let Err(reason) = self.basic.keep(&real, written) {
+                        verdict.refusal = Some(reason);
+                        return verdict;
+                    }
+                }
             }
         }
         // An answer is scrubbed as text (scrub.rs), so one that may quote a
@@ -345,6 +361,9 @@ impl Outbound {
             } else {
                 verdict.auth = Some(grant.clone());
             }
+        }
+        if let (None, Some(rules)) = (&verdict.refusal, covered) {
+            verdict.refusal = self.only.spend(&rules).err();
         }
         verdict
     }
@@ -594,7 +613,7 @@ impl WasiHttpHooks for Outbound {
             record["auth"] = json!(grant.scheme);
         }
         let named = self.names(&host, port);
-        let values = super::scrub::Values::of(self.secrets.iter().map(|secret| (secret.value.clone(), secret.placeholder.clone())));
+        let values = super::scrub::Values::of(self.secrets.iter().map(|secret| (secret.value.clone(), secret.placeholder.clone())).chain(self.basic.pairs()));
         let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named, values };
         match self.journal.clone() {
             Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),

@@ -244,6 +244,12 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
   }
 }
 
+// A request with a name of its own for the count of what `--only` has let
+// out. A tool's request is prepared once and run for each call, so its calls
+// spend from one count.
+local effect fn with_counter(request: Value) -> Value =
+  value.merge(request, value.object([("counter", value.string(hex.encode(random.bytes(16))))]))
+
 // The disk and the start of a Linux image. A path is a disk as it is; any
 // other word is an image, pulled for the architecture the guest has when it
 // is not stored. A name stored as a WebAssembly image is pulled again, as
@@ -283,7 +289,7 @@ local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   let (secrets, auths) = credentials(line, true)!
   let (disk, launch) = locate_linux(line)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  value.merge(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths), value.object([("linux", value.object([
+  value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
     ("runner", value.string(runner.program)),
     ("helper", value.string(runner.helper)),
     ("user", value.string(launch.user)),
@@ -332,7 +338,7 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
   compare_declared(line, surface, target.config.env |> list.map((e) => e.name))!
   let (secrets, auths) = credentials(line, mode != "replay")!
   let env_pairs = held_env(target.config, line.grants, secrets)!
-  let request = value.merge(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths), value.object([("compiled", value.string(store.compiled_dir()!))]))
+  let request = value.merge(with_counter(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths))!, value.object([("compiled", value.string(store.compiled_dir()!))]))
   if mode == "" then request else {
     // A record is tied to the exact binary it was made with.
     let header = value.object([
