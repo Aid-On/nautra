@@ -2031,6 +2031,25 @@ def rust_example_checks(n, work, built, examples):
     check("Rust: an example runs by its image's name", n("run", "-v", f"{base}:/data:ro", "examples/kv", "get", "port"), 0, out="Hakodate\n")
 
 
+def language_example_checks(n, work):
+    """The examples in other languages than Almide, each held to what its
+    README shows. They are built with toolchains the rest of the suite does
+    not need (`bash scripts/build-examples.sh go rust`), so a language that
+    was not built is skipped, and said to be."""
+    examples = ROOT / "examples"
+    for language, checks, first in [("go", go_example_checks, "wordfreq"), ("rust", rust_example_checks, "reach")]:
+        built = WASM / language
+        if (built / f"{first}.wasm").exists():
+            checks(n, work, built, examples / language)
+        else:
+            print(f"skip  the {language.capitalize()} examples (not built: bash scripts/build-examples.sh {language})")
+    if (WASM / "go" / "wordfreq.wasm").exists():
+        for name, asks in [("wordfreq", None), ("thumbnail", "-v <dir>:/in, -v <dir>:/out")]:
+            check(f"Go: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / "go" / name), 0, out=f"examples/{name}:latest")
+            if asks:
+                check(f"Go: {name}'s image says what it asks for", n("inspect", f"examples/{name}"), 0, out=f"asks for  {asks}")
+
+
 def redis(port, *words, typed=None):
     """One command to a server that speaks the Redis protocol on this machine,
     and its answer as the bytes that came back. `typed` sends a line as a
@@ -2051,10 +2070,15 @@ def redis(port, *words, typed=None):
         return answer.decode()
 
 
-def listen_checks(n, work, built, examples):
+def listen_checks(n, work):
     """--allow-listen (ADR-0007): a workload that holds a socket itself. The
     guest is examples/rust/kv-server, a key-value server that speaks the
-    Redis protocol."""
+    Redis protocol. No Almide guest holds a socket, so where the Rust
+    examples were not built these are skipped, and said to be."""
+    built, examples = WASM / "rust", ROOT / "examples" / "rust"
+    if not (built / "kv-server.wasm").exists():
+        print("skip  a workload that listens (not built: bash scripts/build-examples.sh rust)")
+        return
     wasm, data, port, other = built / "kv-server.wasm", work / "kv-server-data", free_port(), free_port()
     data.mkdir()
     here = f"127.0.0.1:{port}"
@@ -2146,30 +2170,6 @@ def listen_checks(n, work, built, examples):
     check("listen: and a run that gives it nothing is told", n("run", "examples/kv-server"), 1, err="this image asks for grants this run does not give: -v <dir>:/data  --allow-listen 6379")
     shown = json.loads(n("inspect", "--json", "examples/kv-server")[1])
     expect("listen: inspect --json has what it asks for", shown["wants"]["listen"] == ["6379"], repr(shown.get("wants")))
-
-
-def language_example_checks(n, work):
-    """The examples in other languages than Almide, each held to what its
-    README shows. They are built with toolchains the rest of the suite does
-    not need (`bash scripts/build-examples.sh go rust`), so a language that
-    was not built is skipped, and said to be."""
-    examples = ROOT / "examples"
-    for language, checks, first in [("go", go_example_checks, "wordfreq"), ("rust", rust_example_checks, "reach")]:
-        built = WASM / language
-        if (built / f"{first}.wasm").exists():
-            checks(n, work, built, examples / language)
-        else:
-            print(f"skip  the {language.capitalize()} examples (not built: bash scripts/build-examples.sh {language})")
-    # A workload that listens is a Rust example too: no Almide guest holds a socket.
-    if (WASM / "rust" / "kv-server.wasm").exists():
-        listen_checks(n, work, WASM / "rust", examples / "rust")
-    else:
-        print("skip  a workload that listens (not built: bash scripts/build-examples.sh rust)")
-    if (WASM / "go" / "wordfreq.wasm").exists():
-        for name, asks in [("wordfreq", None), ("thumbnail", "-v <dir>:/in, -v <dir>:/out")]:
-            check(f"Go: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / "go" / name), 0, out=f"examples/{name}:latest")
-            if asks:
-                check(f"Go: {name}'s image says what it asks for", n("inspect", f"examples/{name}"), 0, out=f"asks for  {asks}")
 
 
 def run_checks(n, work):
@@ -2306,6 +2306,7 @@ def run_checks(n, work):
     store_checks(Nautra(n.binary, work / "home-store"), wasm)
     login_checks(Nautra(n.binary, work / "home-logins"), work)
     language_example_checks(Nautra(n.binary, work / "home-examples"), work)
+    listen_checks(Nautra(n.binary, work / "home-listen"), work)
 
     # Images: build, name, inspect, remove.
     (work / "files.wasm").write_bytes(wasm("files").read_bytes())
