@@ -9,7 +9,9 @@
 # The Almide guests are what the integration suite runs, and need only the
 # pinned compiler. A language that is named is built with its own toolchain,
 # and it is an error if that is missing: Go 1.21 or newer, or cargo with the
-# wasm32-wasip2 target (`rustup target add wasm32-wasip2`).
+# wasm32-wasip2 target (`rustup target add wasm32-wasip2`). The Rust examples
+# over a C or C++ library (sqlite, duckdb) are built as well when
+# WASI_SDK_PATH names an unpacked wasi-sdk, and left out when it does not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -52,14 +54,25 @@ go_examples() {
 }
 
 # One crate for each directory, built as a WASI 0.2 component from the
-# versions its Cargo.lock names.
+# versions its Cargo.lock names. cargo is run from the crate's directory, so
+# that a .cargo/config.toml there is read. A crate whose Cargo.toml says
+# `wasi-sdk = true` compiles C or C++, and is left out unless WASI_SDK_PATH
+# names a wasi-sdk.
 rust_examples() {
   command -v cargo >/dev/null || { echo "build-examples: cargo is not on PATH" >&2; exit 1; }
-  local built="target/rust-examples" manifest name file
+  local built="$PWD/target/rust-examples" manifest dir name file
   mkdir -p target/wasm/rust
   for manifest in examples/rust/*/Cargo.toml; do
-    name="$(basename "$(dirname "$manifest")")"
-    cargo build --quiet --release --locked --target wasm32-wasip2 --manifest-path "$manifest" --target-dir "$built"
+    dir="$(dirname "$manifest")"
+    name="$(basename "$dir")"
+    if grep -q '^wasi-sdk = true' "$manifest"; then
+      if [ -z "${WASI_SDK_PATH:-}" ]; then
+        echo "Left out $dir: it compiles C or C++, and WASI_SDK_PATH names no wasi-sdk"
+        continue
+      fi
+      [ -x "$WASI_SDK_PATH/bin/clang" ] || { echo "build-examples: WASI_SDK_PATH is '$WASI_SDK_PATH', and there is no bin/clang in it" >&2; exit 1; }
+    fi
+    (cd "$dir" && cargo build --quiet --release --locked --target wasm32-wasip2 --target-dir "$built")
     # cargo names a library's file with _ where the crate has -.
     file="$built/wasm32-wasip2/release/$name.wasm"
     [ -f "$file" ] || file="$built/wasm32-wasip2/release/${name//-/_}.wasm"

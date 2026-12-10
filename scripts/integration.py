@@ -21,6 +21,7 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -2102,11 +2103,105 @@ def rust_example_checks(n, work, built, examples):
     check("Rust: an example runs by its image's name", n("run", "-v", f"{base}:/data:ro", "examples/kv", "get", "port"), 0, out="Hakodate\n")
 
 
+def sqlite_example_checks(n, work, built, examples):
+    """examples/rust/sqlite: SQLite itself, compiled for WASI. The file it
+    writes is the one the host's SQLite reads, and built for WASI its lock is
+    a directory beside the database."""
+    wasm, base = built / "sqlite.wasm", work / "sqlite-data"
+    base.mkdir()
+    sqlite = lambda *words, mode="", stdin=None: n("run", *(["-i"] if stdin else []), "-v", f"{base}:/data{mode}", wasm, "/data/tides.db", *words, stdin=stdin)
+    held = lambda: sqlite3.connect(base / "tides.db").execute("SELECT COUNT(*), GROUP_CONCAT(port, ' ') FROM (SELECT DISTINCT port FROM tides ORDER BY port)").fetchone()
+
+    check("SQLite: statements from stdin make a database", sqlite(stdin=(examples / "sqlite" / "tides.sql").read_text()), 0, out="changed 5\n")
+    check("SQLite: a run given the directory read-only asks", sqlite("SELECT port, COUNT(*) AS days, MIN(high) AS earliest FROM tides GROUP BY port ORDER BY port", mode=":ro"), 0,
+        out="port      days  earliest\nHakodate  2     04:12\nKushiro   1     02:51\nOtaru     2     03:36\n")
+    expect("SQLite: the host's SQLite reads the file the run wrote", held() == (3, "Hakodate Kushiro Otaru"), held())
+    before = (base / "tides.db").read_bytes()
+    check("SQLite: a read-only run cannot write", sqlite("DELETE FROM tides", mode=":ro"), 1, err="attempt to write a readonly database")
+    expect("SQLite: and the file is as it was, with nothing left beside it", (base / "tides.db").read_bytes() == before and sorted(path.name for path in base.iterdir()) == ["tides.db"])
+    check("SQLite: statements that say so are one transaction", sqlite(
+        "BEGIN; UPDATE tides SET high = '04:15' WHERE port = 'Hakodate' AND date = '2026-12-10'; INSERT INTO tides VALUES ('Nemuro', '2026-12-10', '02:10', '08:40'); COMMIT",
+        "SELECT port, high FROM tides WHERE date = '2026-12-10' ORDER BY high"), 0,
+        out="changed 1\nchanged 1\nport      high\nNemuro    02:10\nKushiro   02:51\nOtaru     03:36\nHakodate  04:15\n")
+    check("SQLite: a transaction that fails", sqlite("BEGIN; DELETE FROM tides; INSERT INTO tides VALUES ('Otaru', NULL, NULL, NULL); COMMIT"), 1, err="NOT NULL constraint failed: tides.date")
+    check("SQLite: leaves the file as it was", sqlite("SELECT COUNT(*) AS n FROM tides", mode=":ro"), 0, out="n\n6\n")
+
+    # A database made on the host, read by a run.
+    made = sqlite3.connect(base / "host.db")
+    made.execute("CREATE TABLE ports (name TEXT, berths INTEGER)")
+    made.executemany("INSERT INTO ports VALUES (?, ?)", [("Hakodate", 12), ("Otaru", 7)])
+    made.commit()
+    made.close()
+    check("SQLite: a run reads a database the host made", n("run", "-v", f"{base}:/data:ro", wasm, "/data/host.db", "SELECT name, berths FROM ports ORDER BY berths"), 0, out="name      berths\nOtaru     7\nHakodate  12\n")
+
+    # Runs that write the same file at the same moment take turns.
+    sqlite("CREATE TABLE log (who TEXT, i INTEGER)")
+    writers = [subprocess.Popen([n.binary, "run", "-v", f"{base}:/data", str(wasm), "/data/tides.db", "; ".join(f"INSERT INTO log VALUES ('{who}', {i})" for i in range(10))],
+        env={"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for who in "abcd"]
+    said = [(writer.communicate(timeout=60)[0], writer.returncode) for writer in writers]
+    expect("SQLite: four runs writing one file at once all finish", all(code == 0 for _, code in said), said)
+    check("SQLite: and every row of each is there, in a file that is whole", sqlite("SELECT COUNT(*) AS n FROM log", "PRAGMA integrity_check", mode=":ro"), 0, out="n\n40\nintegrity_check\nok\n")
+
+    # The lock is a directory beside the database; one left behind holds every run off.
+    (base / "tides.db.lock").mkdir()
+    began = time.time()
+    check("SQLite: a lock left behind is named", sqlite("SELECT COUNT(*) AS n FROM tides"), 1, err="database is locked: another run holds /data/tides.db.lock")
+    expect("SQLite: after the run waited for it", 4 < time.time() - began < 20, f"{time.time() - began:.1f} s")
+    check("SQLite: but a read-only run takes no lock", sqlite("SELECT COUNT(*) AS n FROM tides", mode=":ro"), 0, out="n\n6\n")
+    (base / "tides.db.lock").rmdir()
+    check("SQLite: with the lock gone the file is used again", sqlite("SELECT COUNT(*) AS n FROM tides"), 0, out="n\n6\n")
+
+    check("SQLite: with no directory there is no file to open", n("run", wasm, "/data/tides.db", "SELECT 1"), 1, err="is its directory on the run line?")
+    check("SQLite: a read-only directory holds no new database", n("run", "-v", f"{base}:/data:ro", wasm, "/data/new.db", "SELECT 1"), 1, err="unable to open database file")
+    check("SQLite: with no statement, the usage", n("run", "-v", f"{base}:/data", wasm, "/data/tides.db"), 1, err="usage: sqlite FILE")
+    check("SQLite: builds as an image", n("build", "-t", "examples/sqlite", examples / "sqlite"), 0, out="examples/sqlite:latest")
+    check("SQLite: whose image says what it asks for", n("inspect", "examples/sqlite"), 0, out="asks for  -v <dir>:/data")
+
+
+def duckdb_example_checks(n, work, built, examples):
+    """examples/rust/duckdb: DuckDB itself, compiled for WASI. The binary is
+    43 MB and is compiled each time it runs, so the runs here are few: seven."""
+    wasm, base, csv = built / "duckdb.wasm", work / "duckdb-data", examples / "sql" / "data"
+    base.mkdir()
+    duckdb = lambda *words, mode="", stdin=None: n("run", *(["-i"] if stdin else []), "-v", f"{csv}:/in:ro", "-v", f"{base}:/data{mode}", wasm, *words, stdin=stdin)
+    left = lambda: sorted(path.name for path in base.iterdir())
+
+    check("DuckDB: a CSV file is a table as it stands", duckdb(":memory:", "SELECT port, COUNT(*) AS days, MIN(high) AS earliest FROM '/in/tides.csv' GROUP BY port ORDER BY port", mode=":ro"), 0,
+        out="port      days  earliest\nHakodate  2     04:12:00\nKushiro   1     02:51:00\nOtaru     2     03:36:00\n")
+    check("DuckDB: statements from stdin make a database, and answers leave as files", duckdb("/data/tides.duckdb", stdin=(
+        "CREATE TABLE tides AS FROM '/in/tides.csv';\n"
+        "INSERT INTO tides VALUES ('Nemuro', '2026-12-10', '02:10', '08:40'); -- one more; port\n"
+        "COPY (SELECT port, COUNT(*) AS days FROM tides GROUP BY ALL ORDER BY ALL) TO '/data/days.csv' (HEADER);\n"
+        "COPY tides TO '/data/tides.parquet';\n")), 0, out="Count\n5\nCount\n1\nCount\n4\nCount\n6\n")
+    made = ["days.csv", "tides.duckdb", "tides.parquet"]
+    expect("DuckDB: its files are there, and the lock it held is gone", left() == made, left())
+    expect("DuckDB: the CSV file it wrote", (base / "days.csv").read_text() == "port,days\nHakodate,2\nKushiro,1\nNemuro,1\nOtaru,2\n", (base / "days.csv").read_text() if (base / "days.csv").exists() else "no file")
+    before = (base / "tides.duckdb").read_bytes()
+    check("DuckDB: a run given the directory read-only cannot write", duckdb("/data/tides.duckdb", "DELETE FROM tides", mode=":ro"), 1, err="read-only mode")
+    expect("DuckDB: the file is as it was, with nothing left beside it", (base / "tides.duckdb").read_bytes() == before and left() == made, left())
+
+    # WASI has no file locks; the program's own is a directory beside the database.
+    writers = [subprocess.Popen([n.binary, "run", "-v", f"{base}:/data", str(wasm), "/data/tides.duckdb", f"INSERT INTO tides SELECT '{who}', DATE '2026-12-12', NULL, NULL FROM range(500)"],
+        env={"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for who in "ab"]
+    said = [(writer.communicate(timeout=110)[0], writer.returncode) for writer in writers]
+    expect("DuckDB: two runs writing one database at once both finish", all(code == 0 for _, code in said), said)
+    (base / "tides.duckdb.lock").mkdir()
+    check("DuckDB: a lock left behind is named, after the run waited for it", duckdb("/data/tides.duckdb", "SELECT 1"), 1, err="database is locked: another run holds /data/tides.duckdb.lock")
+    (base / "tides.duckdb.lock").rmdir()
+    check("DuckDB: with the lock gone, a read-only run finds every row of both, and asks the Parquet file",
+        duckdb("/data/tides.duckdb", "SELECT COUNT(*) AS n FROM tides", "SELECT date, port, high, RANK() OVER (PARTITION BY date ORDER BY high) AS turn FROM '/data/tides.parquet' ORDER BY date, turn", mode=":ro"), 0,
+        out="n\n1006\ndate        port      high      turn\n2026-12-10  Nemuro    02:10:00  1\n2026-12-10  Kushiro   02:51:00  2\n2026-12-10  Otaru     03:36:00  3\n2026-12-10  Hakodate  04:12:00  4\n2026-12-11  Otaru     04:20:00  1\n2026-12-11  Hakodate  04:58:00  2\n")
+
+    check("DuckDB: builds as an image", n("build", "-t", "examples/duckdb", examples / "duckdb"), 0, out="examples/duckdb:latest")
+    check("DuckDB: whose image says what it asks for", n("inspect", "examples/duckdb"), 0, out="asks for  -v <dir>:/data")
+
+
 def language_example_checks(n, work):
     """The examples in other languages than Almide, each held to what its
     README shows. They are built with toolchains the rest of the suite does
     not need (`bash scripts/build-examples.sh go rust`), so a language that
-    was not built is skipped, and said to be."""
+    was not built is skipped, and said to be. So is an example over a C
+    library, which is built only with a wasi-sdk besides."""
     examples = ROOT / "examples"
     for language, checks, first in [("go", go_example_checks, "wordfreq"), ("rust", rust_example_checks, "reach")]:
         built = WASM / language
@@ -2114,6 +2209,11 @@ def language_example_checks(n, work):
             checks(n, work, built, examples / language)
         else:
             print(f"skip  the {language.capitalize()} examples (not built: bash scripts/build-examples.sh {language})")
+    for name, checks in [("sqlite", sqlite_example_checks), ("duckdb", duckdb_example_checks)]:
+        if (WASM / "rust" / f"{name}.wasm").exists():
+            checks(n, work, WASM / "rust", examples / "rust")
+        else:
+            print(f"skip  the {name} example (not built: WASI_SDK_PATH=... bash scripts/build-examples.sh rust)")
     if (WASM / "go" / "wordfreq.wasm").exists():
         for name, asks in [("wordfreq", None), ("thumbnail", "-v <dir>:/in, -v <dir>:/out")]:
             check(f"Go: {name} builds as an image", n("build", "-t", f"examples/{name}", examples / "go" / name), 0, out=f"examples/{name}:latest")

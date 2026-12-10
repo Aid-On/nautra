@@ -190,9 +190,11 @@ A container runs any Linux program as it is. A Wasm workload is narrower,
 and for many programs a container is the right tool.
 
 - **Existing programs and images.** What is not compiled to WebAssembly does
-  not run here: most databases, most servers, anything that needs a part of
-  Linux that WASI does not have. There is no catalogue of ready-made images
-  to pull.
+  not run here: database servers, most other servers, anything that needs a
+  part of Linux that WASI does not have. There is no catalogue of ready-made
+  images to pull. A database that is a library does run, in the program that
+  uses it: the [examples](examples.md) have SQLite and DuckDB, compiled for
+  WASI from their own source.
 - **A shell inside.** There is no `exec`, no package manager, and no way to
   look around inside a running workload.
 - **Processes and threads.** A workload is one instance. It cannot start

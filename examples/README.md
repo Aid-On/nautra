@@ -15,6 +15,8 @@ change.
 | [thumbnail](go/thumbnail/) | Go | a file converter that sees one directory to read and one to write |
 | [kv](rust/kv/) | Rust | an embedded database in one mounted directory, read-only for a run that only reads |
 | [sql](rust/sql/) | Rust | SQL over the CSV files of one directory |
+| [sqlite](rust/sqlite/) | Rust over C | SQLite itself: one database file, which the host's `sqlite3` reads too |
+| [duckdb](rust/duckdb/) | Rust over C++ | DuckDB itself: SQL over files and a database, where a container would run a server |
 | [notes-api](rust/notes-api/) | Rust | an HTTP service with `-p` that keeps its state in one directory |
 | [mcp-tools](go/mcp-tools/) | Go | three tools published as an MCP server, each with grants of its own |
 | [agent](agent/) | Almide | an agent whose model key it never holds, with two tools |
@@ -32,6 +34,12 @@ bash scripts/build-examples.sh go rust     # to target/wasm/go and target/wasm/r
 |---|---|---|
 | Go | Go 1.21 or newer | WASI preview 1 modules (`GOOS=wasip1 GOARCH=wasm`) |
 | Rust | cargo, and `rustup target add wasm32-wasip2` | WASI 0.2 components |
+| Rust over C or C++ (`sqlite`, `duckdb`) | besides, an unpacked [wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases) named by `WASI_SDK_PATH` | WASI 0.2 components |
+
+`export WASI_SDK_PATH="$(bash scripts/install-wasi-sdk.sh)"` fetches the
+pinned release and names it. Without `WASI_SDK_PATH` the two examples that
+need it are left out, and the script says so. `duckdb` is about 17 minutes
+of CPU time the first time.
 
 Each example also builds on its own, with the one command its README gives,
 and has a `Nautrafile` to package it as an image:
@@ -59,5 +67,6 @@ An example is a directory under its language with the source, a README and
 a `Nautrafile`. `scripts/build-examples.sh` builds every directory under
 `examples/go` that has a `go.mod` and every one under `examples/rust` that
 has a `Cargo.toml`, and `scripts/integration.py` holds what each is expected
-to print. C and C++ (SQLite, DuckDB) need
-[wasi-sdk](https://github.com/WebAssembly/wasi-sdk) and are not here yet.
+to print. A crate that compiles C or C++ says `wasi-sdk = true` under
+`[package.metadata.example]` in its `Cargo.toml`, and is then built only
+with a wasi-sdk.
