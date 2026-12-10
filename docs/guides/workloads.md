@@ -117,8 +117,9 @@ first. Go's `os.MkdirAll` already does.
 **Network.** Outbound sockets and HTTP to granted destinations. A service
 exports an HTTP handler, and nautra listens for it. A program that listens
 itself (`TcpListener::bind` in a Rust `wasm32-wasip2` build) does so on the
-address the run gives it with `--allow-listen`, and on no other: it binds
-that address as it is written, `127.0.0.1` unless the run says otherwise.
+port the run publishes with `-p`, and on no other: it binds the address of
+this machine as it is written there, `127.0.0.1` unless the run says
+otherwise.
 There is one thread, so a server is one loop over sockets that do not block
 (`set_nonblocking`); the
 [kv-server example](../../examples/rust/kv-server/README.md) is one.

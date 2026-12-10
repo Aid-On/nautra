@@ -27,7 +27,7 @@ no `main`, no server loop and no socket in it.
 
 ```text
 $ mkdir -p notes-data
-$ nautra run -p 8080 -v ./notes-data:/data target/wasm/rust/notes-api.wasm
+$ nautra run -p 8080:80 -v ./notes-data:/data target/wasm/rust/notes-api.wasm
 nautra: serving on http://127.0.0.1:8080
 ```
 
@@ -49,27 +49,27 @@ there when the service is started again.
 Mounted read-only, the service still answers and cannot be made to write:
 
 ```text
-$ nautra run -p 8080 -v ./notes-data:/data:ro target/wasm/rust/notes-api.wasm
+$ nautra run -p 8080:80 -v ./notes-data:/data:ro target/wasm/rust/notes-api.wasm
 $ curl -d 'x' http://127.0.0.1:8080/notes
 the note cannot be kept (Operation not permitted (os error 63)): run the service with -v DIR:/data, not read-only
 ```
 
-`-p 8080` listens on this machine only; `-p 0.0.0.0:8080` is the wider
+`-p 8080:80` listens on this machine only; `-p 0.0.0.0:8080:80` is the wider
 reach and has to be written out. Run without `-p`, nautra says what the
 binary is:
 
 ```text
 $ nautra run target/wasm/rust/notes-api.wasm
-nautra: this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 target/wasm/rust/notes-api.wasm`
+nautra: this is an HTTP service: publish it with -p, for example `nautra run -p 8080:80 target/wasm/rust/notes-api.wasm`
 ```
 
 To keep it running in the background, give it a name: `nautra run -d --name
-notes -p 8080 …`, then `nautra logs notes` and `nautra stop notes`. More in
+notes -p 8080:80 …`, then `nautra logs notes` and `nautra stop notes`. More in
 [Running an HTTP service](../../../docs/guides/http-service.md).
 
 ## As an image
 
 ```bash
 nautra build -t notes-api examples/rust/notes-api
-nautra run -p 8080 -v ./notes-data:/data notes-api
+nautra run -p 8080:80 -v ./notes-data:/data notes-api
 ```

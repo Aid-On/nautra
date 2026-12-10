@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! cargo build --release --target wasm32-wasip2
-//! nautra run --allow-listen 6379 -v ./data:/data kv-server.wasm
+//! nautra run -p 6379:6379 -v ./data:/data kv-server.wasm
 //! redis-cli -p 6379 SET port Hakodate
 //! ```
 //!
@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     let listener = match TcpListener::bind(&at) {
         Ok(listener) => listener,
         Err(why) => {
-            eprintln!("kv-server: cannot listen on {at}: {why}; a run is given the port with --allow-listen, for example `nautra run --allow-listen 6379 kv-server.wasm`");
+            eprintln!("kv-server: cannot listen on {at}: {why}; a run is given the port with -p, for example `nautra run -p 6379:6379 kv-server.wasm`");
             return ExitCode::FAILURE;
         }
     };

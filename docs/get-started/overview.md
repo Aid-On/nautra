@@ -30,7 +30,7 @@ readable in one place.
 | an environment variable | `-e NAME=VALUE`, `-e NAME`, `--env-file FILE` |
 | a network destination | `--allow-net HOST:PORT` |
 | a key it uses without holding | `--secret NAME@HOST` |
-| a port to serve HTTP on | `-p PORT` |
+| a port it is reached on | `-p PORT:PORT` |
 | this terminal's stdin | `-i` |
 
 Nothing an image says about itself opens anything. An image may state what

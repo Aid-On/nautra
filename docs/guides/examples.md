@@ -14,7 +14,7 @@ integration suite runs every one of them on each change.
 | [kv](../../examples/rust/kv/README.md) | Rust | an embedded database in one mounted directory, read-only for a run that only reads |
 | [sql](../../examples/rust/sql/README.md) | Rust | SQL over the CSV files of one directory |
 | [notes-api](../../examples/rust/notes-api/README.md) | Rust | an HTTP service with `-p` that keeps its state in one directory |
-| [kv-server](../../examples/rust/kv-server/README.md) | Rust | a server that listens itself with `--allow-listen` and speaks the Redis protocol |
+| [kv-server](../../examples/rust/kv-server/README.md) | Rust | a server that listens itself on a port published with `-p`, and speaks the Redis protocol |
 | [mcp-tools](../../examples/go/mcp-tools/README.md) | Go | three tools published as an MCP server, each with grants of its own |
 | [agent](../../examples/agent/nautra.toml) | Almide | an agent whose model key it never holds, with two tools |
 | [platforms](../../examples/platforms/README.md) | Dockerfile | what goes in a container for a platform that hosts agents |

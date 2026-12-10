@@ -1,9 +1,12 @@
 # Coming from Docker
 
-If you use Docker, or Podman, most of what your hands know carries over:
+If you use Docker, or Podman, what your hands know carries over. Where
+Docker has a word for a thing, that word is nautra's, with Docker's meaning:
 `run`, `build`, `images`, `ps`, `logs`, `stop`, `rm`, `pull`, `push` and
-`login` are here and take the options you expect. This page maps each
-command and option to what nautra has, and says where the two differ.
+`login`, and on a `run` line `-v`, `-e`, `-p`, `-d`, `-it`, `--rm`,
+`--name`, `--mount`. Nautra has words of its own only for what Docker cannot
+say: `--allow-net`, `--secret`, `--auth`, `--audit`, `--record`. This page
+says what each word does here, and where the two differ.
 
 Nautra does not replace a container engine. It runs WebAssembly, and a
 container runs Linux programs: much of what a container does, a Wasm
@@ -19,8 +22,9 @@ docker.io/alpine` says the image has no WebAssembly layer.
 **A workload starts with nothing.** A container starts with a filesystem, a
 network and whatever its image set up, and options restrict it. A Wasm
 workload starts with no directory, no network, no environment and a closed
-stdin, and options open things. `--network none` and `--read-only` have no
-counterpart, because that is where a workload starts.
+stdin, and options open things. `--network none`, `--read-only` and
+`--cap-drop ALL` are accepted and change nothing, because that is where a
+workload starts.
 
 **An image opens nothing.** `EXPOSE`, `VOLUME`, `USER` and `ENV` in a
 Dockerfile describe a container and also change how it runs. A
@@ -79,26 +83,57 @@ These have nothing to stand for, and nautra says so when you type them:
 
 ## Options of `run`
 
-| Docker | Nautra | |
-|---|---|---|
-| `-v HOST:CONTAINER[:ro]` | `-v HOST:GUEST[:ro]` | a directory, never a single file or a named volume |
-| `-e NAME=VALUE`, `-e NAME` | the same | |
-| `--env-file FILE` | the same | |
-| `-p 8080:80` | `-p 8080` | one port: a Wasm service has no port of its own to map to |
-| `-p 0.0.0.0:8080:80` | `-p 0.0.0.0:8080` | `-p 8080` alone listens on this machine only |
-| `-p 6379:6379` for a server that is not HTTP | `--allow-listen 6379` | the workload binds `127.0.0.1:6379` itself; `-p` is for an HTTP component, which nautra listens for |
-| `-i` | `-i` | |
-| `-t`, `-it` | none | the workload writes to your terminal as it is |
-| `-m 64m` | `-m 64m` | a ceiling on the workload's linear memory |
-| `--cpus` | `--fuel N`, `--timeout 30s` | a ceiling on instructions, and a deadline |
-| `--network none` | the default | |
-| `--network host`, `bridge` | `--allow-net HOST:PORT` | each destination is named; `*` is the public internet |
-| `--read-only` | `-v …:ro` | nothing is writable unless a mount without `:ro` says so |
-| `-w DIR` | none | a workload sees its mounts where they are mounted |
-| `--entrypoint` | none | an image is one binary; arguments go after the image |
-| `-u USER`, `--privileged`, `--cap-add` | none | there are no users or capabilities inside, only grants |
-| `--restart always` | none | `nautra restart RUN`, or the host's supervisor: see [Running an HTTP service](http-service.md) |
-| `--pull always` | `nautra pull IMAGE` first | an image that names a registry is pulled when it is not stored yet |
+The line is Docker's. Each of Docker's options is one of three things here
+([ADR-0008](../adr/0008-dockers-words.md)).
+
+**It means what it means in Docker.**
+
+| | |
+|---|---|
+| `-v HOST:GUEST[:ro]` | a directory of this machine; never a single file or a named volume |
+| `--mount type=bind,source=HOST,target=GUEST[,readonly]` | the same, in Docker's long form |
+| `-e NAME=VALUE`, `-e NAME`, `--env-file FILE` | |
+| `-p 8080:80`, `-p 0.0.0.0:8080:80` | a port of this machine, then the workload's own: see [Publishing a port](../manuals/services.md#publishing-a-port) |
+| `-i`, `-d`, `--rm`, `--name NAME` | a foreground run is named only with `--rm`: it leaves nothing behind for a name to find |
+| `-m 64m` | a ceiling on the workload's linear memory |
+| `--pull always\|missing\|never`, `-q`, `--cidfile FILE` | |
+| `-it`, `-dit`, `-eNAME=VALUE`, `--rm=true` | one-letter options go together, and a switch may say true or false |
+
+**It asks for what every run here already is, so it is accepted and changes
+nothing.** A line written for Docker runs as it is, and the run is never
+more open than the line asked for.
+
+| | |
+|---|---|
+| `-t` | a workload writes to your terminal as it is |
+| `--read-only`, `--cap-drop`, `--security-opt no-new-privileges`, `--pids-limit` | there is nothing to write to, to drop or to fork |
+| `--network none`, `--ipc none`, `--pid private` | a workload shares nothing of the machine's |
+| `-u USER`, `-h NAME`, `--init`, `--expose` | there is no user, no host name and no second process inside |
+| `--platform wasi/wasm`, `--runtime io.containerd.wasmtime.v1` | that is what runs here |
+| `--restart no` | nothing restarts a run |
+
+**It asks for more than a workload can be given, or for a limit nautra
+would not hold, so it is refused with the reason.**
+
+| | |
+|---|---|
+| `--privileged`, `--cap-add`, `--device`, `--gpus` | a workload has only what the run grants |
+| `--network host`, `bridge`, `--add-host`, `--dns` | name each destination with `--allow-net HOST:PORT`; `*` is the public internet |
+| `--cpus`, `--memory-swap`, `--ulimit` | `--fuel N` is a ceiling on instructions, `--timeout` a deadline, `-m` the memory ceiling |
+| `-w DIR`, `--entrypoint` | a workload sees its mounts where they are mounted, and an image is one binary |
+| `--tmpfs`, `--mount type=volume`, `-v NAME:/data` | nautra keeps no volumes: a directory of this machine is mounted |
+| `--restart always` | not yet: `nautra restart RUN`, or the host's supervisor, see [Running an HTTP service](http-service.md) |
+| `-l`, `--health-cmd`, `--log-driver` | not yet |
+
+Three things differ on purpose, each on the closed side:
+
+- **`-p 8080:80` is this machine only.** Docker's is every interface unless
+  the daemon is told otherwise. Beyond this machine is written out:
+  `-p 0.0.0.0:8080:80`.
+- **`-p 8080` alone is refused.** In Docker it is the workload's port on a
+  port Docker picks. Nautra picks none and gives the word no other meaning.
+- **A name without a registry is local.** `nautra run alpine` contacts
+  nobody.
 
 And these have no counterpart in Docker:
 
@@ -165,8 +200,8 @@ Several long-running services side by side are each their own
 else, through a granted destination:
 
 ```bash
-nautra run -d --name api -p 9000 api.wasm
-nautra run -d --name web -p 8080 --allow-net 127.0.0.1:9000 -e API=http://127.0.0.1:9000 web.wasm
+nautra run -d --name api -p 9000:80 api.wasm
+nautra run -d --name web -p 8080:80 --allow-net 127.0.0.1:9000 -e API=http://127.0.0.1:9000 web.wasm
 ```
 
 There are no service names to resolve and no network between runs to join.
@@ -200,8 +235,8 @@ and for many programs a container is the right tool.
   another program, fork, or start a thread.
 - **Any port, mapped anywhere.** An HTTP service exports a handler and
   nautra listens for it. A workload that speaks another protocol listens
-  itself, over TCP, on the one address `--allow-listen` names; there is no
-  mapping of one port to another, and no UDP yet.
+  itself, over TCP, on the port `-p` publishes; there is no mapping of one
+  port to another yet, and no UDP.
 - **Several services from one file.** Nothing starts a set of services
   together or lets them find each other by name.
 - **Restarting.** Nothing restarts a run, or starts it after a reboot. That

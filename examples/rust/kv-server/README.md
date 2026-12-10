@@ -3,10 +3,11 @@
 A key-value server that listens on a TCP port itself and speaks the Redis
 protocol, so a Redis client library can talk to it as it is.
 
-An HTTP service is a handler that nautra listens for (`-p`). This is the
-other kind: a workload that holds its own socket and speaks a protocol of
-its own choosing. The run gives it the port with `--allow-listen`, and it
-is given nothing else: it can take a connection, and cannot make one.
+An HTTP service is a handler that nautra listens for. This is the other
+kind: a workload that holds its own socket and speaks a protocol of its own
+choosing. The run publishes its port with `-p`, as it would a service's,
+and it is given nothing else: it can take a connection, and cannot make
+one.
 
 ## Build
 
@@ -30,7 +31,7 @@ In the background, with a directory to keep its changes in:
 
 ```text
 $ mkdir my-data
-$ nautra run -d --name kv --allow-listen 6379 -v ./my-data:/data target/wasm/rust/kv-server.wasm
+$ nautra run -d --name kv -p 6379:6379 -v ./my-data:/data target/wasm/rust/kv-server.wasm
 7936da72727b
 
 $ nautra logs kv
@@ -91,22 +92,22 @@ Without the grant there is nowhere to listen:
 
 ```text
 $ nautra run target/wasm/rust/kv-server.wasm
-kv-server: cannot listen on 127.0.0.1:6379: Permission denied (os error 2); a run is given the port with --allow-listen, for example `nautra run --allow-listen 6379 kv-server.wasm`
+kv-server: cannot listen on 127.0.0.1:6379: Permission denied (os error 2); a run is given the port with -p, for example `nautra run -p 6379:6379 kv-server.wasm`
 ```
 
-`--allow-listen 6379` is this machine only. A server that asks for every
-address is refused, and nautra says what would let it:
+`-p 6379:6379` is this machine only. A server that asks for every address
+is refused, and nautra says what would let it:
 
 ```text
-$ nautra run --allow-listen 6379 target/wasm/rust/kv-server.wasm 0.0.0.0:6379
-nautra: the workload asked to listen on 0.0.0.0:6379, and this run lets it listen on 127.0.0.1:6379: have it bind 127.0.0.1, or grant --allow-listen 0.0.0.0:6379
-kv-server: cannot listen on 0.0.0.0:6379: Permission denied (os error 2); a run is given the port with --allow-listen, for example `nautra run --allow-listen 6379 kv-server.wasm`
+$ nautra run -p 6379:6379 target/wasm/rust/kv-server.wasm 0.0.0.0:6379
+nautra: the workload asked to listen on 0.0.0.0:6379, and this run publishes the port on 127.0.0.1:6379: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:6379:6379
+kv-server: cannot listen on 0.0.0.0:6379: Permission denied (os error 2); a run is given the port with -p, for example `nautra run -p 6379:6379 kv-server.wasm`
 ```
 
 Given the directory read-only, it answers and keeps nothing new:
 
 ```text
-$ nautra run -d --name kv --allow-listen 6379 -v ./my-data:/data:ro target/wasm/rust/kv-server.wasm
+$ nautra run -d --name kv -p 6379:6379 -v ./my-data:/data:ro target/wasm/rust/kv-server.wasm
 $ nc 127.0.0.1 6379
 GET port
 $8
@@ -141,7 +142,7 @@ Whoever reaches the port may give any command: there is no password. On
 $ nautra build -t kv-server examples/rust/kv-server
 $ nautra inspect kv-server
 …
-asks for  -v <dir>:/data, --allow-listen 6379
+asks for  -v <dir>:/data, -p 6379:6379
 
-$ nautra run -d --name kv --allow-listen 6379 -v ./my-data:/data kv-server
+$ nautra run -d --name kv -p 6379:6379 -v ./my-data:/data kv-server
 ```

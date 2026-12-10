@@ -5,7 +5,7 @@ behind it: the run is one more nautra process with no terminal, and what
 nautra knows about it is a directory under `~/.nautra/runs`.
 
 ```text
-$ nautra run -d --name web -p 8080 web.wasm
+$ nautra run -d --name web -p 8080:80 web.wasm
 5398289e5ec8
 
 $ nautra ps
@@ -50,7 +50,7 @@ A run that cannot start is reported by `run -d` itself, with its exit code,
 instead of being left to be found in `ps`:
 
 ```text
-$ nautra run -d --name clash -p 8080 web.wasm
+$ nautra run -d --name clash -p 8080:80 web.wasm
 nautra: cannot listen on 127.0.0.1:8080: Address already in use (os error 48)
 nautra: clash ended at once with exit code 125
 ```

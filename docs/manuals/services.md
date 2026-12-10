@@ -10,39 +10,60 @@ There are two ways to answer HTTP requests with a workload:
 Either way the workload opens no port. Nautra listens, and decides where.
 
 A third kind speaks whatever it likes: a **workload that listens itself**,
-on an address the run gives it with `--allow-listen`. It is
+on a port the run publishes for it. It is
 [further down](#a-workload-that-listens-itself).
 
-## A service
+## Publishing a port
 
-A component that exports a `wasi:http` handler (0.2 or 0.3) is a service.
-It is given a port with `-p`:
+There is one word for a port, and it is Docker's: `-p`, with two sides.
+
+```text
+-p [ADDRESS:]PORT:PORT
+```
+
+The first port is the port of this machine. The second is the workload's
+own:
+
+- **80 for an HTTP service.** A component exports a handler and holds no
+  socket, so it has no port it could choose; its port is the port of HTTP.
+- **the same port for a workload that listens itself.** It binds the port
+  of this machine, and nothing stands between the two sides to map one port
+  to another yet.
+
+| | Reached on |
+|---|---|
+| `-p 8080:80` | this machine only (`127.0.0.1`) |
+| `-p 0.0.0.0:8080:80` | every IPv4 interface |
+| `-p 192.168.1.20:8080:80` | one address |
+
+Reaching beyond this machine is the wider reach, so it is the one that has
+to be written out. This is where nautra is closer than Docker, whose `-p
+8080:80` is every interface unless the daemon is told otherwise.
+
+One port alone is not read as anything. In Docker, `-p 8080` is the
+workload's port 8080 on a port of the machine that Docker picks; nautra
+picks none, and does not give the word another meaning:
 
 ```text
 $ nautra run -p 8080 web.wasm
+nautra: '-p 8080' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p 8080:8080
+```
+
+A port is published over TCP, one port to a `-p`.
+
+## A service
+
+A component that exports a `wasi:http` handler (0.2 or 0.3) is a service:
+
+```text
+$ nautra run -p 8080:80 web.wasm
 nautra: serving on http://127.0.0.1:8080
 
 $ curl http://127.0.0.1:8080/tide/pool
 GET /tide/pool from a wasm component
 ```
 
-`-p` takes one port, not a mapping. A container binds a port inside and the
-engine maps another to it; a Wasm service exports a function and has no
-port of its own, so there is nothing to map to.
-
-```text
-$ nautra run -p 8080:80 web.wasm
-nautra: '8080:80' maps one port to another, but a Wasm service has no port of its own: write -p 8080
-```
-
-| | Listens on |
-|---|---|
-| `-p 8080` | this machine only (`127.0.0.1`) |
-| `-p 0.0.0.0:8080` | every IPv4 interface |
-| `-p 192.168.1.20:8080` | one address |
-
-Listening beyond this machine is the wider reach, so it is the one that has
-to be written out.
+A service is published on one address, so its line has one `-p`.
 
 A service gets the grants of any run: nothing by default. Requests are
 handled side by side, and `--timeout` is a deadline for each request. The
@@ -53,7 +74,10 @@ not fit:
 
 ```text
 $ nautra run web.wasm
-nautra: this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 web.wasm`
+nautra: this is an HTTP service: publish it with -p, for example `nautra run -p 8080:80 web.wasm`
+
+$ nautra run -p 8080:8080 web.wasm
+nautra: this is an HTTP service, which nautra listens for and hands each request: its port is 80, the port of HTTP, and -p 127.0.0.1:8080:8080 names 8080. Write -p 8080:80
 ```
 
 Nautra serves HTTP/1.1 without TLS. Put a proxy in front for TLS and
@@ -127,28 +151,32 @@ cgi = true
 
 A server that is not an HTTP handler holds its own socket: one that speaks a
 database's protocol, Redis's, or lines of text, or that keeps a connection
-open. The run gives it the address:
+open. Its port is published the way a service's is, with `-p`:
 
 ```text
-$ nautra run --allow-listen 6379 kv-server.wasm
+$ nautra run -p 6379:6379 kv-server.wasm
 kv-server: listening on 127.0.0.1:6379; no /data: keys are kept in memory, until the run ends
 ```
 
-`--allow-listen PORT` is `127.0.0.1:PORT`, this machine only, as `-p PORT`
-is. Another address is written out, and `0.0.0.0:PORT` or `[::]:PORT` is
-every one. The option repeats, one address each time.
+`-p 6379:6379` is `127.0.0.1:6379`, this machine only. Another address is
+written out, and `0.0.0.0:6379:6379` or `[::]:6379:6379` is every one. The
+option repeats, one port each time.
 
-**The workload binds the address it is given.** There is no second port to
-map to, and nautra does not move a socket somewhere other than where the
-workload asked. A server that binds every address by habit is refused under
-a grant of this machine alone, and nautra says what would let it:
+**The workload binds the port of this machine.** Nautra does not move a
+socket somewhere other than where the workload asked, so both sides of the
+`-p` are the same port, and a server that binds every address by habit is
+refused where the port is published on this machine alone. Nautra says what
+would let it:
 
 ```text
-$ nautra run --allow-listen 6379 kv-server.wasm 0.0.0.0:6379
-nautra: the workload asked to listen on 0.0.0.0:6379, and this run lets it listen on 127.0.0.1:6379: have it bind 127.0.0.1, or grant --allow-listen 0.0.0.0:6379
+$ nautra run -p 16379:6379 kv-server.wasm
+nautra: -p 127.0.0.1:16379:6379 would map port 16379 of this machine to port 6379 of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p 6379:6379, or have it listen on 16379
+
+$ nautra run -p 6379:6379 kv-server.wasm 0.0.0.0:6379
+nautra: the workload asked to listen on 0.0.0.0:6379, and this run publishes the port on 127.0.0.1:6379: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:6379:6379
 ```
 
-**It opens nothing else.** A run with only `--allow-listen` can take a
+**It opens nothing else.** A run with only a published port can take a
 connection and cannot make one: where it may go is still `--allow-net`.
 
 **Who may connect** is whoever reaches the socket. Nautra does not know the
@@ -156,19 +184,25 @@ protocol and asks no caller who it is, so on an address beyond this machine
 that is the workload's to do. With `--audit`, the bind, the listen and each
 connection are on record, the connection with the address it came from.
 
-| | `-p` | `--allow-listen` |
+The option is the same for both kinds; what it is for follows from the
+workload:
+
+| | An HTTP service | A workload that listens itself |
 |---|---|---|
+| written | `-p 8080:80` | `-p 6379:6379` |
 | who holds the socket | nautra | the workload |
 | the workload is | a `wasi:http` component | a command that binds, listens and accepts |
 | it speaks | HTTP | anything over TCP |
 | requests side by side | handled by nautra | one thread: one loop over sockets that do not block |
 | with `--record` | no | no |
 
-What it does not do yet: UDP. A workload is a WASI 0.2 component here (Rust's
+What it does not do yet: UDP, and a port of this machine mapped to another
+port of the workload. A workload is a WASI 0.2 component here (Rust's
 `wasm32-wasip2`); Go's `wasip1` has no sockets to listen with. The
 [kv-server example](../../examples/rust/kv-server/README.md) is a server of
-this kind, and [ADR-0007](../adr/0007-a-workload-that-listens.md) is why it
-is this way.
+this kind. [ADR-0007](../adr/0007-a-workload-that-listens.md) is why a
+workload may listen, and [ADR-0008](../adr/0008-dockers-words.md) why its
+port is written with `-p`.
 
 ## In the background, and kept running
 
@@ -179,4 +213,5 @@ and reboots, see [Running an HTTP service](../guides/http-service.md#keeping-it-
 ## See also
 
 - [ADR-0001 §7](../adr/0001-foundations.md): a service is published, not mapped
+- [ADR-0008](../adr/0008-dockers-words.md): the run line is Docker's, where Docker has the word
 - [ADR-0003](../adr/0003-platforms.md): hosted agent platforms

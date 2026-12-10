@@ -592,9 +592,14 @@ fn tell_listen(addr: &SocketAddr, binds: &[SocketAddr]) {
     if !told.insert(*addr) {
         return;
     }
-    match binds.iter().find(|granted| granted.port() == addr.port()) {
-        Some(granted) => eprintln!("nautra: the workload asked to listen on {addr}, and this run lets it listen on {granted}: have it bind {}, or grant --allow-listen {addr}", granted.ip()),
-        None => eprintln!("nautra: the workload asked to listen on {addr}, which this run does not let it: grant --allow-listen {addr}"),
+    // The option that would let it, as it is written on a `run` line: the
+    // address is left out where it is this machine's own, which is what a
+    // port alone means there.
+    let port = addr.port();
+    let option = if *addr == SocketAddr::from(([127, 0, 0, 1], port)) { format!("-p {port}:{port}") } else { format!("-p {addr}:{port}") };
+    match binds.iter().find(|granted| granted.port() == port) {
+        Some(granted) => eprintln!("nautra: the workload asked to listen on {addr}, and this run publishes the port on {granted}: have it bind {}, or publish it with {option}", granted.ip()),
+        None => eprintln!("nautra: the workload asked to listen on {addr}, which this run does not let it: publish the port with {option}"),
     }
 }
 
@@ -603,7 +608,7 @@ fn tell_listen(addr: &SocketAddr, binds: &[SocketAddr]) {
 fn tell_udp(addr: &SocketAddr) {
     static TOLD: LazyLock<Mutex<std::collections::HashSet<SocketAddr>>> = LazyLock::new(Default::default);
     if TOLD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(*addr) {
-        eprintln!("nautra: the workload asked for a UDP socket at {addr}, and no run can give it one yet: --allow-listen is for TCP");
+        eprintln!("nautra: the workload asked for a UDP socket at {addr}, and no run can give it one yet: a port is published over TCP only");
     }
 }
 

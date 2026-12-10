@@ -67,7 +67,7 @@ status    running
 pid       26250
 port      127.0.0.1:8080
 started   2026-12-09T09:30:34Z
-line      -p 8080 web.wasm
+line      -p 8080:80 web.wasm
 in        /home/you/project
 log       /home/you/.nautra/runs/19ec81a36e02/log
 ```

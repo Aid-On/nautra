@@ -31,7 +31,7 @@ A socket operation on an address.
 | Field | |
 |---|---|
 | `address`, `port` | where; for `TcpAccept`, where the connection came from |
-| `use` | what for: `TcpConnect`, `UdpSend`, `UdpReceive`, `TcpBind`, `UdpBind`, and for a workload that listens (`--allow-listen`) `TcpListen` and one `TcpAccept` for each connection it takes |
+| `use` | what for: `TcpConnect`, `UdpSend`, `UdpReceive`, `TcpBind`, `UdpBind`, and for a workload that listens on a published port `TcpListen` and one `TcpAccept` for each connection it takes |
 | `reason` | on a refusal that a grant written out would turn around: the range the address is in, and the grant that would reach it |
 
 ## `lookup`

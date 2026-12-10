@@ -16,16 +16,16 @@ import self.store
 type EnvVar: Codec = { name: String, value: String }
 
 // Guest directories, `host:port` destinations and variable names the
-// workload expects to be granted, and the addresses it listens on itself.
-// An image made before `listen` was written has none.
-type Wants: Codec = { mounts: List[String], net: List[String], env: List[String], listen: List[String]? }
+// workload expects to be granted, and the ports it has, each to be
+// published with a `-p`. An image made before `ports` was written has none.
+type Wants: Codec = { mounts: List[String], net: List[String], env: List[String], ports: List[String]? }
 
 type Config: Codec = { args: List[String], env: List[EnvVar], wants: Wants }
 
 // A Nautrafile, read: which binary to package and the config to attach.
 type Recipe = { wasm: String, description: String, config: Config }
 
-fn empty() -> Config = Config { args: [], env: [], wants: Wants { mounts: [], net: [], env: [], listen: none } }
+fn empty() -> Config = Config { args: [], env: [], wants: Wants { mounts: [], net: [], env: [], ports: none } }
 
 local fn string_list(table: Value, key: String, where: String) -> List[String]! = match value.get(table, key) {
   none => [],
@@ -55,9 +55,9 @@ local fn env_table(run: Value) -> List[EnvVar]! = match value.get(run, "env") {
 }
 
 local fn wants_from(doc: Value) -> Wants! = match value.get(doc, "wants") {
-  none => Wants { mounts: [], net: [], env: [], listen: none },
+  none => Wants { mounts: [], net: [], env: [], ports: none },
   some(table) => {
-    only_keys(table, ["mounts", "net", "env", "listen"], "[wants]")!
+    only_keys(table, ["mounts", "net", "env", "ports"], "[wants]")!
     let mounts = string_list(table, "mounts", "[wants] ")!
     let net = string_list(table, "net", "[wants] ")!
     for dir in mounts {
@@ -66,11 +66,14 @@ local fn wants_from(doc: Value) -> Wants! = match value.get(doc, "wants") {
     for destination in net {
       let _ = grants.parse_net(destination) |> result.map_err((e) => "[wants] net: ${e}")!
     }
-    let listen = string_list(table, "listen", "[wants] ")!
-    for address in listen {
-      let _ = grants.parse_listen(address) |> result.map_err((e) => "[wants] listen: ${e}")!
+    // A port is the workload's own, a number and nothing else: where on a
+    // machine it is published is the run's to say.
+    let ports = string_list(table, "ports", "[wants] ")!
+    for port in ports {
+      let number = int.parse(port) ?? 0
+      guard number >= 1 and number <= 65535 else err("[wants] ports: '${port}' is not a port, a number from 1 to 65535")
     }
-    Wants { mounts: mounts, net: net, env: string_list(table, "env", "[wants] ")!, listen: if list.is_empty(listen) then none else some(listen) }
+    Wants { mounts: mounts, net: net, env: string_list(table, "env", "[wants] ")!, ports: if list.is_empty(ports) then none else some(ports) }
   },
 }
 
@@ -147,11 +150,11 @@ fn ungranted(c: Config, g: grants.Grants) -> List[String] = {
   let env = c.wants.env
     |> list.filter((name) => not list.any(g.env, (e) => e.name == name) and not list.any(c.env, (e) => e.name == name))
     |> list.map((name) => "-e ${printable(name)}")
-  // As the run line would write it: `5432` is `127.0.0.1:5432` there.
-  let listen = (c.wants.listen ?? [])
-    |> list.filter((address) => not list.contains(g.listen, grants.parse_listen(address) ?? address))
-    |> list.map((address) => "--allow-listen ${printable(address)}")
-  mounts + net + env + listen
+  // A port is given when a `-p` names it as the workload's side.
+  let ports = (c.wants.ports ?? [])
+    |> list.filter((port) => not list.any(g.ports, (p) => int.to_string(p.guest) == port))
+    |> list.map((port) => "-p ${printable(port)}:${printable(port)}")
+  mounts + net + env + ports
 }
 
 // The host interfaces a binary imports, by family: the outer bound of what
@@ -194,7 +197,7 @@ test "a Nautrafile typo is an error" {
 }
 
 test "the config roundtrips through a manifest annotation" {
-  let c = Config { args: ["x"], env: [EnvVar { name: "A", value: "1" }], wants: Wants { mounts: ["/d"], net: [], env: ["T"], listen: some(["6379"]) } }
+  let c = Config { args: ["x"], env: [EnvVar { name: "A", value: "1" }], wants: Wants { mounts: ["/d"], net: [], env: ["T"], ports: some(["6379"]) } }
   let layer = oci.Descriptor { mediaType: oci.WASM_LAYER, digest: "sha256:aa", size: 1 }
   let m = oci.Manifest {
     schemaVersion: 2,
@@ -208,21 +211,21 @@ test "the config roundtrips through a manifest annotation" {
 }
 
 test "what an image wants and was not given is named as an option" {
-  let c = { ...empty(), wants: Wants { mounts: ["/data", "/cache"], net: ["api.example.com:443", "db:5432"], env: ["TOKEN"], listen: some(["6379", "0.0.0.0:7000"]) } }
+  let c = { ...empty(), wants: Wants { mounts: ["/data", "/cache"], net: ["api.example.com:443", "db:5432"], env: ["TOKEN"], ports: some(["6379", "7000"]) } }
   let g = {
     ...grants.nothing(),
     mounts: [grants.Mount { host: ".", guest: "/data", readonly: false }],
     net: [grants.NetRule { host: grants.PUBLIC, port: 443 }],
   }
-  assert_eq(ungranted(c, g), ["-v <dir>:/cache", "--allow-net db:5432", "-e TOKEN", "--allow-listen 6379", "--allow-listen 0.0.0.0:7000"])
-  assert_eq(ungranted(c, { ...g, net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "TOKEN", value: none }], listen: ["127.0.0.1:6379"] }), ["-v <dir>:/cache", "--allow-listen 0.0.0.0:7000"])
+  assert_eq(ungranted(c, g), ["-v <dir>:/cache", "--allow-net db:5432", "-e TOKEN", "-p 6379:6379", "-p 7000:7000"])
+  assert_eq(ungranted(c, { ...g, net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "TOKEN", value: none }], ports: [grants.PortMap { host: "0.0.0.0:6379", guest: 6379 }] }), ["-v <dir>:/cache", "-p 7000:7000"])
 }
 
-test "an image made before `listen` was written is still read" {
+test "an image made before `ports` was written is still read" {
   let old = json.parse("{\"args\":[],\"env\":[],\"wants\":{\"mounts\":[\"/data\"],\"net\":[],\"env\":[]}}")!
   let c = Config.decode(old)!
   assert_eq(c.wants.mounts, ["/data"])
-  assert_eq(c.wants.listen, none)
+  assert_eq(c.wants.ports, none)
   assert_eq(ungranted(c, grants.nothing()), ["-v <dir>:/data"])
 }
 

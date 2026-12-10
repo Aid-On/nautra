@@ -24,10 +24,10 @@ let GRANTS = list.join([
   "                                 S3-compatible; region= and service= where HOST does not",
   "                                 say them, env= for the variables' prefix)",
   "      --audit FILE               append every network decision of the run to FILE",
-  "  -p, --publish [ADDRESS:]PORT   serve an HTTP component there (this machine only by default)",
-  "      --allow-listen [ADDRESS:]PORT",
-  "                                 the workload may listen there itself, over TCP (this",
-  "                                 machine only by default); it binds that address",
+  "  -p, --publish [ADDRESS:]PORT:PORT",
+  "                                 a port of this machine (this machine only unless an",
+  "                                 address is named), then the workload's own: 80 for an",
+  "                                 HTTP service, the same port for one that listens itself",
   "  -i, --interactive              this terminal's stdin",
   "  -m, --memory SIZE              a memory ceiling (64m, 1g)",
   "      --timeout DURATION         a deadline (500ms, 30s, 2m)",
@@ -116,8 +116,22 @@ fn of(command: String) -> String? = match command {
     -d, --detach                   run in the background and print the run's id
         --name NAME                a background run's name
         --rm                       forget a background run when it ends
+        --cidfile FILE             write a background run's id to FILE
+        --pull always|missing|never
+                                   when an image that names a registry is fetched
+                                   (missing: when it is not stored, as without this)
+    -q, --quiet                    do not say that an image is being pulled
         --record FILE              also write the run's exchanges to FILE
         --resume FILE              continue a recorded run that stopped
+
+  The line is Docker's, where Docker has the word. One-letter options go
+  together (-dit), and --mount type=bind,source=HOST,target=GUEST[,readonly]
+  is -v. An option that asks for what every run here already is changes
+  nothing and is accepted: -t, --init, --read-only, --cap-drop, --user,
+  --hostname, --network none, --platform wasi/wasm, --restart no and their
+  like. One that asks for more than a workload can be given, or for a limit
+  nautra would not hold, is refused with the reason: --privileged, --cpus,
+  --network host.
 
   Grants come before the image; everything after it is the workload's own.
   The workload's exit code is nautra's. 124: the deadline passed. 137: the

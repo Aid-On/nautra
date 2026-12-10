@@ -122,17 +122,17 @@ env = ["API_TOKEN", "REGION"]
 Shown as `-e API_TOKEN`. A name the image itself sets in `[run.env]` is not
 asked for.
 
-### `listen`
+### `ports`
 
-A list of addresses the workload listens on itself, written as
-`--allow-listen` takes them.
+A list of the ports the workload has, each a number: the ports it listens
+on itself. Where on a machine one is published is the run's to say.
 
 ```toml
-listen = ["6379"]
+ports = ["6379"]
 ```
 
-Shown as `--allow-listen 6379`. An HTTP service has none: nautra listens for
-it, where `-p` says.
+Shown as `-p 6379:6379`. An HTTP service needs none written: its port is 80,
+and nautra says so when it is run without a `-p`.
 
 ## What the image holds
 

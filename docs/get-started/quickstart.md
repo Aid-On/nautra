@@ -23,7 +23,7 @@ that project's declared permissions, which are far more than a small example
 uses. When you run one, nautra says so first, on stderr:
 
 ```text
-nautra: the image declares what this run does not grant: --allow-net *  -i  -p PORT  Proc (no run can give it)
+nautra: the image declares what this run does not grant: --allow-net *  -i  -p PORT:PORT  Proc (no run can give it)
 ```
 
 That line is left out of what is shown below. It grants nothing and changes
@@ -142,7 +142,7 @@ A component that exports an HTTP handler is a service. `-p` says where it
 listens, and `-d` runs it in the background:
 
 ```text
-$ nautra run -d --name web -p 8080 web.wasm
+$ nautra run -d --name web -p 8080:80 web.wasm
 5398289e5ec8
 
 $ curl http://127.0.0.1:8080/tide/pool
@@ -162,7 +162,8 @@ $ nautra rm web
 web
 ```
 
-`-p 8080` listens on this machine only. `-p 0.0.0.0:8080` is how a service
+`-p 8080:80` is port 8080 of this machine, and this machine only; 80 is the
+service's own port, the port of HTTP. `-p 0.0.0.0:8080:80` is how a service
 is reached from elsewhere. More in [Services](../manuals/services.md) and
 [Background runs](../manuals/background-runs.md).
 

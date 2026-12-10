@@ -132,8 +132,7 @@ it belongs to the workload.
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
-| `-p [ADDRESS:]PORT` | where an HTTP service listens; this machine only unless an address is named |
-| `--allow-listen [ADDRESS:]PORT` | one address the workload may listen on itself, over TCP, for a server that is not an HTTP handler; this machine only unless an address is named |
+| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own, as Docker writes it: 80 for an HTTP service, which nautra listens for; the same port for a server that listens itself, over TCP. This machine only unless an address is named |
 | `-i` | this terminal's stdin |
 | `-m 64m` | a memory ceiling |
 | `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |
@@ -257,18 +256,20 @@ or could not start the run.
 ## Services
 
 A component that exports an HTTP handler (`wasi:http`, 0.2 or 0.3) is a
-service. It has no port of its own — it exports a function, and the host
-decides where requests come from — so `-p` takes one port, not a mapping:
+service. It exports a function, and the host decides where requests come
+from. Its port is published as Docker writes one, the port of this machine
+and then the service's own, which is 80, the port of HTTP:
 
 ```text
-$ nautra run -p 8080 target/wasm/web.wasm
+$ nautra run -p 8080:80 target/wasm/web.wasm
 nautra: serving on http://127.0.0.1:8080
 
 $ curl http://127.0.0.1:8080/tide/pool
 GET /tide/pool from a wasm component
 ```
 
-`-p 8080` listens on this machine only; `-p 0.0.0.0:8080` is the explicit way
+`-p 8080:80` is port 8080 of this machine, and this machine only; 80 is the
+service's own port, the port of HTTP. `-p 0.0.0.0:8080:80` is the explicit way
 to accept connections from elsewhere. Requests are handled side by side,
 `--timeout` is a deadline per request, and the service is given the same
 grants as any run: nothing by default. It stops on Ctrl-C or SIGTERM.
@@ -558,7 +559,7 @@ behind it: the run is one more nautra process with no terminal, and what
 nautra knows about it is a directory under `~/.nautra/runs`.
 
 ```text
-$ nautra run -d --name web -p 8080 target/wasm/web.wasm
+$ nautra run -d --name web -p 8080:80 target/wasm/web.wasm
 5e834c6e4266
 
 $ nautra ps

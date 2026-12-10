@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // A small HTTP service: answers every request with its method and path.
-// Run it with `nautra run -p 8080 target/wasm/web.wasm`.
+// Run it with `nautra run -p 8080:80 target/wasm/web.wasm`.
 import http
 
 fn handle(req: HttpRequest) -> HttpResponse =

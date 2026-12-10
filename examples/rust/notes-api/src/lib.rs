@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! cargo build --release --target wasm32-wasip2
-//! nautra run -p 8080 -v ./data:/data notes_api.wasm
+//! nautra run -p 8080:80 -v ./data:/data notes_api.wasm
 //!
 //! curl -d 'high water at 04:12' http://127.0.0.1:8080/notes
 //! curl http://127.0.0.1:8080/notes

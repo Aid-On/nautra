@@ -100,8 +100,15 @@ local fn image_at(base: String, image: String) -> String =
   if string.ends_with(image, ".wasm") or string.starts_with(image, "./") or string.starts_with(image, "../") or string.starts_with(image, "/") then beside(base, image)
   else image
 
+// In a file a directory is named relative to the file, with `./` or without.
+// On the line it becomes it is written as a path, which is how a line tells
+// a directory from the name of a volume (ADR-0008).
 local fn mount_at(base: String, mount: String) -> String = match string.split_once(mount, ":") {
-  some((host, rest)) => "${beside(base, host)}:${rest}",
+  some((host, rest)) => {
+    let placed = beside(base, host)
+    let as_path = path.is_absolute(placed) or placed == "." or placed == ".." or string.starts_with(placed, "./") or string.starts_with(placed, "../")
+    "${if as_path then placed else "./" + placed}:${rest}"
+  },
   none => mount,
 }
 
@@ -231,7 +238,7 @@ local fn is_loopback(address: String) -> Bool =
 // from a page of another site, or to a name of somebody else's that was
 // pointed at this machine. Neither is a caller on this machine.
 local fn door(table: Value, where: String) -> (String, String, Bool)! = {
-  let listen = grants.parse_publish(text(table, "listen", where)! |> option.to_result("${where} needs listen = \"PORT\" or \"ADDRESS:PORT\"")!) |> result.map_err((e) => "${where} listen: ${e}")!
+  let listen = grants.parse_address(text(table, "listen", where)! |> option.to_result("${where} needs listen = \"PORT\" or \"ADDRESS:PORT\"")!) |> result.map_err((e) => "${where} listen: ${e}")!
   let token = text(table, "token", where)! ?? ""
   let open = match value.get(table, "open") {
     some(v) => value.as_bool(v) |> result.map_err((_) => "${where} open must be true or false")!,
@@ -272,12 +279,15 @@ fn parse(doc: Value, base: String) -> Composition! = {
   guard not publishes(doc) else err("this file publishes its tools ([mcp]) and has no agent to run; give it to `nautra run -f` on its own")
   only_keys(doc, ["agent", "tools", "checks", "invoke"], "nautra.toml")!
   let agent = value.get(doc, "agent") |> option.to_result("nautra.toml needs an [agent] table")!
-  only_keys(agent, ["image", "args", "publish", "listen", "audit", "max_tool_calls"] + GRANT_KEYS, "[agent]")!
+  only_keys(agent, ["image", "args", "publish", "audit", "max_tool_calls"] + GRANT_KEYS, "[agent]")!
   let image = text(agent, "image", "[agent]")! |> option.to_result("[agent] needs an image")!
-  let publish = option.to_list(text(agent, "publish", "[agent]")!) |> list.flat_map((p) => ["-p", p])
-  // Where the workload listens itself. A tool is a call that ends, and has
-  // no such key.
-  let listening = strings(agent, "listen", "[agent]")! |> list.flat_map((l) => ["--allow-listen", l])
+  // The ports the workload is published on, each written as `-p` takes it:
+  // one, or a list of them. A tool is a call that ends, and has no such key.
+  let published = match value.get(agent, "publish") {
+    some(v) if result.is_ok(value.as_string(v)) => option.to_list(text(agent, "publish", "[agent]")!),
+    _ => strings(agent, "publish", "[agent]")!,
+  }
+  let publish = published |> list.flat_map((p) => ["-p", p])
   let audit = option.to_list(text(agent, "audit", "[agent]")!) |> list.flat_map((a) => ["--audit", beside(base, a)])
   let tools = entries(doc, "tools")! |> list.map(((name, table)) => tool(name, table, base)!)!
   let checks = entries(doc, "checks")! |> list.map(((name, table)) => check(name, table, base)!)!
@@ -290,8 +300,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
   let (invoke, invoke_token, invoke_cgi, invoke_here_only) = match value.get(doc, "invoke") {
     some(table) => {
       only_keys(table, ["listen", "token", "open", "cgi"], "[invoke]")!
-      guard list.is_empty(listening) else err("[agent] listen is for a workload that stays and takes connections itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
-      guard list.is_empty(publish) else err("[agent] publish is for an HTTP service, which answers requests itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
+      guard list.is_empty(publish) else err("[agent] publish is for a workload that stays and takes requests itself; [invoke] runs a workload that ends once for each request. A file has one or the other")
       let (listen, token, here_only) = door(table, "[invoke]")!
       let cgi = match value.get(table, "cgi") {
         some(v) => value.as_bool(v) |> result.map_err((_) => "[invoke] cgi must be true or false")!,
@@ -303,7 +312,7 @@ fn parse(doc: Value, base: String) -> Composition! = {
   }
   Composition {
     image: image_at(base, image),
-    options: grant_options(agent, base, "[agent]")! + publish + listening + audit,
+    options: grant_options(agent, base, "[agent]")! + publish + audit,
     args: strings(agent, "args", "[agent]")!,
     tools: tools,
     checks: checks,

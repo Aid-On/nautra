@@ -105,8 +105,7 @@ target/nautra images
 | `--secret NAME@HOST` | ホストの環境変数1つを、`HOST` への HTTP リクエストにだけ使わせる。ワークロードが持つのは身代わりの値で、本物は渡らない |
 | `--auth SCHEME@HOST` | `HOST` への HTTP リクエスト。Nautra がホストの立場で1件ずつ認証する。ワークロードは何も持たない |
 | `--audit FILE` | 何も開かない。この実行のネットワークに関する判定を、すべて `FILE` に追記する |
-| `-p [ADDRESS:]PORT` | HTTP サービスが待ち受ける場所。アドレスを書かなければ、このマシンからの接続だけを受ける |
-| `--allow-listen [ADDRESS:]PORT` | ワークロード自身が TCP で待ち受けてよいアドレス 1 つ。HTTP ハンドラではないサーバ（独自プロトコルなど）のためのもの。アドレスを書かなければ、このマシンからの接続だけを受ける |
+| `-p [ADDRESS:]PORT:PORT` | 公開するポート。Docker と同じ書き方で、前がこのマシンのポート、後ろがワークロード自身のポート。HTTP サービス（nautra が待ち受ける）は 80、自分で TCP を待ち受けるサーバは前と同じ番号を書く。アドレスを書かなければ、このマシンからの接続だけを受ける |
 | `-i` | この端末の標準入力 |
 | `-m 64m` | メモリの上限 |
 | `--timeout 30s` | 制限時間。計算を続けているときも、相手の返事を待っているときも止める（終了コード 124） |
@@ -180,17 +179,17 @@ $ nautra run --auth sigv4@objects.example.com,region=auto,service=s3,env=STORE a
 
 ## サービス
 
-HTTP ハンドラ（`wasi:http` の 0.2 か 0.3）を export するコンポーネントは、サービスとして動かせます。サービス自身はポートを持ちません。export するのは関数で、リクエストをどこから受けるかはホストが決めます。そのため `-p` に書くポートは1つで、対応づけは書きません。
+HTTP ハンドラ（`wasi:http` の 0.2 か 0.3）を export するコンポーネントは、サービスとして動かせます。export するのは関数で、リクエストをどこから受けるかはホストが決めます。ポートは Docker と同じ書き方で公開します。前がこのマシンのポート、後ろがサービス自身のポートで、HTTP サービスの場合は 80（HTTP のポート）です。
 
 ```text
-$ nautra run -p 8080 target/wasm/web.wasm
+$ nautra run -p 8080:80 target/wasm/web.wasm
 nautra: serving on http://127.0.0.1:8080
 
 $ curl http://127.0.0.1:8080/tide/pool
 GET /tide/pool from a wasm component
 ```
 
-`-p 8080` は、このマシンからの接続だけを受けます。ほかのマシンからも受けるなら、`-p 0.0.0.0:8080` と明示します。リクエストは並行して処理します。`--timeout` はリクエスト1件ごとの制限時間です。サービスに渡る権限も通常の実行と同じで、既定では何も渡りません。Ctrl-C か SIGTERM で止まります。
+`-p 8080:80` は、このマシンのポート 8080 で、このマシンからの接続だけを受けます。後ろの 80 はサービス自身のポート（HTTP のポート）です。ほかのマシンからも受けるなら、`-p 0.0.0.0:8080:80` と明示します。リクエストは並行して処理します。`--timeout` はリクエスト1件ごとの制限時間です。サービスに渡る権限も通常の実行と同じで、既定では何も渡りません。Ctrl-C か SIGTERM で止まります。
 
 ## エージェントとツール
 
@@ -390,7 +389,7 @@ nautra: the run matches its record: 5 exchange(s) replayed, nothing sent
 `-d` を付けると、バックグラウンドで実行して ID を表示します。裏でデーモンが動くわけではありません。実体は、端末を持たない Nautra のプロセスがもう1つ動いているだけです。Nautra がその実行について知っていることは、`~/.nautra/runs` の下のディレクトリにすべて入っています。
 
 ```text
-$ nautra run -d --name web -p 8080 target/wasm/web.wasm
+$ nautra run -d --name web -p 8080:80 target/wasm/web.wasm
 5e834c6e4266
 
 $ nautra ps
