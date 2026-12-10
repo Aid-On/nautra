@@ -337,7 +337,9 @@ print(call("python", code="import os; print(os.path.exists('/left'))"))
 print(call("python", code="raise SystemExit('it went wrong')"))
 print(call("python", wrong="x")[0])
 print(len(call("python", code="print('y' * 3000000)")[1]))
-print(call("python", code="import urllib.request, urllib.error\\ntry: urllib.request.urlopen('https://" + os.environ["API"] + "/tool', timeout=20)\\nexcept urllib.error.HTTPError as e: print(e.code)"))
+reach = "import sys, urllib.request, urllib.error\\ntry: print(urllib.request.urlopen(%r, timeout=20).status)\\nexcept urllib.error.HTTPError as e: print(e.code)\\nexcept urllib.error.URLError as e: print(type(e.reason).__name__)"
+print(call("python", code=reach % "https://api.test/tool"))
+print(call("python", code=reach % ("https://" + os.environ["API"] + "/tool")))
 print("placeholder" if os.environ["API_KEY"].startswith("nautra-secret-") else "none")
 open("/w/done", "w").write(os.environ["SAY"])
 """
@@ -377,7 +379,7 @@ def compose(say):
 
 before = len(api_seen)
 code, out, err = compose("finished")
-wanted = ["(False, '42')", "(False, 'None False 1')", "(False, 'False')", "(True, 'it went wrong')", "True", str(1 << 20), "(False, '403')", "placeholder"]
+wanted = ["(False, '42')", "(False, 'None False 1')", "(False, 'False')", "(True, 'it went wrong')", "True", str(1 << 20), "(False, '403')", "(False, 'ConnectionRefusedError')", "placeholder"]
 expect("a Linux agent calls a Linux tool, which has nothing of the agent's", (code, out.splitlines()) == (0, wanted), (code, out[-700:], err))
 expect("the tool's request reached no server", len(api_seen) == before)
 expect("the audit names the tool's calls", sum('"tool"' in line and "python" in line for line in trail.read_text().splitlines()) >= 6, trail.read_text()[-700:])
