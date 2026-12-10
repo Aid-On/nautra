@@ -251,6 +251,9 @@ expect("--timeout ends it", code == 124 and took < 20, (code, err, took))
 code, out, err, _ = run(image, "no-such-program")
 expect("a command that is not there is exit 127", code == 127, (code, out, err))
 
+code, out, err, took = run("docker.io/library/python:3.13", "python3", "-c", "import sqlite3; print(sqlite3.connect(':memory:').execute('select 6 * 7').fetchone()[0])", timeout=1500)
+expect("an image that takes minutes to unpack is unpacked", (code, out) == (0, "42\n"), (code, out, err))
+print(f"     a 400 MB image, the first time {took:.0f} s")
 made = registry()
 look = """
 import os
