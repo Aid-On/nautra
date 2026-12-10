@@ -62,6 +62,8 @@ mod outbound;
 mod resolve;
 #[path = "engine/serve.rs"]
 mod serve;
+#[path = "engine/window.rs"]
+mod window;
 #[path = "engine/spawn.rs"]
 mod spawn;
 #[path = "engine/tools.rs"]

@@ -277,6 +277,10 @@ func receive() {
 			input.End()
 			continue
 		}
+		taken := 0
+		if f.Kind == Taken && len(f.Body) == 4 {
+			taken = int(binary.BigEndian.Uint32(f.Body))
+		}
 		mu.Lock()
 		c := conns[f.ID]
 		if f.Kind == Close {
@@ -289,6 +293,8 @@ func receive() {
 		switch f.Kind {
 		case Data:
 			c.Feed(f.Body)
+		case Taken:
+			c.Give(taken)
 		case Close:
 			c.End()
 		}
@@ -305,7 +311,10 @@ const (
 	Config = 'G'
 	Input  = 'I'
 	NoMore = 'E'
+	Taken  = 'W'
 )
+
+const window = 256 << 10
 
 const maxFrame = 64 << 10
 
@@ -364,11 +373,13 @@ type Conn struct {
 	cond *sync.Cond
 	buf  []byte
 	eof  bool
+	room int
+	took int
 	once sync.Once
 }
 
 func newConn(l *Link, id uint32) *Conn {
-	c := &Conn{link: l, id: id}
+	c := &Conn{link: l, id: id, room: window}
 	c.cond = sync.NewCond(&c.mu)
 	return c
 }
@@ -389,23 +400,54 @@ func (c *Conn) End() {
 
 func (c *Conn) Read(p []byte) (int, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	for len(c.buf) == 0 && !c.eof {
 		c.cond.Wait()
 	}
 	if len(c.buf) == 0 {
+		c.mu.Unlock()
 		return 0, io.EOF
 	}
 	n := copy(p, c.buf)
 	c.buf = c.buf[n:]
+	c.took += n
+	told := 0
+	if c.took >= window/4 {
+		told, c.took = c.took, 0
+	}
+	c.mu.Unlock()
+	if told > 0 {
+		link.Send(Taken, c.id, binary.BigEndian.AppendUint32(nil, uint32(told)))
+	}
 	return n, nil
 }
 
+func (c *Conn) Give(n int) {
+	c.mu.Lock()
+	c.room = min(c.room+n, window)
+	c.mu.Unlock()
+	c.cond.Broadcast()
+}
+
 func (c *Conn) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
+	sent := 0
+	for sent < len(p) {
+		c.mu.Lock()
+		for c.room == 0 && !c.eof {
+			c.cond.Wait()
+		}
+		if c.eof {
+			c.mu.Unlock()
+			return sent, io.ErrClosedPipe
+		}
+		n := min(len(p)-sent, c.room, maxFrame)
+		c.room -= n
+		c.mu.Unlock()
+		if err := c.link.Send(Data, c.id, p[sent:sent+n]); err != nil {
+			return sent, err
+		}
+		sent += n
 	}
-	return len(p), c.link.Send(Data, c.id, p)
+	return sent, nil
 }
 
 func (c *Conn) Close() error {

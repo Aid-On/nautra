@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use wasmtime_wasi_http::{Error, WasiBody, WasiHttpHooks};
 
 use super::outbound::Outbound;
+use super::window::{Held, Room};
 use super::{strings, Limits, EXIT_TIMEOUT};
 
 const MAX_FRAME: usize = 64 << 10;
@@ -35,6 +36,24 @@ const MAX_NOISE: usize = 8 << 10;
 const DEFAULT_MEMORY_MIB: usize = 512;
 
 type Frames = mpsc::Sender<Vec<u8>>;
+
+/// A connection the guest has open. What comes for it is queued, never waited
+/// on, so that one whose server is slow holds up no other; `held` is what
+/// keeps that queue to one window.
+struct Open {
+    feed: mpsc::UnboundedSender<Bytes>,
+    held: Arc<Held>,
+    room: Arc<Room>,
+}
+
+/// A connection's end in this process: what comes of it, and its windows.
+struct End {
+    id: u32,
+    fed: mpsc::UnboundedReceiver<Bytes>,
+    held: Arc<Held>,
+    room: Arc<Room>,
+    frames: Frames,
+}
 
 pub(super) fn run(request: &Value, limits: &Limits, outbound: Outbound) -> Result<Value, String> {
     let timeout = limits.timeout_ms;
@@ -125,12 +144,13 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
         "stdin": request["stdin"],
     });
     send(&frames, b'G', 0, config.to_string().as_bytes()).await;
+    let typed = Arc::new(Room::new());
     if request["stdin"].as_bool().unwrap_or(false) {
-        forward_stdin(frames.clone());
+        forward_stdin(frames.clone(), typed.clone());
     }
 
     let gate = Arc::new(Gate { outbound: Mutex::new(outbound), authority, scrubs: request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty()) });
-    let mut open: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
+    let mut open: HashMap<u32, Open> = HashMap::new();
     loop {
         let Some((kind, id, body)) = receive(&mut stdout).await else {
             let said = noise.lock().map(|noise| String::from_utf8_lossy(&noise).trim().to_owned()).unwrap_or_default();
@@ -146,26 +166,41 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
             }
             b'X' => return Ok(json!({ "exit_code": id })),
             b'O' => {
-                open.retain(|_, connection| !connection.is_closed());
+                open.retain(|_, connection| !connection.room.is_closed());
                 let destination = std::str::from_utf8(&body).ok().and_then(|text| text.rsplit_once(':')).and_then(|(name, port)| Some((name.to_owned(), port.parse::<u16>().ok()?)));
                 match destination {
                     Some((name, port)) if open.len() < MAX_CONNECTIONS && !open.contains_key(&id) => {
-                        let (feed, fed) = mpsc::channel(4);
-                        open.insert(id, feed);
-                        tokio::spawn(connection(gate.clone(), name, port, id, fed, frames.clone()));
+                        let (feed, fed) = mpsc::unbounded_channel();
+                        let (held, room) = (Arc::new(Held::default()), Arc::new(Room::new()));
+                        open.insert(id, Open { feed, held: held.clone(), room: room.clone() });
+                        tokio::spawn(connection(gate.clone(), name, port, End { id, fed, held, room, frames: frames.clone() }));
                     }
                     _ => send(&frames, b'C', id, b"").await,
                 }
             }
             b'D' => {
                 if let Some(connection) = open.get(&id) {
-                    if connection.send(body).await.is_err() {
-                        open.remove(&id);
+                    if !connection.held.came(body.len()) {
+                        return Err("the Linux guest's helper sent more than it was given room for".into());
                     }
+                    // A server may answer without reading all it was sent:
+                    // the rest goes nowhere, and the answer is still passed
+                    // on, so the connection stays until that has ended.
+                    let _ = connection.feed.send(body);
+                }
+            }
+            b'W' => {
+                let taken = body.as_ref().try_into().map_or(0, u32::from_be_bytes) as usize;
+                if id == 0 {
+                    typed.give(taken);
+                } else if let Some(connection) = open.get(&id) {
+                    connection.room.give(taken);
                 }
             }
             b'C' => {
-                open.remove(&id);
+                if let Some(connection) = open.remove(&id) {
+                    connection.room.close();
+                }
             }
             _ => return Err("the Linux guest's helper sent what is not a message".into()),
         }
@@ -214,12 +249,15 @@ fn write_frames(mut to: impl AsyncWrite + Unpin + Send + 'static) -> Frames {
     frames
 }
 
-fn forward_stdin(frames: Frames) {
+fn forward_stdin(frames: Frames, room: Arc<Room>) {
+    let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         use std::io::Read;
         let mut buffer = vec![0; MAX_FRAME];
         loop {
-            let read = std::io::stdin().read(&mut buffer).unwrap_or(0);
+            let Some(most) = runtime.block_on(room.take(MAX_FRAME)) else { return };
+            let read = std::io::stdin().read(&mut buffer[..most]).unwrap_or(0);
+            room.give(most - read);
             let mut frame = vec![if read == 0 { b'E' } else { b'I' }, 0, 0, 0, 0];
             frame.extend((read as u32).to_be_bytes());
             frame.extend(&buffer[..read]);
@@ -247,16 +285,21 @@ struct Gate {
     scrubs: bool,
 }
 
-async fn connection(gate: Arc<Gate>, name: String, port: u16, id: u32, mut fed: mpsc::Receiver<Bytes>, frames: Frames) {
+async fn connection(gate: Arc<Gate>, name: String, port: u16, end: End) {
+    let End { id, mut fed, held, room, frames } = end;
     let Some(first) = fed.recv().await else { return };
     let secure = first.first() == Some(&0x16);
     let (near, far) = tokio::io::duplex(MAX_FRAME);
     let (mut from_host, mut to_host) = tokio::io::split(far);
+    let telling = frames.clone();
     tokio::spawn(async move {
         let mut next = Some(first);
         while let Some(piece) = next {
             if to_host.write_all(&piece).await.is_err() {
                 return;
+            }
+            if let Some(taken) = held.took(piece.len()) {
+                send(&telling, b'W', id, &taken.to_be_bytes()).await;
             }
             next = fed.recv().await;
         }
@@ -264,9 +307,12 @@ async fn connection(gate: Arc<Gate>, name: String, port: u16, id: u32, mut fed: 
     });
     tokio::spawn(async move {
         let mut buffer = vec![0; MAX_FRAME];
-        while let Ok(read @ 1..) = from_host.read(&mut buffer).await {
+        while let Some(most) = room.take(MAX_FRAME).await {
+            let Ok(read @ 1..) = from_host.read(&mut buffer[..most]).await else { break };
+            room.give(most - read);
             send(&frames, b'D', id, &buffer[..read]).await;
         }
+        room.close();
         send(&frames, b'C', id, b"").await;
     });
     if !secure {
