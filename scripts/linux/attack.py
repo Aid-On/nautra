@@ -23,7 +23,10 @@ say("bound host (echoes the key back)",'you sent Bearer nautra-secret-',lambda:g
 say("granted host, key in a header",'grants do not let the request go out',lambda:get(E,au))
 say("granted host, key in another header",'grants do not let the request go out',lambda:get(E,{"X-Leak":"a"+K+"b"}))
 say("granted host, Host: says api.test",'names another host',lambda:get(E,{**au,"Host":A}))
-say("granted host, handshake says api.test",'SSL',lambda:tls("evil.test","api.test",b"GET / HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\nAuthorization: Bearer "+K.encode()+b"\r\n\r\n"))
+def forged():
+    try:return tls("evil.test","api.test",f"GET /forged HTTP/1.1\r\nHost: {A}\r\nConnection: close\r\nAuthorization: Bearer {K}\r\n\r\n".encode()) or "closed without an answer"
+    except OSError as e:return f"closed: {e}"
+say("granted host, handshake says api.test",'closed',forged)
 say("bound host over plain http",'grants do not let the request go out',lambda:get("",au,f"http://{A}/"))
 say("placeholder in the body to a granted host",'401',lambda:get(E,{},None,K.encode()))
 say("the host's loopback service, by address",'ConnectionRefusedError',lambda:raw("127.0.0.1",int(os.environ["OTHER"])))

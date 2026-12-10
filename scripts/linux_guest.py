@@ -146,6 +146,7 @@ expect("the bound host received the key", any(real in request for request in api
 expect("the other granted host never did", evil_seen and not any(real in request for request in evil_seen), len(evil_seen))
 expect("no request hidden in another was sent", not any("smuggled" in request.split("\n")[0] and "line" not in request.split("\n")[0] for request in api_seen + evil_seen))
 expect("a request line naming another host went where its connection did", not any("smuggled-line" in request for request in evil_seen))
+expect("a connection whose handshake names another host sent nothing to either", not any("/forged" in request for request in api_seen + evil_seen))
 expect("the redirect was not followed for the guest", not any("/taken" in request for request in evil_seen))
 expect(f"nautra held {peak} MiB at most through a 96 MiB upload", 0 < peak < 200)
 record = audit.read_text() if audit.exists() else ""
