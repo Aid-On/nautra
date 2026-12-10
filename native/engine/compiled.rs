@@ -139,7 +139,7 @@ fn private_file(path: &Path) -> std::io::Result<fs::File> {
 fn trusted(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     match fs::symlink_metadata(path) {
-        Ok(meta) => !meta.file_type().is_symlink() && meta.uid() == unsafe { libc_getuid() } && meta.mode() & 0o022 == 0,
+        Ok(meta) => !meta.file_type().is_symlink() && meta.uid() == super::files::user() && meta.mode() & 0o022 == 0,
         Err(_) => false,
     }
 }
@@ -147,12 +147,6 @@ fn trusted(path: &Path) -> bool {
 #[cfg(not(unix))]
 fn trusted(path: &Path) -> bool {
     fs::symlink_metadata(path).map(|meta| !meta.file_type().is_symlink()).unwrap_or(false)
-}
-
-#[cfg(unix)]
-unsafe extern "C" {
-    #[link_name = "getuid"]
-    fn libc_getuid() -> u32;
 }
 
 fn hex(bytes: &[u8]) -> String {

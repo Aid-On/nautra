@@ -253,6 +253,33 @@ def secret_checks(n, wasm, work):
     check("a secret is not sent to another host", stolen, 1, err="denied", absent=token)
     expect("the other host received nothing", len(seen) == 1, repr(seen))
     check("the guest's environment has no real value", n("run", "--secret", "API_TOKEN@api.example.com", wasm("env"), env=env), 0, out="API_TOKEN=nautra-secret-", absent=token)
+
+    # A bound host that echoes what it was sent hands the guest back what it
+    # sent: the placeholder, never the value (scrub.rs). In a header, in the
+    # body, and in a body long enough to arrive in pieces.
+    class Echo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            said = self.headers.get("Authorization", "")
+            body = (("x" * 70000) + said + "\n" + said + "\n").encode()
+            self.send_response(200)
+            self.send_header("X-Echo", said)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    echo = http.server.HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=echo.serve_forever, daemon=True).start()
+    echoed = echo.server_address[1]
+    record = work / "echo.record"
+    got = n("run", "--secret", f"API_TOKEN@127.0.0.1:{echoed}", "--record", record, wasm("fetch"), f"http://127.0.0.1:{echoed}/", "show", env=env)
+    check("a host that echoes the request gives the guest back its placeholder", got, 0, out="Bearer nautra-secret-", absent=token)
+    expect("in the header it echoed", re.search(r"(?im)^x-echo: Bearer nautra-secret-", got[1]) is not None, got[1][:300])
+    expect("and in every place in the body", got[1].count("Bearer nautra-secret-") >= 3, got[1].count("Bearer nautra-secret-"))
+    expect("and the record of the run holds no value either", token not in record.read_text(), "the value is in the record")
+    echo.shutdown()
     check("a secret's host is not opened to sockets", n("run", "--secret", f"API_TOKEN@127.0.0.1:{bound}", wasm("dial"), "127.0.0.1", bound, env=env), 1, err="permission denied")
     check("a secret missing from the host is refused", n("run", "--secret", "API_TOKEN@api.example.com", wasm("env")), 125, err="is not set")
     check("a secret needs a host", n("run", "--secret", "API_TOKEN", wasm("env"), env=env), 125, err="binds a secret to no host")
@@ -1705,6 +1732,29 @@ def stand_in_checks(n, wasm, work):
     got = n("inspect", pinned, cwd=project)
     expect("nor is it what inspect describes", got[0] == 125 and "file      " not in got[1], repr(got))
     check("written as a path, the same file is a file", n("run", "-e", "STAND_IN=1", f"./{pinned}", cwd=project), 0, out="STAND_IN=1")
+    # So is a tagged name, and a bare one: as in Docker, a word is a file
+    # only when it is written as a path or ends in .wasm.
+    for spelled in ["127.0.0.1:1/x/app:v1", "tool:v1", "tool"]:
+        (project / spelled).parent.mkdir(parents=True, exist_ok=True)
+        (project / spelled).write_bytes(wasm("env").read_bytes())
+        got = n("run", "-e", "STAND_IN=1", spelled, cwd=project)
+        expect(f"a file spelled like the image {spelled} does not run in its place", got[0] == 125 and "STAND_IN" not in got[1], repr(got))
+    check("a file is run when it is written as one", n("run", "-e", "STAND_IN=1", "./tool", cwd=project), 0, out="STAND_IN=1")
+    (project / "tool.wasm").write_bytes(wasm("env").read_bytes())
+    check("or when it ends in .wasm", n("run", "-e", "STAND_IN=1", "tool.wasm", cwd=project), 0, out="STAND_IN=1")
+
+    # What nautra writes about a run is the user's alone, and is not written
+    # through a link somebody put where it goes.
+    audit, record = project / "private.jsonl", project / "private.record"
+    check("a run with an audit and a record", n("run", "--audit", audit, "--record", record, wasm("hello")), 0)
+    if os.name == "posix":
+        expect("the audit is readable by the user alone", stat.S_IMODE(audit.stat().st_mode) == 0o600, oct(audit.stat().st_mode))
+        expect("so is the record", stat.S_IMODE(record.stat().st_mode) == 0o600, oct(record.stat().st_mode))
+    elsewhere = project / "elsewhere.jsonl"
+    linked = project / "linked.jsonl"
+    linked.symlink_to(elsewhere)
+    got = n("run", "--audit", linked, wasm("hello"))
+    expect("an audit file that is a link is not written through", got[0] == 125 and not elsewhere.exists(), repr(got))
 
     home = work / "home-stand-in"
     m = Nautra(n.binary, home)

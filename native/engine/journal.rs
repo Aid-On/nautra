@@ -18,7 +18,7 @@
 //! request headers are not recorded.
 
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::future::Future;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -64,7 +64,7 @@ impl Journal {
         let mut state = State { mode, ahead: VecDeque::new(), file: None, seq: 0, replayed: 0, recorded_exit: None, fault: None };
         if mode == Mode::Record {
             // A record is never written over: it is someone's evidence.
-            let mut file = OpenOptions::new().create_new(true).append(true).open(path).map_err(|error| format!("cannot start the record {path}: {error}"))?;
+            let mut file = super::files::append(path, true).map_err(|error| format!("cannot start the record {path}: {error}"))?;
             let mut header = journal["header"].clone();
             header["record"] = json!(1);
             writeln!(file, "{header}").map_err(|error| format!("cannot write {path}: {error}"))?;
@@ -76,7 +76,7 @@ impl Journal {
                 if state.recorded_exit.is_some() {
                     return Err("this run already finished; `nautra replay` re-runs it from its record".into());
                 }
-                state.file = Some(OpenOptions::new().append(true).open(path).map_err(|error| format!("cannot continue the record {path}: {error}"))?);
+                state.file = Some(super::files::append_existing(path).map_err(|error| format!("cannot continue the record {path}: {error}"))?);
             }
         }
         Ok(Some(Arc::new(Journal(Mutex::new(state)))))

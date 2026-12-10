@@ -147,6 +147,20 @@ Releases before this file was started are described on the
 
 ### Security
 
+- A host a secret is bound to that echoes what it was sent no longer hands
+  the secret's value back to the workload. Every answer to an outbound
+  request is read on its way in, and each secret's value in a header or
+  anywhere in the body is put back as its placeholder; a record of the run
+  holds the placeholder too.
+- **Breaking.** A word on a `run` line is a file only when it is written as
+  a path (`./`, `../`, `/`) or ends in `.wasm`, as in Docker; any other word
+  is an image's name. A file in the working directory spelled like
+  `ghcr.io/acme/tool:v1`, or like `tool`, no longer runs in the image's
+  place. `nautra run ./tool` runs the file.
+- The audit record, a run's record, a background run's `run.json` (which
+  holds the variables its line set) and its log are made readable by the
+  user alone, and none of them is written through a symbolic link.
+
 Found by a review of the network boundary and of the store, each with a
 check in the integration suite that fails on the version before.
 

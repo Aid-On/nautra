@@ -18,4 +18,11 @@ effect fn main() -> Unit = {
   }
   let resp = http.send(http.new_request("GET", target, "", headers))!
   println("${http.status(resp)} ${string.len(http.body(resp))} characters")
+  // `show` after the URL prints what came back: its headers and its body.
+  if list.get(env.args(), 1) == some("show") then {
+    for (name, value) in http.headers(resp) {
+      println("${name}: ${value}")
+    }
+    println(http.body(resp))
+  }
 }

@@ -38,6 +38,10 @@ mod inspect;
 mod invoke;
 #[path = "engine/compiled.rs"]
 mod compiled;
+#[path = "engine/files.rs"]
+mod files;
+#[path = "engine/scrub.rs"]
+mod scrub;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/lookup.rs"]
@@ -123,6 +127,24 @@ pub fn nt_run(request_json: &str) -> String {
 
 /// Parses TOML and returns it as JSON text, or `{"error": …}`. The Nautrafile
 /// is TOML; the rest of nautra reads JSON values.
+/// Appends `text` to a file of the user's alone, never through a link
+/// (`files.rs`). The empty string when it was written, else what went wrong.
+pub fn nt_append_private(path: &str, text: &str) -> String {
+    use std::io::Write;
+    match files::append(path, false).and_then(|mut file| file.write_all(text.as_bytes())) {
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Writes `text` as the whole of a file of the user's alone (`files.rs`).
+pub fn nt_write_private(path: &str, text: &str) -> String {
+    match files::replace(path, text) {
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    }
+}
+
 pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),

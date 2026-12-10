@@ -6,7 +6,6 @@
 //! nothing but nautra itself — the program is this executable, not a path the
 //! caller chooses.
 
-use std::fs::OpenOptions;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -28,7 +27,7 @@ fn spawn(request: &Value) -> Result<Value, String> {
     let log = request["log"].as_str().ok_or("spawn request has no log")?;
     let args: Vec<&str> = request["args"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let program = std::env::current_exe().map_err(|error| format!("cannot find this executable: {error}"))?;
-    let out = OpenOptions::new().create(true).append(true).open(log).map_err(|error| format!("cannot open {log}: {error}"))?;
+    let out = super::files::append(log, false).map_err(|error| format!("cannot open {log}: {error}"))?;
     let err = out.try_clone().map_err(|error| format!("cannot open {log}: {error}"))?;
     let child = Command::new(program)
         .args(args)

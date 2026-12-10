@@ -17,6 +17,7 @@ import path
 import process
 import random
 import hex
+import self.engine
 import self.grants
 import self.store
 
@@ -120,7 +121,7 @@ effect fn born(pid: Int) -> String? = match counted(pid)! {
 
 effect fn save(r: Run) -> Unit = {
   fs.mkdir_p(dir(r.id)!)!
-  fs.write_text(path.join(dir(r.id)!, "run.json"), json.stringify_pretty(Run.encode(r)) + "\n")!
+  engine.write_private(path.join(dir(r.id)!, "run.json"), json.stringify_pretty(Run.encode(r)) + "\n")!
 }
 
 // The record of the run kept in the directory `id`. Whatever the file says

@@ -25,6 +25,26 @@ fn nt_inspect(path: String) -> String
 @extern(rs, "engine", "nt_toml_to_json")
 fn nt_toml_to_json(text: String) -> String
 
+@extern(rs, "engine", "nt_append_private")
+fn nt_append_private(path: String, text: String) -> String
+
+@extern(rs, "engine", "nt_write_private")
+fn nt_write_private(path: String, text: String) -> String
+
+// Writes the whole of a file nautra keeps about a run (a background run's
+// record, which holds the variables its line set): the user's alone.
+effect fn write_private(path: String, text: String) -> Unit = {
+  let said = nt_write_private(path, text)
+  guard said == "" else err(said)!
+}
+
+// Appends to a file nautra writes about a run (an audit record): made
+// readable by the user alone, and never written through a link.
+effect fn append_private(path: String, text: String) -> Unit = {
+  let said = nt_append_private(path, text)
+  guard said == "" else err(said)!
+}
+
 // What a .wasm file is, which names it imports and exports, and the text of
 // each `almide.permissions` section it carries (none for one that is not
 // UTF-8). The text is read in declaration.almd, never here.

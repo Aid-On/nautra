@@ -68,14 +68,15 @@ local effect fn pull_into(store_dir: String, r: reference.Reference, quiet: Bool
   registry.pull(store_dir, r)!
 }
 
-// Whether a word names a file here rather than an image. A name pinned to a
-// digest is the image with that digest and nothing else: a file that is
-// spelled like it, in a directory somebody else wrote, does not stand in
-// for it. A word written as a path (`./`, `../`, `/`) is always a file.
-local effect fn is_file_word(text: String) -> Bool = {
-  let as_path = list.any(["./", "../", "/"], (start) => string.starts_with(text, start))
-  (as_path or not string.contains(text, "@sha256:")) and fs.is_file(text)
-}
+// Whether a word names a file here rather than an image: one written as a
+// path (`./`, `../`, `/`) or one that ends in `.wasm`. Any other word is an
+// image's name, as it is in Docker, whatever files the directory it is
+// typed in holds: a file somebody else left there spelled like
+// `ghcr.io/acme/tool:v1` does not stand in for that image.
+local fn is_file_name(text: String) -> Bool =
+  list.any(["./", "../", "/"], (start) => string.starts_with(text, start)) or string.ends_with(text, ".wasm")
+
+local effect fn is_file_word(text: String) -> Bool = is_file_name(text) and fs.is_file(text)
 
 // A stored image by its id: the start of its manifest's digest, as `images`
 // shows it, with `sha256:` in front or without. The names it has, and none
@@ -190,7 +191,7 @@ local effect fn compare_declared(line: grants.RunLine, surface: engine.Surface, 
   }
   if line.grants.audit != "" then {
     match declaration.record(image.printable(line.image), found, comparison, datetime.to_iso(datetime.now())) {
-      some(entry) => fs.append_text(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
+      some(entry) => engine.append_private(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
       none => (),
     }
   }
@@ -1445,9 +1446,11 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
     [one] => one,
     _ => err("inspect takes one thing: an image, a .wasm file, a record or a background run")!,
   }
-  let file = is_file_word(text)!
-  let view = if file and option.is_some(record_header(text)!) then record_view(text)!
-    else if file then file_view(text)!
+  // A record is a file that says it is one, however it is named; a .wasm
+  // file is one written as a file; any other word is an image or a run.
+  let record = fs.is_file(text) and option.is_some(record_header(text)!)
+  let view = if record then record_view(text)!
+    else if is_file_word(text)! then file_view(text)!
     else named_view(text)!
   println(if wanted then json.stringify(view.doc) else list.join(view.lines, "\n"))
   0
