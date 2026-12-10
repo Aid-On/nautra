@@ -3,10 +3,24 @@
 Ten minutes: run a workload, grant it things one at a time, package it as an
 image, run a service in the background, and publish an image.
 
-## Before you start
+## The first line
 
-[Install nautra](install.md), then get some `.wasm` files to run. This guide
-uses the example guests in the repository:
+Once [nautra is installed](install.md), one line runs a workload published
+with each release:
+
+```text
+$ nautra run ghcr.io/aid-on/hello tide
+pulling ghcr.io/aid-on/hello:latest
+hello, tide
+```
+
+It is pulled once, checked against its digest, and kept: the next run does
+not fetch it again. The same image as `docker run` would take it; nothing
+about the line is nautra's own.
+
+## Before you go on
+
+The rest of this guide uses the example guests in the repository:
 
 ```bash
 git clone https://github.com/Aid-On/nautra && cd nautra
@@ -17,18 +31,6 @@ cd target/wasm
 
 Any other `.wasm` file works the same way. To build one from Go or Rust, see
 [Building a workload](../guides/workloads.md).
-
-The example guests are built inside nautra's own project, so each carries
-that project's declared permissions, which are far more than a small example
-uses. When you run one, nautra says so first, on stderr:
-
-```text
-nautra: the image declares what this run does not grant: --allow-net *  -i  -p PORT:PORT  Proc (no run can give it)
-```
-
-That line is left out of what is shown below. It grants nothing and changes
-nothing about the run: see
-[what an Almide artifact declares](../manuals/grants.md#what-an-almide-artifact-declares).
 
 ## 1. Run a workload
 
