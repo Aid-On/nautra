@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -14,40 +15,49 @@ import (
 	"sync"
 	"syscall"
 	"unsafe"
-
-	"github.com/Aid-On/nautra/experiments/linux/wire"
 )
 
 const root = "/data/rootfs"
 
 type config struct {
-	CA   string   `json:"ca"`
-	Env  []string `json:"env"`
-	Args []string `json:"args"`
+	CA     string      `json:"ca"`
+	Env    [][2]string `json:"env"`
+	Args   []string    `json:"args"`
+	Ports  []int       `json:"ports"`
+	Stdin  bool        `json:"stdin"`
+	Mounts []struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	} `json:"mounts"`
 }
 
 var (
-	link  *wire.Link
+	link  *Link
 	mu    sync.Mutex
-	conns = map[uint32]*wire.Conn{}
+	conns = map[uint32]*Conn{}
 	next  uint32
 	names = map[string]net.IP{}
 	byIP  = map[string]string{}
 )
 
 func main() {
-	link = wire.New(os.Stdin, os.Stdout)
+	link = newLink(os.Stdin, os.Stdout)
 	f, err := link.Recv()
 	var c config
-	if err != nil || f.Kind != wire.Config || json.Unmarshal(f.Body, &c) != nil {
+	if err != nil || f.Kind != Config || json.Unmarshal(f.Body, &c) != nil {
 		fmt.Fprintln(os.Stderr, "nautra-guest: no configuration")
 		os.Exit(125)
 	}
-	if err := errors.Join(loopbackUp(), prepare(), serveNames()); err != nil {
+	if err := errors.Join(loopbackUp(), prepare(c), serveNames()); err != nil {
 		fmt.Fprintln(os.Stderr, "nautra-guest:", err)
 		os.Exit(125)
 	}
-	for _, p := range []int{80, 443} {
+	listening := map[int]bool{}
+	for _, p := range append([]int{80, 443}, c.Ports...) {
+		if listening[p] {
+			continue
+		}
+		listening[p] = true
 		l, err := net.Listen("tcp4", fmt.Sprintf(":%d", p))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "nautra-guest:", err)
@@ -71,11 +81,20 @@ func run(c config) int {
 	}
 	cmd := &exec.Cmd{Path: "/bin/sh", Args: append([]string{"sh", "-c", `exec "$@"`, "sh"}, c.Args...), Dir: "/"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: root}
-	cmd.Env = append([]string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"}, c.Env...)
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"}
 	for _, n := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"} {
 		cmd.Env = append(cmd.Env, n+"="+bundle)
 	}
-	cmd.Stdout, cmd.Stderr = stream(wire.Stdout), stream(wire.Stderr)
+	for _, e := range c.Env {
+		cmd.Env = append(cmd.Env, e[0]+"="+e[1])
+	}
+	cmd.Stdout, cmd.Stderr = stream(Stdout), stream(Stderr)
+	if c.Stdin {
+		to, err := cmd.StdinPipe()
+		if err == nil {
+			go feed(to)
+		}
+	}
 	code := 0
 	if err := cmd.Run(); err != nil {
 		code = 127
@@ -83,16 +102,16 @@ func run(c config) int {
 		if errors.As(err, &e) {
 			code = e.ExitCode()
 		} else {
-			link.Send(wire.Stderr, 0, []byte("nautra-guest: "+err.Error()+"\n"))
+			link.Send(Stderr, 0, []byte("nautra-guest: "+err.Error()+"\n"))
 		}
 	}
-	link.Send(wire.Exit, uint32(code), nil)
+	link.Send(Exit, uint32(code), nil)
 	return code
 }
 
 var rootDir *os.Root
 
-func prepare() (err error) {
+func prepare(c config) (err error) {
 	if rootDir, err = os.OpenRoot(root); err != nil {
 		return err
 	}
@@ -104,8 +123,23 @@ func prepare() (err error) {
 	if err := syscall.Mount("/dev", root+"/dev", "", syscall.MS_BIND, ""); err != nil {
 		return err
 	}
+	for _, m := range c.Mounts {
+		if err := rootDir.MkdirAll(strings.Trim(m.To, "/"), 0o755); err != nil {
+			return fmt.Errorf("mount %s: %w", m.To, err)
+		}
+		if err := syscall.Mount(m.From, root+"/"+strings.Trim(m.To, "/"), "", syscall.MS_BIND, ""); err != nil {
+			return fmt.Errorf("mount %s: %w", m.To, err)
+		}
+	}
 	rootDir.Remove("etc/resolv.conf")
 	return rootDir.WriteFile("etc/resolv.conf", []byte("nameserver 127.0.0.1\n"), 0o644)
+}
+
+var input = newConn(nil, 0)
+
+func feed(to io.WriteCloser) {
+	io.Copy(to, input)
+	to.Close()
 }
 
 type stream byte
@@ -202,14 +236,14 @@ func accept(l net.Listener, port int) {
 		name := byIP[c.LocalAddr().(*net.TCPAddr).IP.String()]
 		next++
 		id := next
-		w := wire.NewConn(link, id)
+		w := newConn(link, id)
 		conns[id] = w
 		mu.Unlock()
 		if name == "" {
 			c.Close()
 			continue
 		}
-		link.Send(wire.Open, id, []byte(fmt.Sprintf("%s:%d", name, port)))
+		link.Send(Open, id, []byte(fmt.Sprintf("%s:%d", name, port)))
 		go func() { io.Copy(w, c); w.Close() }()
 		go func() { io.Copy(c, w); c.Close() }()
 	}
@@ -221,9 +255,17 @@ func receive() {
 		if err != nil {
 			return
 		}
+		if f.Kind == Input {
+			input.Feed(f.Body)
+			continue
+		}
+		if f.Kind == NoMore {
+			input.End()
+			continue
+		}
 		mu.Lock()
 		c := conns[f.ID]
-		if f.Kind == wire.Close {
+		if f.Kind == Close {
 			delete(conns, f.ID)
 		}
 		mu.Unlock()
@@ -231,10 +273,129 @@ func receive() {
 			continue
 		}
 		switch f.Kind {
-		case wire.Data:
+		case Data:
 			c.Feed(f.Body)
-		case wire.Close:
+		case Close:
 			c.End()
 		}
 	}
+}
+
+const (
+	Open   = 'O'
+	Data   = 'D'
+	Close  = 'C'
+	Stdout = '1'
+	Stderr = '2'
+	Exit   = 'X'
+	Config = 'G'
+	Input  = 'I'
+	NoMore = 'E'
+)
+
+const maxFrame = 64 << 10
+
+type Frame struct {
+	Kind byte
+	ID   uint32
+	Body []byte
+}
+
+type Link struct {
+	r  *bufio.Reader
+	w  io.Writer
+	mu sync.Mutex
+}
+
+func newLink(r io.Reader, w io.Writer) *Link { return &Link{r: bufio.NewReader(r), w: w} }
+
+func (l *Link) Send(kind byte, id uint32, body []byte) error {
+	for {
+		n := min(len(body), maxFrame)
+		b := make([]byte, 9+n)
+		b[0] = kind
+		binary.BigEndian.PutUint32(b[1:], id)
+		binary.BigEndian.PutUint32(b[5:], uint32(n))
+		copy(b[9:], body[:n])
+		l.mu.Lock()
+		_, err := l.w.Write(b)
+		l.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		if body = body[n:]; len(body) == 0 {
+			return nil
+		}
+	}
+}
+
+func (l *Link) Recv() (Frame, error) {
+	var h [9]byte
+	if _, err := io.ReadFull(l.r, h[:]); err != nil {
+		return Frame{}, err
+	}
+	n := binary.BigEndian.Uint32(h[5:])
+	if n > maxFrame {
+		return Frame{}, fmt.Errorf("frame of %d bytes", n)
+	}
+	b := make([]byte, n)
+	_, err := io.ReadFull(l.r, b)
+	return Frame{h[0], binary.BigEndian.Uint32(h[1:]), b}, err
+}
+
+type Conn struct {
+	link *Link
+	id   uint32
+	mu   sync.Mutex
+	cond *sync.Cond
+	buf  []byte
+	eof  bool
+	once sync.Once
+}
+
+func newConn(l *Link, id uint32) *Conn {
+	c := &Conn{link: l, id: id}
+	c.cond = sync.NewCond(&c.mu)
+	return c
+}
+
+func (c *Conn) Feed(b []byte) {
+	c.mu.Lock()
+	c.buf = append(c.buf, b...)
+	c.mu.Unlock()
+	c.cond.Broadcast()
+}
+
+func (c *Conn) End() {
+	c.mu.Lock()
+	c.eof = true
+	c.mu.Unlock()
+	c.cond.Broadcast()
+}
+
+func (c *Conn) Read(p []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for len(c.buf) == 0 && !c.eof {
+		c.cond.Wait()
+	}
+	if len(c.buf) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, c.buf)
+	c.buf = c.buf[n:]
+	return n, nil
+}
+
+func (c *Conn) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return len(p), c.link.Send(Data, c.id, p)
+}
+
+func (c *Conn) Close() error {
+	c.once.Do(func() { c.link.Send(Close, c.id, nil) })
+	c.End()
+	return nil
 }

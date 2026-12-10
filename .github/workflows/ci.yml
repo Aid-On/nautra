@@ -105,6 +105,30 @@ jobs:
       - name: Platform example images
         run: bash scripts/check-example-images.sh
 
+  # A Linux image under the same grants, attacked from inside (ADR-0010).
+  linux-guest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - run: bash scripts/install-unkernel-rs.sh
+      - run: bash scripts/build-linux-guest.sh
+      - run: python3 scripts/linux_guest.py target/nautra .tools/unkernel-rs/unkernel-rs
+      - name: The same with the key put in the guest has to fail
+        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra .tools/unkernel-rs/unkernel-rs"
+
   # The host self-check says the same on both architectures.
   host-check-same:
     needs: linux

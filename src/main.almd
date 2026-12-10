@@ -243,10 +243,46 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
   }
 }
 
+// A run of a Linux image (ADR-0010). Its target is a disk file, so nothing
+// of it is read here; its secrets and credentials are bound as any run's.
+local effect fn prepare_linux(line: grants.RunLine) -> Value = {
+  grants.fits_linux(line)!
+  guard is_file_word(line.image)! else err("--linux: '${line.image}' is not a disk file: write its path")!
+  let helper = env.get("NAUTRA_LINUX_HELPER") |> option.to_result("--linux: set NAUTRA_LINUX_HELPER to the directory that holds nautra-guest (scripts/build-linux-guest.sh)")!
+  let (secrets, auths) = credentials(line, true)!
+  let env_pairs = held_env(image.empty(), line.grants, secrets)!
+  value.merge(engine.request(line.image, [path.basename(line.image)] + line.args, env_pairs, line.grants, secrets, auths), value.object([("linux", value.object([
+    ("runner", value.string(env.get("NAUTRA_LINUX_RUNNER") ?? "unkernel-rs")),
+    ("helper", value.string(helper)),
+    ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
+  ]))]))
+}
+
+// A line's secrets and the hosts it authenticates to. Each --auth is given
+// its scheme's meaning. A replay (`live` false) sends nothing anywhere, so it
+// needs no secret's value and authenticates nothing; any other run is refused
+// now, not at its first request, when the host lacks what a scheme needs.
+local effect fn credentials(line: grants.RunLine, live: Bool) -> (List[engine.BoundSecret], List[authenticator.Resolved]) = {
+  let secrets = bind_secrets(line.grants.secrets, live)!
+  let auths = line.grants.auths |> list.map((g) => authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!)!
+  if live then {
+    for a in auths {
+      authenticator.ready(a) |> result.map_err((e) => "--auth ${a.scheme}@${a.host.host}: ${e}")!
+    }
+  }
+  (secrets, auths)
+}
+
+// The guest's environment, each secret's placeholder under its name.
+local effect fn held_env(config: image.Config, g: grants.Grants, secrets: List[engine.BoundSecret]) -> List[(String, String)] =
+  (environment(config, g.env)! |> list.filter(((name, _)) => not list.any(secrets, (s) => s.name == name)))
+    + (secrets |> list.map((s) => (s.name, s.placeholder)))
+
 local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[String]) -> Value = {
   for mount in written_as.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
+  guard not written_as.grants.linux else prepare_linux(written_as)!
   let target = locate(written_as)!
   let argv = [target.name] + (if list.is_empty(written_as.args) then target.config.args else written_as.args)
   let surface = engine.inspect(target.path)!
@@ -260,20 +296,8 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
     eprintln("nautra: this image asks for grants this run does not give: ${list.join(missing, "  ")}")
   }
   compare_declared(line, surface, target.config.env |> list.map((e) => e.name))!
-  // A replay sends nothing anywhere, so it needs no secret's value.
-  let secrets = bind_secrets(line.grants.secrets, mode != "replay")!
-  // Each --auth is given its scheme's meaning. A replay authenticates
-  // nothing; any other run is refused now, not at its first request, when
-  // the host lacks what a scheme needs.
-  let auths = line.grants.auths |> list.map((g) => authenticator.resolve(g) |> result.map_err((e) => "--auth: ${e}")!)!
-  if mode != "replay" then {
-    for a in auths {
-      authenticator.ready(a) |> result.map_err((e) => "--auth ${a.scheme}@${a.host.host}: ${e}")!
-    }
-  }
-  // The guest holds each secret's placeholder under the secret's name.
-  let env_pairs = (environment(target.config, line.grants.env)! |> list.filter(((name, _)) => not list.any(secrets, (s) => s.name == name)))
-    + (secrets |> list.map((s) => (s.name, s.placeholder)))
+  let (secrets, auths) = credentials(line, mode != "replay")!
+  let env_pairs = held_env(target.config, line.grants, secrets)!
   let request = value.merge(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths), value.object([("compiled", value.string(store.compiled_dir()!))]))
   if mode == "" then request else {
     // A record is tied to the exact binary it was made with.

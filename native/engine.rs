@@ -44,6 +44,8 @@ mod files;
 mod scrub;
 #[path = "engine/journal.rs"]
 mod journal;
+#[path = "engine/linux.rs"]
+mod linux;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
@@ -322,6 +324,9 @@ fn captured(report: &Value, capture: &Capture) -> Captured {
 
 fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let Some(path) = request["path"].as_str() else { return refused("run request has no path".into()) };
+    if request["linux"].is_object() {
+        return run_linux(request, capture);
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return refused(format!("cannot read {path}: {error}")),
@@ -370,6 +375,20 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         }
     }
     report
+}
+
+fn run_linux(request: &Value, capture: Option<&Capture>) -> Value {
+    if capture.is_some() {
+        return refused("a Linux image runs as a workload, not yet as a tool or a check".into());
+    }
+    if ["tools", "checks"].iter().any(|key| request[*key].as_array().is_some_and(|entries| !entries.is_empty())) {
+        return refused("a Linux image runs alone, not yet with tools or checks".into());
+    }
+    let audit = match Audit::of(request) {
+        Ok(audit) => audit,
+        Err(reason) => return refused(reason),
+    };
+    linux::run(request, &Limits::of(request), Outbound::of(request, audit, None, None)).unwrap_or_else(refused)
 }
 
 /// Fuel and epoch checks cost time in every loop, so each is compiled in only
