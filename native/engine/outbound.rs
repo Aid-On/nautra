@@ -334,6 +334,11 @@ impl Outbound {
                 return verdict;
             }
         }
+        // An answer is scrubbed as text (scrub.rs), so one that may quote a
+        // secret back is asked for uncompressed.
+        if !verdict.secrets.is_empty() {
+            request.headers_mut().insert(http::header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+        }
         if let Some(grant) = self.auths.iter().find(|grant| grant.bound_to(host, port)) {
             if !secure && !is_loopback(host) {
                 verdict.refusal = Some("requests to this destination are authenticated as the host, and not sent over an unencrypted connection".into());

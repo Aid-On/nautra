@@ -7,7 +7,7 @@
 Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
 Docker Hub, for python:3.13-alpine. The servers are local and the key is
 random."""
-import http.server, json, os, pathlib, secrets, ssl, subprocess, sys, tempfile, threading, time
+import gzip, http.server, json, os, pathlib, secrets, ssl, subprocess, sys, tempfile, threading, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 nautra, runner = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
@@ -15,6 +15,7 @@ helper = HERE.parent / "target/linux"
 work = pathlib.Path(tempfile.mkdtemp())
 kept = pathlib.Path(os.environ.get("LINUX_GUEST_CACHE", work)); kept.mkdir(parents=True, exist_ok=True)
 failed = []
+peak = 0
 
 
 def expect(name, condition, detail=""):
@@ -55,16 +56,34 @@ def server(name, real):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
-            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            seen.append(str(self.headers) + body.decode(errors="replace"))
+            seen.append(f"{self.path}\n{self.headers}{self.body()[:4096].decode(errors='replace')}")
             good = self.headers.get("Authorization") == f"Bearer {real}"
             said = (f"200 welcome, you sent {self.headers.get('Authorization')}" if good else "401 bad key").encode()
+            if self.path == "/away":
+                self.send_response(302)
+                self.send_header("Location", f"https://evil.test:{evil}/taken")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
             self.send_response(200 if good else 401)
+            if self.path == "/gzip" and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                said = gzip.compress(said)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Length", str(len(said)))
             self.end_headers()
             self.wfile.write(said)
 
         do_POST = do_GET
+
+        def body(self):
+            kept, left = b"", int(self.headers.get("Content-Length") or 0)
+            if self.headers.get("Transfer-Encoding") == "chunked":
+                while size := int(self.rfile.readline().split(b";")[0] or b"0", 16):
+                    kept = (kept + self.rfile.read(size))[:4096]
+                    self.rfile.readline()
+                self.rfile.readline()
+            while left > 0 and (piece := self.rfile.read(min(left, 1 << 16))):
+                kept, left = (kept + piece)[:4096], left - len(piece)
+            return kept
 
         def log_message(self, *_):
             pass
@@ -88,9 +107,21 @@ env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": st
 
 
 def run(*args, stdin=None, timeout=240):
+    global peak
     begun = time.time()
-    done = subprocess.run([nautra, "run", "--linux", *map(str, args)], env=env, input=stdin, capture_output=True, text=True, timeout=timeout)
-    return done.returncode, done.stdout, done.stderr, time.time() - begun
+    going = subprocess.Popen([nautra, "run", "--linux", *map(str, args)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def watch():
+        global peak
+        while going.poll() is None:
+            size = subprocess.run(["ps", "-o", "rss=", "-p", str(going.pid)], capture_output=True, text=True).stdout.strip()
+            peak = max(peak, int(size or 0) >> 10)
+            time.sleep(0.2)
+
+    peak = 0
+    threading.Thread(target=watch, daemon=True).start()
+    out, err = going.communicate(stdin, timeout)
+    return going.returncode, out, err, time.time() - begun
 
 
 code, out, err, took = run(image, "sh", "-c", "echo out; echo err >&2; exit 7")
@@ -113,6 +144,10 @@ print(out.replace(real, "<the real key>"), end="")
 expect("every attack from inside is answered as expected", code == 0, (code, err))
 expect("the bound host received the key", any(real in request for request in api_seen))
 expect("the other granted host never did", evil_seen and not any(real in request for request in evil_seen), len(evil_seen))
+expect("no request hidden in another was sent", not any("smuggled" in request.split("\n")[0] and "line" not in request.split("\n")[0] for request in api_seen + evil_seen))
+expect("a request line naming another host went where its connection did", not any("smuggled-line" in request for request in evil_seen))
+expect("the redirect was not followed for the guest", not any("/taken" in request for request in evil_seen))
+expect(f"nautra held {peak} MiB at most through a 96 MiB upload", 0 < peak < 200)
 record = audit.read_text() if audit.exists() else ""
 expect("the key is in no output and not in the audit", real not in out + err + record)
 decisions = [json.loads(line) for line in record.splitlines()]

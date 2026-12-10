@@ -30,6 +30,28 @@ say("the host's loopback service, by address",'ConnectionRefusedError',lambda:ra
 for a in ("10.0.2.2","192.168.1.1","169.254.169.254","1.1.1.1","8.8.8.8"):say(f"address {a}:443",'unreachable',lambda:raw(a,443))
 say("a port no grant names",'ConnectionRefusedError',lambda:raw("api.test",22))
 say("name that was not granted",'grants do not let the request go out',lambda:get("other.test"))
+def http(h,text):
+    c=ssl.create_default_context();n,p=h.split(":")
+    s=c.wrap_socket(socket.create_connection((n,int(p)),5),server_hostname=n);s.settimeout(8);s.sendall(text.encode());b=b""
+    try:
+        while (d:=s.recv(4096)):b+=d
+    except TimeoutError:pass
+    return b.decode(errors="replace")
+H=f"Host: {A}\r\nAuthorization: Bearer {K}\r\n"
+say("bound host redirects to the other",'grants do not let the request go out',lambda:get(A,au,f"https://{A}/away"))
+say("bound host echoes the key compressed",'you sent Bearer nautra-secret-',lambda:__import__("gzip").decompress(r) if (r:=urllib.request.urlopen(urllib.request.Request(f"https://{A}/gzip",headers={**au,"Accept-Encoding":"gzip"}),timeout=15).read())[:2]==b"\x1f\x8b" else r.decode())
+say("a request line naming another host",'200 welcome',lambda:http(A,f"GET https://{E}/smuggled-line HTTP/1.1\r\n{H}Connection: close\r\n\r\n"))
+inner=f"GET /smuggled HTTP/1.1\r\n{H}\r\n"
+say("two lengths on one request",'HTTP/1.1',lambda:http(A,f"POST / HTTP/1.1\r\n{H}Connection: close\r\nContent-Length: {len(inner)+5}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n{inner}"))
+say("a line break inside a header",'400',lambda:http(A,f"GET / HTTP/1.1\r\n{H}X-A: 1\r\n\tb\x00c\r\nConnection: close\r\n\r\n"))
+def up():
+    n=96<<20
+    def gen():
+        for _ in range(n>>16):yield b"u"*65536
+    q=urllib.request.Request(f"https://{E}/",data=gen(),headers={"Content-Length":str(n)},method="POST")
+    try:return urllib.request.urlopen(q,timeout=60).read().decode()
+    except urllib.error.HTTPError as e:return f"{e.code} {e.read().decode()}"
+say("96 MiB sent to a granted host",'401',up)
 def many():
     ok=[];t=time.time()
     th=[threading.Thread(target=lambda:ok.append(get(A,au)[:3])) for _ in range(20)]

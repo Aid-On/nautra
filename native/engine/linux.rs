@@ -30,7 +30,7 @@ use super::outbound::Outbound;
 use super::{strings, Limits, EXIT_TIMEOUT};
 
 const MAX_FRAME: usize = 64 << 10;
-const MAX_CONNECTIONS: usize = 512;
+const MAX_CONNECTIONS: usize = 256;
 const MAX_NOISE: usize = 8 << 10;
 const DEFAULT_MEMORY_MIB: usize = 512;
 
@@ -107,7 +107,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
         forward_stdin(frames.clone());
     }
 
-    let gate = Arc::new(Gate { outbound: Mutex::new(outbound), authority });
+    let gate = Arc::new(Gate { outbound: Mutex::new(outbound), authority, scrubs: request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty()) });
     let mut open: HashMap<u32, mpsc::Sender<Bytes>> = HashMap::new();
     loop {
         let Some((kind, id, body)) = receive(&mut stdout).await else {
@@ -128,7 +128,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
                 let destination = std::str::from_utf8(&body).ok().and_then(|text| text.rsplit_once(':')).and_then(|(name, port)| Some((name.to_owned(), port.parse::<u16>().ok()?)));
                 match destination {
                     Some((name, port)) if open.len() < MAX_CONNECTIONS && !open.contains_key(&id) => {
-                        let (feed, fed) = mpsc::channel(16);
+                        let (feed, fed) = mpsc::channel(4);
                         open.insert(id, feed);
                         tokio::spawn(connection(gate.clone(), name, port, id, fed, frames.clone()));
                     }
@@ -222,6 +222,7 @@ async fn keep_noise(mut from: impl AsyncRead + Unpin, kept: Arc<Mutex<Vec<u8>>>)
 struct Gate {
     outbound: Mutex<Outbound>,
     authority: Arc<Authority>,
+    scrubs: bool,
 }
 
 async fn connection(gate: Arc<Gate>, name: String, port: u16, id: u32, mut fed: mpsc::Receiver<Bytes>, frames: Frames) {
@@ -285,7 +286,8 @@ async fn answer(gate: Arc<Gate>, name: Arc<String>, port: u16, secure: bool, req
         parts.headers.remove(header);
     }
     parts.headers.insert(http::header::HOST, host);
-    parts.headers.insert(http::header::ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    parts.headers.remove(http::header::CONTENT_LENGTH);
+    let head_only = parts.method == http::Method::HEAD;
     let body = body.map_err(Error::from).boxed_unsync();
     let sending = match gate.outbound.lock() {
         Ok(mut outbound) => outbound.send_request(http::Request::from_parts(parts, body), None, Box::new(async { Ok(()) })),
@@ -298,6 +300,9 @@ async fn answer(gate: Arc<Gate>, name: Arc<String>, port: u16, secure: bool, req
             });
             for header in HOP_BY_HOP {
                 response.headers_mut().remove(header);
+            }
+            if gate.scrubs && !head_only {
+                response.headers_mut().remove(http::header::CONTENT_LENGTH);
             }
             Ok(response)
         }
@@ -342,7 +347,9 @@ impl Authority {
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(|error| error.to_string())?;
         let mut params = CertificateParams::new(vec![name.clone()]).map_err(|error| error.to_string())?;
         params.distinguished_name.push(DnType::CommonName, "nautra");
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
         let leaf = params.signed_by(&key, &self.certificate, &self.key).map_err(|error| error.to_string())?;
         let private = rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der());
         let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
