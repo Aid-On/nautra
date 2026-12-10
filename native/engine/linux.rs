@@ -117,6 +117,10 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     Ok((args, mounts))
 }
 
+/// unkernel-rs ends a command after 30 seconds unless told otherwise, and a
+/// large image takes longer than that to unpack.
+const UNPACK_MOST_MS: &str = "7200000";
+
 const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME"];
 
 fn passed_on() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
@@ -130,7 +134,7 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     let text = |key: &str| linux[key].as_str().unwrap_or("").to_owned();
     let runner = text("runner");
     let mut command = std::process::Command::new(&runner);
-    command.args(["exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
+    command.args(["exec", "--timeout-ms", UNPACK_MOST_MS, "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
     command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/plain:ro", text("plain")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
     command.args(["--", "/nautra/bin/nautra-guest", "unpack"]);
     command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/{layer}")));
