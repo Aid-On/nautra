@@ -28,6 +28,12 @@ fn nt_toml_to_json(text: String) -> String
 @extern(rs, "engine", "nt_append_private")
 fn nt_append_private(path: String, text: String) -> String
 
+@extern(rs, "engine", "nt_machine")
+fn nt_machine(request: String) -> String
+
+@extern(rs, "engine", "nt_make_program")
+fn nt_make_program(path: String) -> String
+
 @extern(rs, "engine", "nt_write_private")
 fn nt_write_private(path: String, text: String) -> String
 
@@ -42,6 +48,15 @@ effect fn write_private(path: String, text: String) -> Unit = {
 // readable by the user alone, and never written through a link.
 effect fn append_private(path: String, text: String) -> Unit = {
   let said = nt_append_private(path, text)
+  guard said == "" else err(said)!
+}
+
+// The system and processor nautra was built for, such as `linux-x86_64`.
+fn machine() -> String = nt_machine("")
+
+// Lets a file be started as a program, by the user alone.
+effect fn make_program(path: String) -> Unit = {
+  let said = nt_make_program(path)
   guard said == "" else err(said)!
 }
 

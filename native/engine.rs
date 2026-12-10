@@ -153,6 +153,21 @@ pub fn nt_write_private(path: &str, text: &str) -> String {
     }
 }
 
+pub fn nt_machine(_: &str) -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Makes a file a program of the user's alone. The empty string when it is
+/// one, else what went wrong.
+pub fn nt_make_program(path: &str) -> String {
+    #[cfg(unix)]
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    #[cfg(unix)]
+    return std::fs::set_permissions(path, permissions).err().map_or_else(String::new, |error| error.to_string());
+    #[cfg(not(unix))]
+    format!("{path} cannot be made a program on this system")
+}
+
 pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),

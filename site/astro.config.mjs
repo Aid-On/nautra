@@ -51,7 +51,7 @@ export default defineConfig({
 					items: [
 						{
 							label: 'Running',
-							items: ['manuals/grants', 'manuals/networking', 'manuals/storage', 'manuals/secrets', 'manuals/services', 'manuals/background-runs'],
+							items: ['manuals/grants', 'manuals/networking', 'manuals/storage', 'manuals/secrets', 'manuals/services', 'manuals/background-runs', 'manuals/linux-images'],
 						},
 						{ label: 'Images', items: ['manuals/images', 'manuals/registries'] },
 						{ label: 'Agents', items: ['manuals/agents', 'manuals/record-replay'] },

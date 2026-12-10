@@ -40,6 +40,9 @@ with nothing, and each grant opens one thing:
                                  a port of this machine (this machine only unless an
                                  address is named), then the workload's own: 80 for an
                                  HTTP service, the port it binds for one that listens itself
+      --linux                    IMAGE is a Linux image (linux/arm64), run on a Linux
+                                 kernel in Wasm under the same grants; slower, and
+                                 without -p, --record and --fuel
   -i, --interactive              this terminal's stdin
   -m, --memory SIZE              a memory ceiling (64m, 1g)
       --timeout DURATION         a deadline (500ms, 30s, 2m)
@@ -127,6 +130,12 @@ A service, in the background:
 
 ```bash
 nautra run -d --name web -p 8080:80 ghcr.io/you/web:v1
+```
+
+A program that exists only for Linux ([Linux images](../../manuals/linux-images.md)):
+
+```bash
+nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)'
 ```
 
 Bounded in memory, time and instructions:
