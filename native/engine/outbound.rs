@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
 use super::journal::Journal;
+use super::only::{same_host, Only};
 use super::auth;
 use super::resolve::{self, Reach};
 use super::Range;
@@ -164,15 +165,6 @@ impl AuthGrant {
     }
 }
 
-/// Whether two spellings are the same host: without regard to case, and
-/// with or without the root's dot. A request to `api.example.com.` goes
-/// where one to `api.example.com` goes, so it is held to the same grants,
-/// secrets and authentication; were it not, a guest could spell a host
-/// another way to have a request leave unsigned.
-fn same_host(a: &str, b: &str) -> bool {
-    a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
-}
-
 /// The largest body read whole for a scheme that asks for its hash.
 const MAX_HASHED_BODY: usize = 32 << 20;
 
@@ -230,6 +222,7 @@ pub(super) struct Outbound {
     reach: Arc<Reach>,
     secrets: Vec<Secret>,
     auths: Vec<AuthGrant>,
+    only: Only,
     audit: Option<Arc<Audit>>,
     tools: Option<Arc<Tools>>,
     journal: Option<Arc<Journal>>,
@@ -277,7 +270,7 @@ impl Outbound {
         // grant, whether or not `--allow-net` was given beside them.
         let bound = secrets.iter().flat_map(|secret| secret.hosts.iter().map(|(host, port)| (host.as_str(), *port)));
         let reach = Reach::with_hosts(net, bound.chain(auths.iter().map(|grant| (grant.host.as_str(), grant.port))));
-        Outbound { rules, reach, secrets, auths, audit, tools, journal }
+        Outbound { rules, reach, secrets, auths, only: Only::of(request), audit, tools, journal }
     }
 
     /// Whether the request's host is granted by its own name, or, for a host
@@ -310,6 +303,13 @@ impl Outbound {
             verdict.refusal = Some("the destination is not granted".into());
             return verdict;
         }
+        let covered = match self.only.admits(request, host, port) {
+            Ok(covered) => covered,
+            Err(reason) => {
+                verdict.refusal = Some(reason);
+                return verdict;
+            }
+        };
         let target = request.uri().to_string();
         for secret in &self.secrets {
             let carried = request.headers().values().any(|value| contains(value.as_bytes(), secret.placeholder.as_bytes()));
@@ -345,6 +345,9 @@ impl Outbound {
             } else {
                 verdict.auth = Some(grant.clone());
             }
+        }
+        if let (None, Some(rules)) = (&verdict.refusal, covered) {
+            verdict.refusal = self.only.spend(&rules).err();
         }
         verdict
     }

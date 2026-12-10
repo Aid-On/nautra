@@ -158,6 +158,13 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
   value.object([
     ("secrets", value.array(secrets |> list.map(secret_value))),
     ("auth", value.array(auths |> list.map(auth_value))),
+    ("only", value.array(g.only |> list.map((rule) => value.object([
+      ("methods", value.array(rule.methods |> list.map(value.string))),
+      ("host", value.string(rule.host.host)),
+      ("port", value.int(rule.host.port)),
+      ("path", value.string(rule.path)),
+      ("max", value.int(rule.max)),
+    ])))),
     ("audit", value.string(g.audit)),
     ("path", value.string(path)),
     ("args", value.array(argv |> list.map(value.string))),
