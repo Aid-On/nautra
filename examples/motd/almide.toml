@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# This guest's own manifest, so the artifact declares what it uses and no
+# more (ADR-0005), not nautra's own permissions.
+[package]
+name = "motd"
+version = "0.1.0"
+
+[permissions]
+allow = ["IO.stdout"]

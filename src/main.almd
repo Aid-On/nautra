@@ -68,14 +68,15 @@ local effect fn pull_into(store_dir: String, r: reference.Reference, quiet: Bool
   registry.pull(store_dir, r)!
 }
 
-// Whether a word names a file here rather than an image. A name pinned to a
-// digest is the image with that digest and nothing else: a file that is
-// spelled like it, in a directory somebody else wrote, does not stand in
-// for it. A word written as a path (`./`, `../`, `/`) is always a file.
-local effect fn is_file_word(text: String) -> Bool = {
-  let as_path = list.any(["./", "../", "/"], (start) => string.starts_with(text, start))
-  (as_path or not string.contains(text, "@sha256:")) and fs.is_file(text)
-}
+// Whether a word names a file here rather than an image: one written as a
+// path (`./`, `../`, `/`) or one that ends in `.wasm`. Any other word is an
+// image's name, as it is in Docker, whatever files the directory it is
+// typed in holds: a file somebody else left there spelled like
+// `ghcr.io/acme/tool:v1` does not stand in for that image.
+local fn is_file_name(text: String) -> Bool =
+  list.any(["./", "../", "/"], (start) => string.starts_with(text, start)) or string.ends_with(text, ".wasm")
+
+local effect fn is_file_word(text: String) -> Bool = is_file_name(text) and fs.is_file(text)
 
 // A stored image by its id: the start of its manifest's digest, as `images`
 // shows it, with `sha256:` in front or without. The names it has, and none
@@ -190,7 +191,7 @@ local effect fn compare_declared(line: grants.RunLine, surface: engine.Surface, 
   }
   if line.grants.audit != "" then {
     match declaration.record(image.printable(line.image), found, comparison, datetime.to_iso(datetime.now())) {
-      some(entry) => fs.append_text(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
+      some(entry) => engine.append_private(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
       none => (),
     }
   }
@@ -233,11 +234,11 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
       none => g,
     }
   } else {
-    let listen = g.ports |> list.map((p) => {
-      let here = grants.port_of(p.host)
-      guard p.guest == here else err("${grants.as_written(p)} would map port ${here} of this machine to port ${p.guest} of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p ${p.guest}:${p.guest}, or have it listen on ${here}")
-      grants.listening_at(p.host)!
-    })!
+    // A port of the workload is placed at one address of this machine:
+    // two -p for the same one would leave the bind with two places to go.
+    let guests = g.ports |> list.map((p) => p.guest)
+    guard list.len(list.unique(guests)) == list.len(guests) else err("the workload's port is named by more than one -p; each of its ports is published once")
+    let listen = g.ports |> list.map((p) => grants.listening_at(p.host)!)!
     { ...g, listen: listen }
   }
 }
@@ -273,7 +274,7 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
   // The guest holds each secret's placeholder under the secret's name.
   let env_pairs = (environment(target.config, line.grants.env)! |> list.filter(((name, _)) => not list.any(secrets, (s) => s.name == name)))
     + (secrets |> list.map((s) => (s.name, s.placeholder)))
-  let request = engine.request(target.path, argv, env_pairs, line.grants, secrets, auths)
+  let request = value.merge(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths), value.object([("compiled", value.string(store.compiled_dir()!))]))
   if mode == "" then request else {
     // A record is tied to the exact binary it was made with.
     let header = value.object([
@@ -986,9 +987,37 @@ local effect fn cmd_prune(args: List[String], scope: String) -> Int = {
       let _ = store.prune(store_dir)!
       if not list.is_empty(blobs) then println("Deleted Images:\n${blobs |> list.map((digest) => "deleted: ${digest}") |> list.join("\n")}\n")
     }
-    println("Total reclaimed space: ${docker.size(reclaimed)}")
+    // As Docker's does, a system prune empties the build cache too: here,
+    // the guests' compiled code, which the next run of each makes again.
+    let cached = if scope == "system" then forget_compiled()! else 0
+    println("Total reclaimed space: ${docker.size(reclaimed + cached)}")
   }
   0
+}
+
+// The guests' compiled code kept between runs (ADR-0009): its files, what
+// they take, and emptying it, which says how much it freed.
+local effect fn compiled_files() -> List[String] = {
+  let dir = store.compiled_dir()!
+  if dir == "" or not fs.is_dir(dir) then [] else
+    (fs.list_dir(dir) ?? []) |> list.filter((name) => string.ends_with(name, ".cwasm")) |> list.map((name) => path.join(dir, name))
+}
+
+local effect fn compiled_size() -> Int = {
+  var total = 0
+  for file in compiled_files()! {
+    total = total + (fs.stat(file) |> result.map((s) => s.size) ?? 0)
+  }
+  total
+}
+
+local effect fn forget_compiled() -> Int = {
+  let freed = compiled_size()!
+  let dir = store.compiled_dir()!
+  if dir != "" and fs.is_dir(dir) then {
+    fs.remove_all(dir)!
+  }
+  freed
 }
 
 // What there is here, as `info` lists it.
@@ -1055,7 +1084,7 @@ local effect fn cmd_df(args: List[String]) -> Int = {
     ["Images", int.to_string(list.len(digests)), int.to_string(active), docker.size(stored + unused), docker.size(unused)],
     ["Containers", int.to_string(list.len(known)), int.to_string(list.len(running)), "0B", "0B"],
     ["Local Volumes", "0", "0", "0B", "0B"],
-    ["Build Cache", "0", "0", "0B", "0B"],
+    ["Build Cache", int.to_string(list.len(compiled_files()!)), "0", docker.size(compiled_size()!), docker.size(compiled_size()!)],
   ]))
   0
 }
@@ -1417,9 +1446,11 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
     [one] => one,
     _ => err("inspect takes one thing: an image, a .wasm file, a record or a background run")!,
   }
-  let file = is_file_word(text)!
-  let view = if file and option.is_some(record_header(text)!) then record_view(text)!
-    else if file then file_view(text)!
+  // A record is a file that says it is one, however it is named; a .wasm
+  // file is one written as a file; any other word is an image or a run.
+  let record = fs.is_file(text) and option.is_some(record_header(text)!)
+  let view = if record then record_view(text)!
+    else if is_file_word(text)! then file_view(text)!
     else named_view(text)!
   println(if wanted then json.stringify(view.doc) else list.join(view.lines, "\n"))
   0
@@ -1609,8 +1640,9 @@ local effect fn dispatch(args: List[String]) -> Int = {
     "rename" => cmd_rename(said)!,
     // There is no build cache to clear, and one builder.
     "builder" => match said {
-      ["prune", ..] => {
-        println("Total reclaimed space: 0B")
+      ["prune", ..more] => {
+        let _ = words(more, ["-f", "--force", "-a", "--all"], [], "builder prune")!
+        println("Total reclaimed space: ${docker.size(forget_compiled()!)}")
         0
       },
       ["build", ..more] => cmd_build(more)!,

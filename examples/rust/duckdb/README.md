@@ -165,11 +165,12 @@ not granted: a URL is refused by DuckDB before nautra is asked.
 
 ## Size and start
 
-The binary is 43 MB, and nautra compiles a binary each time it starts a run.
-On an Apple silicon laptop with 14 cores a query takes about 6 s and 50 s of
-CPU time, nearly all of it that compilation. This is the example that shows
-what keeping compiled code between runs would be worth; nautra does not do
-it yet.
+The binary is 43 MB. On an Apple silicon laptop with 14 cores the first
+query takes about 6 s and 50 s of CPU time, nearly all of it compiling the
+binary. Nautra keeps what it compiled
+([ADR-0009](../../../docs/adr/0009-compiled-code-kept.md)), and every query
+after that takes about 0.2 s. The kept code is 162 MB; `nautra system df`
+shows it as the build cache and `nautra builder prune` removes it.
 
 ## As an image
 

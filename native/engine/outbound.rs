@@ -7,7 +7,7 @@
 //! the one place every outbound HTTP request passes through, before any
 //! connection exists.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
@@ -34,7 +34,7 @@ impl Audit {
     /// Opens the file the request names, or `None` when it names none.
     pub(super) fn of(request: &Value) -> Result<Option<Arc<Audit>>, String> {
         let Some(path) = request["audit"].as_str().filter(|path| !path.is_empty()) else { return Ok(None) };
-        let file = OpenOptions::new().create(true).append(true).open(path).map_err(|error| format!("cannot open {path}: {error}"))?;
+        let file = super::files::append(path, false).map_err(|error| format!("cannot open {path}: {error}"))?;
         Ok(Some(Arc::new(Audit(Mutex::new(file)))))
     }
 
@@ -128,7 +128,7 @@ impl Secret {
     }
 
     fn bound_to(&self, host: &str, port: u16) -> bool {
-        self.hosts.iter().any(|(bound, bound_port)| bound.eq_ignore_ascii_case(host) && *bound_port == port)
+        self.hosts.iter().any(|(bound, bound_port)| same_host(bound, host) && *bound_port == port)
     }
 }
 
@@ -160,8 +160,17 @@ impl AuthGrant {
     }
 
     fn bound_to(&self, host: &str, port: u16) -> bool {
-        self.host.eq_ignore_ascii_case(host) && self.port == port
+        same_host(&self.host, host) && self.port == port
     }
+}
+
+/// Whether two spellings are the same host: without regard to case, and
+/// with or without the root's dot. A request to `api.example.com.` goes
+/// where one to `api.example.com` goes, so it is held to the same grants,
+/// secrets and authentication; were it not, a guest could spell a host
+/// another way to have a request leave unsigned.
+fn same_host(a: &str, b: &str) -> bool {
+    a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'))
 }
 
 /// The largest body read whole for a scheme that asks for its hash.
@@ -276,7 +285,7 @@ impl Outbound {
     fn names(&self, host: &str, port: u16) -> bool {
         let address = host.parse::<IpAddr>().ok();
         self.rules.iter().any(|(granted, granted_port)| {
-            let named = granted.eq_ignore_ascii_case(host)
+            let named = same_host(granted, host)
                 || address.is_some_and(|ip| granted.contains('/') && Range::of(granted).is_ok_and(|range| range.holds(ip.to_canonical())));
             named && granted_port.is_none_or(|granted| granted == port)
         })
@@ -386,7 +395,7 @@ fn whole(bytes: Bytes) -> WasiBody {
 /// A request sent as it is, its response streamed back: an ordinary run.
 async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOptions>, mut verdict: Verdict, mut record: Value, out: Destination) -> Sent {
     use http_body_util::BodyExt;
-    let Destination { reach, audit, host, port, named } = out;
+    let Destination { reach, audit, host, port, named, values } = out;
     // The host is resolved once, here, and every address it resolves to is
     // checked; the connection is made to a checked address, never to the
     // name again (resolve.rs).
@@ -445,7 +454,12 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
         audit.record(record);
     }
     let ((response, io), _) = sent?;
-    Ok((response.map(BodyExt::boxed_unsync), io))
+    // What comes back holds no secret's value, whatever the host echoed
+    // (scrub.rs).
+    let (mut parts, body) = response.into_parts();
+    super::scrub::headers(&values, &mut parts.headers);
+    let body = super::scrub::Scrubbed::new(body, values).boxed_unsync();
+    Ok((http::Response::from_parts(parts, body), io))
 }
 
 /// Where a request goes and what holds it there. `named`: the host is
@@ -456,6 +470,8 @@ struct Destination {
     host: String,
     port: u16,
     named: bool,
+    /// Every secret's value, put back as its placeholder in the answer.
+    values: super::scrub::Values,
 }
 
 /// Why a request to `host` was not sent when none of the addresses it leads
@@ -573,7 +589,8 @@ impl WasiHttpHooks for Outbound {
             record["auth"] = json!(grant.scheme);
         }
         let named = self.names(&host, port);
-        let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named };
+        let values = super::scrub::Values::of(self.secrets.iter().map(|secret| (secret.value.clone(), secret.placeholder.clone())));
+        let out = Destination { reach: self.reach.clone(), audit: self.audit.clone(), host, port, named, values };
         match self.journal.clone() {
             Some(journal) => Box::new(send_recorded(journal, request, options, verdict, record, out)),
             None => Box::new(send_live(request, options, verdict, record, out)),

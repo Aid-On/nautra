@@ -21,6 +21,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -252,6 +253,33 @@ def secret_checks(n, wasm, work):
     check("a secret is not sent to another host", stolen, 1, err="denied", absent=token)
     expect("the other host received nothing", len(seen) == 1, repr(seen))
     check("the guest's environment has no real value", n("run", "--secret", "API_TOKEN@api.example.com", wasm("env"), env=env), 0, out="API_TOKEN=nautra-secret-", absent=token)
+
+    # A bound host that echoes what it was sent hands the guest back what it
+    # sent: the placeholder, never the value (scrub.rs). In a header, in the
+    # body, and in a body long enough to arrive in pieces.
+    class Echo(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            said = self.headers.get("Authorization", "")
+            body = (("x" * 70000) + said + "\n" + said + "\n").encode()
+            self.send_response(200)
+            self.send_header("X-Echo", said)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    echo = http.server.HTTPServer(("127.0.0.1", 0), Echo)
+    threading.Thread(target=echo.serve_forever, daemon=True).start()
+    echoed = echo.server_address[1]
+    record = work / "echo.record"
+    got = n("run", "--secret", f"API_TOKEN@127.0.0.1:{echoed}", "--record", record, wasm("fetch"), f"http://127.0.0.1:{echoed}/", "show", env=env)
+    check("a host that echoes the request gives the guest back its placeholder", got, 0, out="Bearer nautra-secret-", absent=token)
+    expect("in the header it echoed", re.search(r"(?im)^x-echo: Bearer nautra-secret-", got[1]) is not None, got[1][:300])
+    expect("and in every place in the body", got[1].count("Bearer nautra-secret-") >= 3, got[1].count("Bearer nautra-secret-"))
+    expect("and the record of the run holds no value either", token not in record.read_text(), "the value is in the record")
+    echo.shutdown()
     check("a secret's host is not opened to sockets", n("run", "--secret", f"API_TOKEN@127.0.0.1:{bound}", wasm("dial"), "127.0.0.1", bound, env=env), 1, err="permission denied")
     check("a secret missing from the host is refused", n("run", "--secret", "API_TOKEN@api.example.com", wasm("env")), 125, err="is not set")
     check("a secret needs a host", n("run", "--secret", "API_TOKEN", wasm("env"), env=env), 125, err="binds a secret to no host")
@@ -1664,7 +1692,14 @@ def named_blob_checks(n, work):
         def do_GET(self):
             asked.append(self.path)
             name = self.path.split("/")[3] if self.path.count("/") >= 5 else ""
-            if self.path == "/v2/" or (name in indexes and self.path.endswith("/manifests/v1")):
+            if name == "huge" and self.path.endswith("/manifests/v1"):
+                # A manifest that says its config is a terabyte.
+                body = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "config": {"mediaType": "application/vnd.wasm.config.v0+json", "digest": "sha256:" + "1" * 64, "size": 2 ** 40},
+                    "layers": [{"mediaType": "application/wasm", "digest": "sha256:" + "2" * 64, "size": 2}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+            elif self.path == "/v2/" or (name in indexes and self.path.endswith("/manifests/v1")):
                 body = b"{}" if self.path == "/v2/" else json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": indexes[name]}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/vnd.oci.image.index.v1+json")
@@ -1684,6 +1719,8 @@ def named_blob_checks(n, work):
     check("an index that names its entry by another kind of digest is refused", n("pull", f"{registry}/x/other-digest/app:v1"), 125, err="something other than a sha256 digest")
     check("so is one that names it by something that is no digest", n("pull", f"{registry}/x/a-path/app:v1"), 125, err="something other than a sha256 digest")
     expect("and what they named was never asked for", not any("sha512" in path or ".." in path for path in asked), repr(asked))
+    check("a blob said to be larger than nautra fetches for one is refused", n("pull", f"{registry}/x/huge/app:v1"), 125, err="more than nautra fetches for one")
+    expect("before it is asked for", not any("/blobs/" in path for path in asked), repr(asked))
     code, _, said = n("pull", f"{registry}/x/loud/app:v1")
     expect("what a registry says of an image reaches the terminal without what steers one", code == 125 and "arch0[31m2J, arch1" in said and not any(c in said for c in "\x1b\x07\u009b‮"), repr(said))
     expect("and at a length a person can read", "and 12 more" in said and "arch19" not in said, repr(said))
@@ -1704,6 +1741,29 @@ def stand_in_checks(n, wasm, work):
     got = n("inspect", pinned, cwd=project)
     expect("nor is it what inspect describes", got[0] == 125 and "file      " not in got[1], repr(got))
     check("written as a path, the same file is a file", n("run", "-e", "STAND_IN=1", f"./{pinned}", cwd=project), 0, out="STAND_IN=1")
+    # So is a tagged name, and a bare one: as in Docker, a word is a file
+    # only when it is written as a path or ends in .wasm.
+    for spelled in ["127.0.0.1:1/x/app:v1", "tool:v1", "tool"]:
+        (project / spelled).parent.mkdir(parents=True, exist_ok=True)
+        (project / spelled).write_bytes(wasm("env").read_bytes())
+        got = n("run", "-e", "STAND_IN=1", spelled, cwd=project)
+        expect(f"a file spelled like the image {spelled} does not run in its place", got[0] == 125 and "STAND_IN" not in got[1], repr(got))
+    check("a file is run when it is written as one", n("run", "-e", "STAND_IN=1", "./tool", cwd=project), 0, out="STAND_IN=1")
+    (project / "tool.wasm").write_bytes(wasm("env").read_bytes())
+    check("or when it ends in .wasm", n("run", "-e", "STAND_IN=1", "tool.wasm", cwd=project), 0, out="STAND_IN=1")
+
+    # What nautra writes about a run is the user's alone, and is not written
+    # through a link somebody put where it goes.
+    audit, record = project / "private.jsonl", project / "private.record"
+    check("a run with an audit and a record", n("run", "--audit", audit, "--record", record, wasm("hello")), 0)
+    if os.name == "posix":
+        expect("the audit is readable by the user alone", stat.S_IMODE(audit.stat().st_mode) == 0o600, oct(audit.stat().st_mode))
+        expect("so is the record", stat.S_IMODE(record.stat().st_mode) == 0o600, oct(record.stat().st_mode))
+    elsewhere = project / "elsewhere.jsonl"
+    linked = project / "linked.jsonl"
+    linked.symlink_to(elsewhere)
+    got = n("run", "--audit", linked, wasm("hello"))
+    expect("an audit file that is a link is not written through", got[0] == 125 and not elsewhere.exists(), repr(got))
 
     home = work / "home-stand-in"
     m = Nautra(n.binary, home)
@@ -1848,7 +1908,11 @@ def store_checks(n, wasm):
         waiting = subprocess.Popen([n.binary, "tag", "side:v0", "side:waited"], **quiet)
         time.sleep(1.2)
         expect(f"a lock {what} is waited for", waiting.poll() is None and (left / name).exists(), f"exit {waiting.poll()}, lock there: {left.exists()}")
-        shutil.rmtree(left)
+        # Let go of at once, as nautra lets go of one: moved aside, then
+        # removed. The waiting nautra may take the lock the moment it is gone.
+        aside = left.with_name("lock.let-go")
+        left.rename(aside)
+        shutil.rmtree(aside)
         expect(f"and the wait ends when it is let go ({what})", waiting.wait(timeout=30) == 0)
         check(f"the name given after the wait is removed ({what})", n("rmi", "side:waited"), 0)
 
@@ -2190,7 +2254,7 @@ def sqlite_example_checks(n, work, built, examples):
 
 def duckdb_example_checks(n, work, built, examples):
     """examples/rust/duckdb: DuckDB itself, compiled for WASI. The binary is
-    43 MB and is compiled each time it runs, so the runs here are few: seven."""
+    43 MB; the first run compiles it, and the rest load what was kept."""
     wasm, base, csv = built / "duckdb.wasm", work / "duckdb-data", examples / "sql" / "data"
     base.mkdir()
     duckdb = lambda *words, mode="", stdin=None: n("run", *(["-i"] if stdin else []), "-v", f"{csv}:/in:ro", "-v", f"{base}:/data{mode}", wasm, *words, stdin=stdin)
@@ -2205,6 +2269,11 @@ def duckdb_example_checks(n, work, built, examples):
         "COPY tides TO '/data/tides.parquet';\n")), 0, out="Count\n5\nCount\n1\nCount\n4\nCount\n6\n")
     made = ["days.csv", "tides.duckdb", "tides.parquet"]
     expect("DuckDB: its files are there, and the lock it held is gone", left() == made, left())
+    # Compiled once, by the first run above, and loaded since (ADR-0009).
+    began = time.monotonic()
+    check("DuckDB: a run after the first", duckdb(":memory:", "SELECT 42 AS answer"), 0, out="answer\n42\n")
+    took = time.monotonic() - began
+    expect(f"DuckDB: starts in under a second once its code is kept ({took:.2f} s)", took < 1.0, f"{took:.2f} s")
     expect("DuckDB: the CSV file it wrote", (base / "days.csv").read_text() == "port,days\nHakodate,2\nKushiro,1\nNemuro,1\nOtaru,2\n", (base / "days.csv").read_text() if (base / "days.csv").exists() else "no file")
     before = (base / "tides.duckdb").read_bytes()
     check("DuckDB: a run given the directory read-only cannot write", duckdb("/data/tides.duckdb", "DELETE FROM tides", mode=":ro"), 1, err="read-only mode")
@@ -2329,8 +2398,26 @@ def listen_checks(n, work):
         stop(server)
 
     # What the grant holds: the address and the port it names, and nothing else.
-    check("listen: every address is not this machine's alone", n("run", "-p", f"{port}:{port}", wasm, f"0.0.0.0:{port}"), 1,
-        err=f"nautra: the workload asked to listen on 0.0.0.0:{port}, and this run publishes the port on {here}: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:{port}:{port}")
+    # As in Docker: the workload binds its own port on any address, and the
+    # line says where on this machine that is (ADR-0008).
+    server = published(n, "run", "-p", f"{port}:6379", wasm, "0.0.0.0:6379", port=port)
+    try:
+        expect("listen: a server on every address and its own port is reached at the port the line names", redis(port, typed="PING\r\n") == "+PONG\r\n")
+        with socket.socket() as probe:
+            expect("listen: and on this machine alone", probe.connect_ex(("127.0.0.1", 6379)) != 0)
+        if sys.platform.startswith("linux"):
+            bound = subprocess.run(["ss", "-ltnH"], capture_output=True, text=True).stdout
+            expect("listen: the socket is bound to 127.0.0.1 and the line's port, whatever the workload asked", f"127.0.0.1:{port} " in bound and f"0.0.0.0:{port} " not in bound, bound)
+    finally:
+        stop(server)
+    check("listen: the workload is told the address it asked for", n("run", "-d", "--name", "mapped", "-p", f"{port}:6379", wasm, "0.0.0.0:6379"), 0)
+    for _ in range(100):
+        if "listening on" in n("logs", "mapped")[1]:
+            break
+        time.sleep(0.05)
+    check("listen: and says it listens there", n("logs", "mapped"), 0, out="kv-server: listening on 0.0.0.0:6379")
+    check("listen: port says where it is reached", n("port", "mapped"), 0, out=f"6379/tcp -> {here}")
+    n("rm", "-f", "mapped")
     check("listen: another port is not the one granted", n("run", "-p", f"{port}:{port}", wasm, f"127.0.0.1:{other}"), 1,
         err=f"nautra: the workload asked to listen on 127.0.0.1:{other}, which this run does not let it: publish the port with -p {other}:{other}")
     audit = work / "listen.jsonl"
@@ -2347,12 +2434,11 @@ def listen_checks(n, work):
 
     # The line is read before anything runs.
     check("listen: a name is not an address to bind", n("run", "-p", f"localhost:{port}:{port}", wasm), 125, err="'localhost', which is not an address")
-    check("listen: one port is not mapped to another", n("run", "-p", f"{other}:{port}", wasm), 125, err=f"nothing maps one port to another yet: write -p {port}:{port}, or have it listen on {other}")
+    check("listen: a port of the workload is published once", n("run", "-p", f"{port}:6379", "-p", f"{other}:6379", wasm), 125, err="the workload's port is named by more than one -p")
     check("listen: one port alone is not read as anything", n("run", "-p", port, wasm), 125, err=f"'-p {port}' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p {port}:{port}")
     check("listen: the old word for it is gone", n("run", "--allow-listen", port, wasm), 125, err="unknown option '--allow-listen'")
     check("listen: connections from outside are not in a record", n("run", "--record", work / "listen-record.jsonl", "-p", f"{port}:{port}", wasm), 125, err="which a record cannot replay")
     check("listen: an HTTP service has the port of HTTP", n("run", "-p", f"{port}:{port}", built / "notes-api.wasm"), 125, err=f"its port is 80, the port of HTTP, and -p {here}:{port} names {port}. Write -p {port}:80")
-    check("listen: which is not a port this workload has", n("run", "-p", f"{port}:80", wasm), 125, err=f"-p {here}:80 would map port {port} of this machine to port 80 of the workload")
     check("listen: an image that declares no listening is told the run is wider", n("run", "-p", f"{port}:{port}", WASM / "declared.wasm"), 1, err=f"this run grants more than the image declares: -p {here}:{port}")
 
     # In a composition file, and in what an image asks for.
@@ -2374,6 +2460,41 @@ def listen_checks(n, work):
     check("listen: and a run that gives it nothing is told", n("run", "examples/kv-server"), 1, err="this image asks for grants this run does not give: -v <dir>:/data  -p 6379:6379")
     shown = json.loads(n("inspect", "--format", "json", "examples/kv-server")[1])
     expect("listen: inspect --json has what it asks for", shown["wants"]["ports"] == ["6379"], repr(shown.get("wants")))
+
+
+def compiled_cache_checks(n, wasm):
+    """A guest's compiled code is kept between runs (ADR-0009), and loaded
+    only from what the user alone can write."""
+    kept = n.home / "cache" / "compiled"
+    check("cache: a run keeps its guest's compiled code", n("run", wasm("hello"), "kept"), 0, out="hello, kept")
+    files = sorted(kept.glob("*.cwasm"))
+    expect("cache: one file, for this guest and this engine", len(files) == 1 and files[0].name.startswith("module-"), repr(files))
+    if os.name == "posix":
+        expect("cache: the directory is the user's alone", stat.S_IMODE(kept.stat().st_mode) == 0o700, oct(kept.stat().st_mode))
+        expect("cache: and so is the file", stat.S_IMODE(files[0].stat().st_mode) == 0o600, oct(files[0].stat().st_mode))
+    check("cache: the next run loads it", n("run", wasm("hello"), "again"), 0, out="hello, again")
+    # A file another user could have written is not loaded: it is compiled
+    # anew, and the file replaced by one of the user's own.
+    files[0].chmod(0o666)
+    check("cache: a file others can write is passed over", n("run", wasm("hello"), "anew"), 0, out="hello, anew")
+    expect("cache: and replaced by the user's own", stat.S_IMODE(files[0].stat().st_mode) == 0o600, oct(files[0].stat().st_mode))
+    files[0].write_bytes(b"not native code at all")
+    files[0].chmod(0o600)
+    check("cache: a file that does not load is passed over", n("run", wasm("hello"), "still"), 0, out="hello, still")
+    expect("cache: and made again", files[0].stat().st_size > 1000, files[0].stat().st_size)
+    other = n.home / "elsewhere"
+    other.mkdir()
+    target = other / files[0].name
+    target.write_bytes(files[0].read_bytes())
+    files[0].unlink()
+    files[0].symlink_to(target)
+    check("cache: a link is not followed", n("run", wasm("hello"), "linked"), 0, out="hello, linked")
+    expect("cache: and is replaced by a file", not files[0].is_symlink(), files[0])
+    check("cache: system df counts it as the build cache", n("system", "df"), 0, out="Build Cache    1")
+    check("cache: builder prune empties it", n("builder", "prune", "-f"), 0, out="Total reclaimed space: ")
+    expect("cache: and nothing is kept", not kept.exists() or not any(kept.iterdir()))
+    check("cache: NAUTRA_NO_CACHE keeps nothing", n("run", wasm("hello"), "uncached", env={"NAUTRA_NO_CACHE": "1"}), 0, out="hello, uncached")
+    expect("cache: and nothing was kept", not kept.exists() or not any(kept.iterdir()))
 
 
 def docker_line_checks(n, wasm, work):
@@ -2457,6 +2578,7 @@ def run_checks(n, work):
     check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
     check("unknown option is refused", n("run", "--frob", wasm("hello")), 125, err="unknown option '--frob'")
     docker_line_checks(Nautra(n.binary, work / "home-docker"), wasm, work)
+    compiled_cache_checks(Nautra(n.binary, work / "home-cache"), wasm)
     check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="an image exposes no ports to publish; name the port with -p")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")
 

@@ -78,7 +78,7 @@ script downloads the one for this machine, checks it against the list, and
 puts `nautra` in `~/.local/bin`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.4.0
+curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.5.0
 ```
 
 The Linux binaries are linked statically and need nothing of the system they
@@ -86,7 +86,7 @@ run on. The same binary is in a container image for linux/amd64 and
 linux/arm64:
 
 ```bash
-docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.4.0 run /w/hello.wasm
+docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.5.0 run /w/hello.wasm
 ```
 
 The image holds the binary and certificates. There is no shell in it, so a
@@ -132,7 +132,7 @@ it belongs to the workload.
 | `--secret NAME@HOST` | a host variable for HTTP requests to `HOST`; the workload holds a placeholder, never the value |
 | `--auth SCHEME@HOST` | HTTP requests to `HOST`, each authenticated by nautra as the host; the workload holds nothing |
 | `--audit FILE` | nothing — it appends every network decision of the run to `FILE` |
-| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own, as Docker writes it: 80 for an HTTP service, which nautra listens for; the same port for a server that listens itself, over TCP. This machine only unless an address is named |
+| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own, as Docker writes it: 80 for an HTTP service, which nautra listens for; the port it binds for a server that listens itself, over TCP. This machine only unless an address is named |
 | `-i` | this terminal's stdin |
 | `-m 64m` | a memory ceiling |
 | `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |
@@ -716,7 +716,11 @@ build on; until 1.0 a release may still change one of them, and
 
 What has been tried, and how far:
 
-- **Workloads.** The integration suite runs guests written in Almide. Core
+- **Docker's command line.** The commands, their options and their output
+  are Docker's where Docker has them, and the suite holds each to that:
+  [Docker compatibility](docs/reference/docker-compatibility.md).
+- **Workloads.** The integration suite runs guests written in Almide, Go and
+  Rust, SQLite and DuckDB among them. Core
   modules from Go (`GOOS=wasip1`) and Rust (`wasm32-wasip1`), and components
   from Rust (`wasm32-wasip2`), were run by hand with files, environment,
   stdin, exit codes and, for the component, sockets.

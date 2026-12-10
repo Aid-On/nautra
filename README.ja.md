@@ -59,13 +59,13 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 **リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。次のスクリプトは、このマシン向けのアーカイブをダウンロードし、チェックサムの一覧と照合してから、`nautra` を `~/.local/bin` に置きます。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.4.0
+curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.5.0
 ```
 
 Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
 
 ```bash
-docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.4.0 run /w/hello.wasm
+docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.5.0 run /w/hello.wasm
 ```
 
 イメージに入っているのは、バイナリと証明書です。シェルは入っていないので、このイメージから始める Dockerfile は `COPY` でファイルを足します。それ以上のものが要る場合は、自分のベースイメージから始めて、このイメージの `/usr/local/bin/nautra` をコピーしてください。
@@ -105,7 +105,7 @@ target/nautra images
 | `--secret NAME@HOST` | ホストの環境変数1つを、`HOST` への HTTP リクエストにだけ使わせる。ワークロードが持つのは身代わりの値で、本物は渡らない |
 | `--auth SCHEME@HOST` | `HOST` への HTTP リクエスト。Nautra がホストの立場で1件ずつ認証する。ワークロードは何も持たない |
 | `--audit FILE` | 何も開かない。この実行のネットワークに関する判定を、すべて `FILE` に追記する |
-| `-p [ADDRESS:]PORT:PORT` | 公開するポート。Docker と同じ書き方で、前がこのマシンのポート、後ろがワークロード自身のポート。HTTP サービス（nautra が待ち受ける）は 80、自分で TCP を待ち受けるサーバは前と同じ番号を書く。アドレスを書かなければ、このマシンからの接続だけを受ける |
+| `-p [ADDRESS:]PORT:PORT` | 公開するポート。Docker と同じ書き方で、前がこのマシンのポート、後ろがワークロード自身のポート。HTTP サービス（nautra が待ち受ける）は 80、自分で TCP を待ち受けるサーバはそれが bind するポートを書く（どのアドレスに bind しても、前に書いたこのマシンのアドレスとポートに置かれる）。アドレスを書かなければ、このマシンからの接続だけを受ける |
 | `-i` | この端末の標準入力 |
 | `-m 64m` | メモリの上限 |
 | `--timeout 30s` | 制限時間。計算を続けているときも、相手の返事を待っているときも止める（終了コード 124） |

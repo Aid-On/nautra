@@ -73,9 +73,9 @@ workload's own, as in Docker. This replaces `-p [ADDRESS:]PORT`
   could choose; one is written so that a published port reads the same way
   for every workload. Any other number is refused, so that there is one way
   to write it.
-- For a **workload that listens itself** the two sides are the same port.
-  It binds the port of this machine, and nothing maps one port to another
-  yet (ADR-0007 §2).
+- For a **workload that listens itself** the second port is the one it
+  binds, on whatever address it binds it; nautra places the socket at the
+  address and port of this machine the line names (ADR-0007 §2).
 
 `-p PORT`, one port alone, is refused, with the line to write. In Docker it
 is the workload's port published on a port of the machine that Docker

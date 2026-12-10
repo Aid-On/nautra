@@ -1,6 +1,6 @@
 [package]
 name = "nautra"
-version = "0.4.0"
+version = "0.5.0"
 almide = "0.71.1"
 description = "Build, ship and run WebAssembly workloads"
 license = "Apache-2.0"
@@ -67,3 +67,6 @@ mimalloc = { version = "0.1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
+# The flags a file is opened with that std does not name (O_NOFOLLOW), and
+# the user id a kept file must belong to (native/engine/files.rs).
+libc = "0.2"

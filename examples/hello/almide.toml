@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+# hello's own manifest, so the artifact declares what it does and no more
+# (ADR-0005): it reads its arguments (Env.read, and no variable) and writes
+# a line to stdout. Without it, the guest would carry
+# nautra's own permissions, and every run of it would say that they are
+# wider than what it was granted.
+[package]
+name = "hello"
+version = "0.1.0"
+description = "Says hello to whoever its first argument names"
+license = "Apache-2.0"
+
+[permissions]
+allow = ["IO.stdout", "Env.read"]
+env = []

@@ -5,9 +5,20 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
-## Unreleased
+## 0.5.0 — 2026-12-10
 
 ### Added
+
+- A guest's compiled code is kept between runs, in
+  `$NAUTRA_HOME/cache/compiled`, so a guest starts at once from its second
+  run: DuckDB's first query went from about 6 s to 0.21 s. It is loaded
+  only from a directory and a file that are the user's alone, and only when
+  wasmtime agrees it made it for this engine; anything else is compiled
+  again ([ADR-0009](docs/adr/0009-compiled-code-kept.md)). `system df`
+  counts it as the build cache, `builder prune` and `system prune` empty
+  it, and `NAUTRA_NO_CACHE=1` turns it off.
+- `nautra run ghcr.io/aid-on/hello` works once nautra is installed: each
+  release publishes it.
 
 - The permissions an Almide artifact declares are shown by `nautra inspect`
   and compared with the grants of each run: nautra says on stderr which
@@ -40,9 +51,9 @@ Releases before this file was started are described on the
   `nautra run -p 6379:6379 IMAGE`. It is for a server that is not an HTTP
   handler, one that speaks a protocol of its own or keeps a connection
   open; until now a workload could take no connection at all. The workload
-  binds the port of this machine, on this machine only unless an address is
-  named; nothing maps one port to another yet, and nothing else is opened
-  by it. In a composition file it is `[agent] publish`, and an image asks
+  binds its own port on any address, and nautra places the socket at the
+  port of this machine the line names (`-p 16379:6379`), on this machine
+  only unless an address is named; nothing else is opened by it. In a composition file it is `[agent] publish`, and an image asks
   for it with `[wants] ports`
   ([ADR-0007](docs/adr/0007-a-workload-that-listens.md)).
   [`examples/rust/kv-server`](examples/rust/kv-server/README.md) is a
@@ -135,6 +146,20 @@ Releases before this file was started are described on the
   again.
 
 ### Security
+
+- A host a secret is bound to that echoes what it was sent no longer hands
+  the secret's value back to the workload. Every answer to an outbound
+  request is read on its way in, and each secret's value in a header or
+  anywhere in the body is put back as its placeholder; a record of the run
+  holds the placeholder too.
+- **Breaking.** A word on a `run` line is a file only when it is written as
+  a path (`./`, `../`, `/`) or ends in `.wasm`, as in Docker; any other word
+  is an image's name. A file in the working directory spelled like
+  `ghcr.io/acme/tool:v1`, or like `tool`, no longer runs in the image's
+  place. `nautra run ./tool` runs the file.
+- The audit record, a run's record, a background run's `run.json` (which
+  holds the variables its line set) and its log are made readable by the
+  user alone, and none of them is written through a symbolic link.
 
 Found by a review of the network boundary and of the store, each with a
 check in the integration suite that fails on the version before.

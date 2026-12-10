@@ -89,8 +89,19 @@ def main():
     def plain(text):
         return text.replace(str(scratch), "$SCRATCH").replace(guests, "$WASM").replace(str(port), "$PORT")
 
+    # Every string in a record, however deep: a declaration's comparison
+    # lists the grants it found wider, a host's directories among them.
+    def plain_value(value):
+        if isinstance(value, str):
+            return plain(value)
+        if isinstance(value, list):
+            return [plain_value(item) for item in value]
+        if isinstance(value, dict):
+            return plain_record(value)
+        return value
+
     def plain_record(record):
-        return {key: "$PORT" if key == "port" and value == port else plain(value) if isinstance(value, str) else value for key, value in record.items()}
+        return {key: "$PORT" if key == "port" and value == port else plain_value(value) for key, value in record.items()}
 
     workspace = scratch / "workspace"
     tools = scratch / "tools"

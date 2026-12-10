@@ -36,12 +36,20 @@ mod init;
 mod inspect;
 #[path = "engine/invoke.rs"]
 mod invoke;
+#[path = "engine/compiled.rs"]
+mod compiled;
+#[path = "engine/files.rs"]
+mod files;
+#[path = "engine/scrub.rs"]
+mod scrub;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
 mod native;
+#[path = "engine/ports.rs"]
+mod ports;
 #[path = "engine/outbound.rs"]
 mod outbound;
 #[path = "engine/resolve.rs"]
@@ -119,6 +127,24 @@ pub fn nt_run(request_json: &str) -> String {
 
 /// Parses TOML and returns it as JSON text, or `{"error": …}`. The Nautrafile
 /// is TOML; the rest of nautra reads JSON values.
+/// Appends `text` to a file of the user's alone, never through a link
+/// (`files.rs`). The empty string when it was written, else what went wrong.
+pub fn nt_append_private(path: &str, text: &str) -> String {
+    use std::io::Write;
+    match files::append(path, false).and_then(|mut file| file.write_all(text.as_bytes())) {
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    }
+}
+
+/// Writes `text` as the whole of a file of the user's alone (`files.rs`).
+pub fn nt_write_private(path: &str, text: &str) -> String {
+    match files::replace(path, text) {
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    }
+}
+
 pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),
@@ -218,6 +244,7 @@ struct ComponentCtx {
     http: WasiHttpCtx,
     outbound: Outbound,
     lookups: Arc<Lookups>,
+    ports: Arc<ports::Ports>,
 }
 
 impl ComponentCtx {
@@ -228,6 +255,7 @@ impl ComponentCtx {
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
             lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone()),
+            ports: ports::Ports::of(request),
             outbound: Outbound::of(request, audit, tools, journal),
         }
     }
@@ -318,10 +346,11 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }
     let deadline = Deadline::arm(limits.timeout_ms);
+    let kept = request["compiled"].as_str().filter(|dir| !dir.is_empty()).map(std::path::Path::new);
     let ended = if component {
-        run_component(&engine, &bytes, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
+        run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        run_module(&engine, &bytes, wasi, &limits, &deadline)
+        run_module(&engine, &bytes, kept, wasi, &limits, &deadline)
     };
     let mut report = match ended {
         Ok(result) => exit_report(result, &limits),
@@ -696,9 +725,9 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
-fn run_module(engine: &Engine, bytes: &[u8], mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
-    let module = compiled(&MODULES, limits, bytes, || Module::from_binary(engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
+    let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
     let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
@@ -737,15 +766,16 @@ fn component_linker(engine: &Engine, p3: bool) -> Result<ComponentLinker<Compone
         wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(setup)?;
         wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker).map_err(setup)?;
         lookup::guard(&mut linker, true, false).map_err(setup)?;
+        ports::place(&mut linker).map_err(setup)?;
     }
     Ok(linker)
 }
 
 /// A component: `wasi:cli/run`, through the WASI 0.3 interfaces when it
 /// imports them and the 0.2 ones otherwise.
-fn run_component(engine: &Engine, bytes: &[u8], ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_component(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, ctx: ComponentCtx, limits: &Limits, deadline: &Deadline) -> Ended {
     static COMPONENTS: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Component>>> = LazyLock::new(Default::default);
-    let component = compiled(&COMPONENTS, limits, bytes, || Component::from_binary(engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
+    let component = compiled(&COMPONENTS, limits, bytes, || compiled::code::<Component>(kept, engine, bytes).map_err(|error| format!("not a runnable component: {error}")))?;
     let p3 = imports_p3(engine, &component);
     let mut store = Store::new(engine, ctx);
     store.limiter(|ctx| &mut ctx.limits);

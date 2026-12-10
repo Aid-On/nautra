@@ -14,7 +14,7 @@ Prints nautra's version.
 
 ```text
 $ nautra version
-nautra 0.4.0
+nautra 0.5.0
 ```
 
 `nautra --version` and `nautra -V` are the same.

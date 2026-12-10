@@ -84,6 +84,7 @@ names:
 |---|---|
 | `store/` | images: an [OCI image layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md) |
 | `runs/ID/` | a background run: `run.json`, `log`, and `exit` once it has ended |
+| `cache/compiled/` | each guest's compiled code, so that it starts at once the next time ([ADR-0009](../adr/0009-compiled-code-kept.md)); `nautra builder prune` empties it |
 | `auth.json` | registry logins |
 
 Nothing of it is visible to a workload. `nautra system prune -f` removes ended

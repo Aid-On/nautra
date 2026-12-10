@@ -25,6 +25,26 @@ fn nt_inspect(path: String) -> String
 @extern(rs, "engine", "nt_toml_to_json")
 fn nt_toml_to_json(text: String) -> String
 
+@extern(rs, "engine", "nt_append_private")
+fn nt_append_private(path: String, text: String) -> String
+
+@extern(rs, "engine", "nt_write_private")
+fn nt_write_private(path: String, text: String) -> String
+
+// Writes the whole of a file nautra keeps about a run (a background run's
+// record, which holds the variables its line set): the user's alone.
+effect fn write_private(path: String, text: String) -> Unit = {
+  let said = nt_write_private(path, text)
+  guard said == "" else err(said)!
+}
+
+// Appends to a file nautra writes about a run (an audit record): made
+// readable by the user alone, and never written through a link.
+effect fn append_private(path: String, text: String) -> Unit = {
+  let said = nt_append_private(path, text)
+  guard said == "" else err(said)!
+}
+
 // What a .wasm file is, which names it imports and exports, and the text of
 // each `almide.permissions` section it carries (none for one that is not
 // UTF-8). The text is read in declaration.almd, never here.
@@ -77,10 +97,17 @@ local fn mount_value(m: grants.Mount) -> Value =
 // the only ones a socket of its may be bound to by name, and what lets it
 // accept a connection at all. It is apart from the rest, which is about
 // where the workload may go.
+//
+// `published` says, for each of them, which port of the workload it is: a
+// bind the workload makes to that port, on any address, is made there
+// instead (ADR-0008). The engine only places it; whether it may be made
+// is still `bind`'s to say.
 local fn net_value(g: grants.Grants) -> Value = {
   let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
   let bind = value.array(g.listen |> list.map((address) => value.string(address)))
-  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except), ("bind", bind)])
+  let placed = if list.is_empty(g.listen) then [] else g.ports
+  let published = value.array(placed |> list.map((p) => value.object([("host", value.string(p.host)), ("guest", value.int(p.guest))])))
+  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except), ("bind", bind), ("published", published)])
   else {
     let named = g.net |> list.filter((rule) => rule.host != grants.PUBLIC)
     let ranged = g.net |> list.filter((rule) => rule.host == grants.PUBLIC)
@@ -91,6 +118,7 @@ local fn net_value(g: grants.Grants) -> Value = {
       ("ranges", value.array(ranged |> list.map((rule) => value.object([("port", value.int(rule.port)), ("except", except)])))),
       ("refused", except),
       ("bind", bind),
+      ("published", published),
       ("lookup", value.object([
         ("any", value.bool(list.any(g.net, every))),
         ("names", value.array(named |> list.filter((rule) => not every(rule)) |> list.map((rule) => value.string(rule.host)))),

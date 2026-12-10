@@ -63,7 +63,8 @@ fn serve(request: Value) -> Result<Value, String> {
     }
     let limits = Limits::of(&request);
     let engine = Engine::new(&engine_config(&limits)).map_err(|error| format!("engine setup failed: {error}"))?;
-    let component = Component::from_binary(&engine, &bytes).map_err(|error| format!("not a runnable component: {error}"))?;
+    let kept = request["compiled"].as_str().filter(|dir| !dir.is_empty()).map(std::path::Path::new);
+    let component = super::compiled::code::<Component>(kept, &engine, &bytes).map_err(|error| format!("not a runnable component: {error}"))?;
     let pre = handler_of(&engine, &component)?;
     if limits.timeout_ms > 0 {
         let ticking = engine.clone();

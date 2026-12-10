@@ -165,12 +165,21 @@ local fn refusal(s: Session, resp: HttpResponse, what: String) -> String = match
   code => "${what}: the registry answered ${code}${registry_says(resp)}",
 }
 
+// The most a blob may be said to be, and so the most nautra will fetch for
+// one: a Wasm binary of 1 GiB is several times DuckDB's, and a manifest or
+// a config is kilobytes. A registry that names more is refused before
+// anything is fetched; one that sends more than it named sends a blob whose
+// digest does not match, which is refused too.
+local let MOST_BLOB = 1073741824
+
 // Downloads one blob and admits it only if it is the blob that was named.
 local effect fn pull_blob(mut s: Session, store_dir: String, d: oci.Descriptor) -> Unit = {
   if not store.has_blob(store_dir, d.digest)! then {
+    guard d.size >= 0 and d.size <= MOST_BLOB else err("blob ${d.digest} is said to be ${d.size} bytes, more than nautra fetches for one (${MOST_BLOB}); refusing it")!
     let resp = fetch(s, "${s.base}/blobs/${d.digest}", [])!
     guard http.status(resp) == 200 else err(refusal(s, resp, "blob ${d.digest}"))!
     let data = http.body_bytes(resp)
+    guard bytes.len(data) == d.size or d.size == 0 else err("blob ${d.digest} arrived as ${bytes.len(data)} bytes where ${d.size} were named; refusing it")!
     guard store.digest_of(data) == d.digest else err("blob ${d.digest} arrived with different contents; refusing it")!
     let _ = store.put_blob(store_dir, data)!
   }
