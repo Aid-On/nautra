@@ -27,6 +27,7 @@ use tokio::sync::mpsc;
 use wasmtime_wasi_http::{Error, WasiBody, WasiHttpHooks};
 
 use super::outbound::Outbound;
+use super::tools::MAX_BYTES;
 use super::window::{Held, Room};
 use super::{strings, Limits, EXIT_TIMEOUT};
 
@@ -55,10 +56,36 @@ struct End {
     frames: Frames,
 }
 
-pub(super) fn run(request: &Value, limits: &Limits, outbound: Outbound) -> Result<Value, String> {
+/// The standard streams of a run that is a tool or a check: what it is given
+/// to read, and what it wrote, up to as much as is kept of any tool.
+pub(super) struct Streams {
+    stdin: Vec<u8>,
+    out: Mutex<Vec<u8>>,
+    err: Mutex<Vec<u8>>,
+}
+
+impl Streams {
+    pub(super) fn of(stdin: Vec<u8>) -> Streams {
+        Streams { stdin, out: Mutex::default(), err: Mutex::default() }
+    }
+
+    pub(super) fn written(&self) -> (String, String) {
+        let text = |kept: &Mutex<Vec<u8>>| kept.lock().map(|kept| String::from_utf8_lossy(&kept).into_owned()).unwrap_or_default();
+        (text(&self.out), text(&self.err))
+    }
+}
+
+fn keep(kept: &Mutex<Vec<u8>>, body: &[u8]) {
+    if let Ok(mut kept) = kept.lock() {
+        let room = MAX_BYTES.saturating_sub(kept.len());
+        kept.extend(&body[..body.len().min(room)]);
+    }
+}
+
+pub(super) fn run(request: &Value, limits: &Limits, outbound: Outbound, streams: Option<&Streams>) -> Result<Value, String> {
     let timeout = limits.timeout_ms;
     wasmtime_wasi::runtime::in_tokio(async {
-        let running = supervise(request, limits, outbound);
+        let running = supervise(request, limits, outbound, streams);
         if timeout == 0 {
             return running.await;
         }
@@ -115,7 +142,7 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     Err(said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("the guest ended without saying why").to_owned())
 }
 
-async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Result<Value, String> {
+async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams: Option<&Streams>) -> Result<Value, String> {
     let linux = &request["linux"];
     let runner = linux["runner"].as_str().unwrap_or("");
     if !Path::new(linux["helper"].as_str().unwrap_or("")).join("nautra-guest").is_file() {
@@ -141,11 +168,13 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
         "workdir": linux["workdir"],
         "mounts": mounts,
         "ports": linux["ports"],
-        "stdin": request["stdin"],
+        "stdin": streams.is_some() || request["stdin"] == json!(true),
     });
     send(&frames, b'G', 0, config.to_string().as_bytes()).await;
     let typed = Arc::new(Room::new());
-    if request["stdin"].as_bool().unwrap_or(false) {
+    if let Some(streams) = streams {
+        tokio::spawn(forward_bytes(frames.clone(), typed.clone(), streams.stdin.clone()));
+    } else if request["stdin"].as_bool().unwrap_or(false) {
         forward_stdin(frames.clone(), typed.clone());
     }
 
@@ -157,13 +186,19 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
             return Err(format!("the Linux guest ended without saying how: {}", said.lines().last().unwrap_or("nothing on its standard error")));
         };
         match kind {
-            b'1' => {
-                let mut out = std::io::stdout();
-                let _ = out.write_all(&body).and_then(|()| out.flush());
-            }
-            b'2' => {
-                let _ = std::io::stderr().write_all(&body);
-            }
+            b'1' => match streams {
+                Some(streams) => keep(&streams.out, &body),
+                None => {
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(&body).and_then(|()| out.flush());
+                }
+            },
+            b'2' => match streams {
+                Some(streams) => keep(&streams.err, &body),
+                None => {
+                    let _ = std::io::stderr().write_all(&body);
+                }
+            },
             b'X' => return Ok(json!({ "exit_code": id })),
             b'O' => {
                 open.retain(|_, connection| !connection.room.is_closed());
@@ -247,6 +282,17 @@ fn write_frames(mut to: impl AsyncWrite + Unpin + Send + 'static) -> Frames {
         }
     });
     frames
+}
+
+async fn forward_bytes(frames: Frames, room: Arc<Room>, bytes: Vec<u8>) {
+    let mut rest = bytes.as_slice();
+    while !rest.is_empty() {
+        let Some(taken) = room.take(rest.len().min(MAX_FRAME)).await else { return };
+        let (piece, after) = rest.split_at(taken);
+        send(&frames, b'I', 0, piece).await;
+        rest = after;
+    }
+    send(&frames, b'E', 0, b"").await;
 }
 
 fn forward_stdin(frames: Frames, room: Arc<Room>) {

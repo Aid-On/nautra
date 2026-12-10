@@ -325,6 +325,64 @@ expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 200)
 big = "0123456789abcdef" * (12 << 16)
 code, out, err, _ = run("-i", image, "sh", "-c", "sleep 2; wc -c", stdin=big)
 expect("standard input larger than a window arrives whole", out.strip() == str(len(big)), (code, out, err))
+agent = """
+import json, os, urllib.request
+def call(name, **arguments):
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).encode()
+    answer = json.loads(urllib.request.urlopen(urllib.request.Request("http://tools.nautra/mcp", body, {"Content-Type": "application/json"}), timeout=200).read())["result"]
+    return answer["isError"], answer["content"][0]["text"]
+print(call("python", code="print(6 * 7)"))
+print(call("python", code="import os; print(os.environ.get('API_KEY'), os.path.exists('/w'), open('/left', 'w').write('x'))"))
+print(call("python", code="import os; print(os.path.exists('/left'))"))
+print(call("python", code="raise SystemExit('it went wrong')"))
+print(call("python", wrong="x")[0])
+print(len(call("python", code="print('y' * 3000000)")[1]))
+print(call("python", code="import urllib.request, urllib.error\\ntry: urllib.request.urlopen('https://" + os.environ["API"] + "/tool', timeout=20)\\nexcept urllib.error.HTTPError as e: print(e.code)"))
+print("placeholder" if os.environ["API_KEY"].startswith("nautra-secret-") else "none")
+open("/w/done", "w").write(os.environ["SAY"])
+"""
+words = lambda *each: json.dumps(list(each))
+(work / "shared").mkdir()
+composed = work / "nautra.toml"
+composed.write_text(f"""
+[agent]
+image = "{image}"
+linux = true
+args = {words("python3", "-c", agent)}
+env = ["API=api.test:{api}", "SAY"]
+secrets = ["API_KEY@api.test:{api}"]
+mounts = ["{work / 'shared'}:/w"]
+
+[tools.python]
+image = "{image}"
+linux = true
+args = {words("python3", "-c", "import json, sys; exec(json.load(sys.stdin)['code'])")}
+input = {{ type = "object", properties = {{ code = {{ type = "string" }} }}, required = ["code"] }}
+timeout = "60s"
+
+[checks.done]
+image = "{image}"
+linux = true
+args = {words("sh", "-c", "cat >/dev/null; grep -q finished /w/done || { echo not finished; exit 1; }")}
+mounts = ["{work / 'shared'}:/w:ro"]
+finish = true
+""")
+trail = work / "tools.jsonl"
+
+
+def compose(say):
+    done = subprocess.run([nautra, "run", "-f", composed, "--audit", trail], env=env | {"SAY": say}, capture_output=True, text=True, timeout=600)
+    return done.returncode, done.stdout, done.stderr
+
+
+before = len(api_seen)
+code, out, err = compose("finished")
+wanted = ["(False, '42')", "(False, 'None False 1')", "(False, 'False')", "(True, 'it went wrong')", "True", str(1 << 20), "(False, '403')", "placeholder"]
+expect("a Linux agent calls a Linux tool, which has nothing of the agent's", (code, out.splitlines()) == (0, wanted), (code, out[-700:], err))
+expect("the tool's request reached no server", len(api_seen) == before)
+expect("the audit names the tool's calls", sum('"tool"' in line and "python" in line for line in trail.read_text().splitlines()) >= 6, trail.read_text()[-700:])
+code, out, err = compose("half")
+expect("a Linux check that does not agree ends the run with 4", code == 4 and "not finished" in err, (code, err))
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
 expect("without --linux a stored Linux image says what to add", going.returncode != 0 and "--linux" in going.stderr, going.stderr)
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")

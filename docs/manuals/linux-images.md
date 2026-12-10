@@ -58,14 +58,40 @@ nautra run --linux \
 - **The image's own settings**: its entry point, command, user, working
   directory and environment are used.
 
+## As an agent's tool
+
+A tool or a check in a [`nautra.toml`](../reference/nautra-toml.md) may be a
+Linux image, and so may the agent. This gives an agent a Python to run what
+the model writes:
+
+```toml
+[agent]
+image = "ghcr.io/you/agent:v1"
+secrets = ["MODEL_KEY@api.example.com"]
+
+[tools.python]
+image = "docker.io/library/python:3.13-alpine"
+linux = true
+args = ["python3", "-c", "import json, sys; exec(json.load(sys.stdin)['code'])"]
+description = "Runs a Python program and returns what it prints."
+input = { type = "object", properties = { code = { type = "string" } }, required = ["code"] }
+timeout = "30s"
+```
+
+Each call is a guest of its own, started fresh and gone when it ends. It has
+the grants written under it and nothing of the agent's: this one reaches no
+host, sees no directory, and has neither the agent's key nor its
+placeholder. The image is pulled and unpacked before the agent starts. Each
+call takes the memory of a guest, 512 MiB at most unless `memory` says
+otherwise.
+
 ## What it does not do
 
 - Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
   no address in place of a name.
 - A program that pins a certificate, or carries its own trust store, cannot
   connect.
-- `-p`, `--record` and `--fuel` are refused, and so is an image as a tool or
-  a check.
+- `-p`, `--record` and `--fuel` are refused.
 - A mounted directory fails once 512 of its names have been looked at.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.

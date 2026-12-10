@@ -99,7 +99,9 @@ everyone, and make Go necessary to build nautra.
 - A program that pins a certificate, or carries its own trust store, fails.
 - A placeholder inside a value encoded in any way but HTTP Basic's is not
   found, so the request goes out without the key.
-- `-p`, `--record`, `--fuel`, tools and checks are refused.
+- `-p`, `--record` and `--fuel` are refused. A Linux image may be a tool, a
+  check, or an agent with tools; the record of a Wasm agent holds what its
+  Linux tools answered.
 - A mounted directory is held to the 512 names of §3.
 - `nautra inspect` has nothing to say of a Linux image. The grants are the
   only bound.
