@@ -30,7 +30,7 @@ readable in one place.
 | an environment variable | `-e NAME=VALUE`, `-e NAME`, `--env-file FILE` |
 | a network destination | `--allow-net HOST:PORT` |
 | a key it uses without holding | `--secret NAME@HOST` |
-| a port to serve HTTP on | `-p PORT` |
+| a port it is reached on | `-p PORT:PORT` |
 | this terminal's stdin | `-i` |
 
 Nothing an image says about itself opens anything. An image may state what
@@ -69,12 +69,13 @@ for what that takes in each language. A Linux container image is refused,
 with a message that says so.
 
 There is no shell inside a workload and no second process, so there is no
-`exec`. A workload cannot start another process or listen on a socket of its
-own. What a Wasm program can do is what [WASI](https://wasi.dev) gives it:
-files in the directories it was granted, outbound sockets and HTTP to the
-destinations it was granted, clocks, random numbers, its arguments and its
-environment. A service is a component that exports an HTTP handler, and
-nautra is what listens for it.
+`exec`. A workload cannot start another process or a thread. What a Wasm
+program can do is what [WASI](https://wasi.dev) gives it: files in the
+directories it was granted, outbound sockets and HTTP to the destinations it
+was granted, clocks, random numbers, its arguments and its environment. A
+service is a component that exports an HTTP handler, and nautra is what
+listens for it; a server that speaks another protocol listens itself, on an
+address the run gives it.
 
 ## Where to go next
 

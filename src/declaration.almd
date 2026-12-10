@@ -212,9 +212,9 @@ fn compare(d: Declaration, g: grants.Grants, image_env: List[String]) -> Compari
 
   // Kinds with no place on nautra's side.
   let wide_kinds = (if g.stdin and not declares(d, "IO.stdin") then ["-i"] else [])
-    + (if g.publish != "" and not declares(d, "Net.listen") then ["-p ${g.publish}"] else [])
+    + (if declares(d, "Net.listen") then [] else g.ports |> list.map((p) => grants.as_written(p)))
   let closed_kinds = (if declares(d, "IO.stdin") and not g.stdin then ["-i"] else [])
-    + (if declares(d, "Net.listen") and g.publish == "" and list.is_empty(g.net) then ["-p PORT"] else [])
+    + (if declares(d, "Net.listen") and list.is_empty(g.ports) and list.is_empty(g.net) then ["-p PORT:PORT"] else [])
     + (if declares(d, "Proc") then ["Proc (no run can give it)"] else [])
     + (if declares(d, "KV") then ["KV (no run can give it)"] else [])
 

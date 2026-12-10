@@ -72,9 +72,15 @@ local fn mount_value(m: grants.Mount) -> Value =
 // a range written out that holds it. They are told whatever else is granted:
 // a host that is only bound to a secret, or only named to authenticate to,
 // is a name too, and leads no further inward than any other.
+//
+// `bind` are the addresses the workload may listen on itself (ADR-0007):
+// the only ones a socket of its may be bound to by name, and what lets it
+// accept a connection at all. It is apart from the rest, which is about
+// where the workload may go.
 local fn net_value(g: grants.Grants) -> Value = {
   let except = value.array(grants.NOT_PUBLIC |> list.map((range) => value.string(range)))
-  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except)])
+  let bind = value.array(g.listen |> list.map((address) => value.string(address)))
+  if list.is_empty(g.net) then value.object([("mode", value.string("none")), ("refused", except), ("bind", bind)])
   else {
     let named = g.net |> list.filter((rule) => rule.host != grants.PUBLIC)
     let ranged = g.net |> list.filter((rule) => rule.host == grants.PUBLIC)
@@ -84,6 +90,7 @@ local fn net_value(g: grants.Grants) -> Value = {
       ("allow", value.array(named |> list.map((rule) => value.object([("host", value.string(rule.host)), ("port", value.int(rule.port))])))),
       ("ranges", value.array(ranged |> list.map((rule) => value.object([("port", value.int(rule.port)), ("except", except)])))),
       ("refused", except),
+      ("bind", bind),
       ("lookup", value.object([
         ("any", value.bool(list.any(g.net, every))),
         ("names", value.array(named |> list.filter((rule) => not every(rule)) |> list.map((rule) => value.string(rule.host)))),

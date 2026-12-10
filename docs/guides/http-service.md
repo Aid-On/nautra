@@ -7,7 +7,7 @@ calls the handler for each request.
 ## Run it
 
 ```text
-$ nautra run -p 8080 web.wasm
+$ nautra run -p 8080:80 web.wasm
 nautra: serving on http://127.0.0.1:8080
 ```
 
@@ -16,12 +16,12 @@ $ curl http://127.0.0.1:8080/tide/pool
 GET /tide/pool from a wasm component
 ```
 
-`-p` takes one port, not a mapping: the service has no port of its own to
-map to. `-p 8080` listens on this machine only. To take connections from
-elsewhere, write the address out:
+`-p` names a port of this machine and then the service's own, which is 80,
+the port of HTTP. `-p 8080:80` listens on this machine only. To take
+connections from elsewhere, write the address out:
 
 ```bash
-nautra run -p 0.0.0.0:8080 web.wasm
+nautra run -p 0.0.0.0:8080:80 web.wasm
 ```
 
 The service is given what any run is given: nothing, plus what the line
@@ -29,7 +29,7 @@ grants. A service that calls an API needs the destination, and usually a
 key it should not hold:
 
 ```bash
-nautra run -p 8080 \
+nautra run -p 8080:80 \
   --allow-net db.internal:5432 --allow-net 10.0.0.7:5432 \
   --secret API_KEY@api.example.com \
   --timeout 10s -m 256m \
@@ -43,7 +43,7 @@ which nautra exits.
 ## In the background
 
 ```text
-$ nautra run -d --name web -p 8080 web.wasm
+$ nautra run -d --name web -p 8080:80 web.wasm
 5398289e5ec8
 
 $ nautra ps
@@ -60,7 +60,7 @@ is a new run:
 ```bash
 nautra pull ghcr.io/you/web:v2
 nautra rm -f web
-nautra run -d --name web -p 8080 ghcr.io/you/web:v2
+nautra run -d --name web -p 8080:80 ghcr.io/you/web:v2
 ```
 
 See [Background runs](../manuals/background-runs.md).
@@ -86,7 +86,7 @@ Wants=network-online.target
 User=nautra
 Environment=NAUTRA_HOME=/var/lib/nautra
 EnvironmentFile=/etc/nautra/web.env
-ExecStart=/usr/local/bin/nautra run -p 8080 --secret API_KEY@api.example.com ghcr.io/you/web:v1
+ExecStart=/usr/local/bin/nautra run -p 8080:80 --secret API_KEY@api.example.com ghcr.io/you/web:v1
 Restart=always
 RestartSec=2
 

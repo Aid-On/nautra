@@ -23,7 +23,7 @@ mounts nothing.
 | `--allow-net HOST:PORT` | one destination | [Networking](networking.md) |
 | `--secret NAME@HOST` | a host variable, used on requests to `HOST` and never held | [Secrets](secrets.md) |
 | `--auth SCHEME@HOST` | requests to `HOST`, authenticated by nautra as the host | [Secrets](secrets.md) |
-| `-p [ADDRESS:]PORT` | where an HTTP service listens | [Services](services.md) |
+| `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own: where an HTTP service is served, or where a workload listens itself | [Services](services.md#publishing-a-port) |
 | `-i` | this terminal's stdin | below |
 
 And three ceilings, which open nothing and bound what the workload may use:

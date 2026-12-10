@@ -59,6 +59,11 @@ let NOT_PUBLIC = [
 // An environment variable to set, or (value none) one to copy from the host.
 type EnvGrant = { name: String, value: String? }
 
+// A `-p` as it was written: `host` is the address on this machine,
+// `ADDRESS:PORT`, and `guest` the port the workload was said to have, 0 when
+// none was written.
+type PortMap = { host: String, guest: Int }
+
 // A host variable the workload may use without holding it: the workload is
 // handed a placeholder under the same name, and the real value is put on
 // HTTP requests to these destinations only.
@@ -79,8 +84,16 @@ type Grants = {
   timeout_ms: Int,
   fuel: Int,
   stdin: Bool,
-  // The address an HTTP service is published on, or "" for an ordinary run.
+  // Every `-p` of the line, as written: the one word for a port (ADR-0008).
+  // What a port is for the workload is known only once the workload is, and
+  // the two fields below are empty until then (`published`, in main.almd).
+  ports: List[PortMap],
+  // For an HTTP service, which exports a handler and has no socket: the
+  // address nautra listens on for it. "" for any other run.
   publish: String,
+  // For a workload that holds its own socket: the addresses it may listen
+  // on, each `ADDRESS:PORT` (ADR-0007). None, and it can take no connection.
+  listen: List[String],
   secrets: List[SecretGrant],
   auths: List[AuthGrant],
   // A file every decision at the run's boundary is appended to, or "".
@@ -96,6 +109,9 @@ type Grants = {
 // `detach` runs it in the background under `name`; `remove` forgets a
 // background run once it ends. `run_id` is set only on the process a
 // background run starts: it says which record that process reports to.
+// `pull` is when the image is fetched from its registry: `missing` (or "")
+// when it is not stored, `always`, or `never`; `quiet` leaves out the line
+// that says so. `cidfile` is a file the background run's id is written to.
 type RunLine = {
   grants: Grants,
   image: String,
@@ -104,6 +120,9 @@ type RunLine = {
   name: String,
   remove: Bool,
   run_id: String,
+  pull: String,
+  quiet: Bool,
+  cidfile: String,
 }
 
 fn nothing() -> Grants = Grants {
@@ -115,6 +134,8 @@ fn nothing() -> Grants = Grants {
   fuel: 0,
   stdin: false,
   publish: "",
+  ports: [],
+  listen: [],
   secrets: [],
   auths: [],
   audit: "",
@@ -133,6 +154,11 @@ fn parse_mount(text: String) -> Mount! = {
   }
   guard host != "" and guest != "" else err("'${text}' is not a mount: write HOST_DIR:GUEST_DIR or HOST_DIR:GUEST_DIR:ro")
   guard string.starts_with(guest, "/") else err("the guest side of '${text}' must be an absolute path")
+  // As in Docker, a host side that is not written as a path is the name of
+  // a volume, storage the engine keeps. Nautra keeps none, and does not
+  // read the word as a directory that happens to be beside you.
+  let written_as_path = host == "." or host == ".." or list.any(["/", "./", "../"], (start) => string.starts_with(host, start))
+  guard written_as_path else err("'${text}' names a volume, '${host}', and nautra keeps none: a directory of this machine is written as a path, ./${host}:${guest}")
   guard mode == "ro" or mode == "rw" else err("'${mode}' is not a mount mode: use ro or rw")
   Mount { host: host, guest: guest, readonly: mode == "ro" }
 }
@@ -185,19 +211,75 @@ fn parse_net(text: String) -> NetRule! = {
 
 local fn is_number(text: String) -> Bool = text != "" and string.to_list(text) |> list.all(string.is_digit)
 
-// Where an HTTP service listens: `PORT` (this machine only) or `ADDRESS:PORT`.
-// A Wasm service exports a handler and has no port of its own, so there is
-// no second port to map to.
-fn parse_publish(text: String) -> String! = {
-  let (address, port) = match string.last_index_of(text, ":") {
-    some(i) => (string.take(text, i), string.drop(text, i + 1)),
-    none => ("127.0.0.1", text),
+// A port published with `-p`, as Docker writes it:
+// `[ADDRESS:]PORT[:GUEST_PORT][/tcp]`. `PORT` is the port of this machine,
+// on this machine only unless an address is named. The second port is the
+// one the workload has inside a container; a Wasm workload has no inside, so
+// it only says which port was meant, and `guest` is 0 when it is not written.
+// An HTTP service exports a handler and has no port at all; a workload that
+// listens itself binds the port of this machine (ADR-0007, ADR-0008).
+fn parse_publish(text: String) -> PortMap! = {
+  let (ports, over) = string.split_once(text, "/") ?? (text, "tcp")
+  guard string.to_lower(over) == "tcp" else err("'${text}' publishes over ${over}, and a port is published over TCP only")
+  guard not string.contains(ports, "-") else err("'${text}' names a range of ports: publish them one at a time, a -p for each")
+  // An IPv6 address is written in brackets, and its colons are its own.
+  let (address, numbers) = if string.starts_with(ports, "[") then {
+    let (inner, after) = string.split_once(string.drop(ports, 1), "]") |> option.to_result("'${text}' has an unclosed '['")!
+    ("[${inner}]", string.split(string.strip_prefix(after, ":") ?? "", ":"))
+  } else {
+    let parts = string.split(ports, ":")
+    if list.len(parts) == 1 or is_number(list.first(parts) ?? "") then ("127.0.0.1", parts) else (list.first(parts) ?? "", list.drop(parts, 1))
   }
-  guard not is_number(address) else err("'${text}' maps one port to another, but a Wasm service has no port of its own: write -p ${address}")
   guard address != "" else err("'${text}' names no address")
+  let (port, guest) = match numbers {
+    [p] => (p, 0),
+    [p, g] => (p, parse_port(g, text)!),
+    _ => err("'${text}' is not a port: write PORT, PORT:PORT or ADDRESS:PORT:PORT")!,
+  }
+  guard port != "" else err("'${text}' names no port of this machine: nautra picks none for you, so write the one to publish on")
   let _ = parse_port(port, text)!
-  "${address}:${port}"
+  PortMap { host: "${address}:${port}", guest: guest }
 }
+
+// Where nautra itself listens for something that has no port of its own: a
+// file's `[mcp]` and `[invoke]`. `PORT` (this machine only) or `ADDRESS:PORT`.
+fn parse_address(text: String) -> String! = {
+  let p = parse_publish(text)!
+  guard p.guest == 0 else err("'${text}' maps one port to another, and there is one port here, the one nautra listens on: write ${p.host}")
+  p.host
+}
+
+// The port of an `ADDRESS:PORT`, 0 when there is none to read.
+fn port_of(address: String) -> Int = match string.last_index_of(address, ":") {
+  some(i) => int.parse(string.drop(address, i + 1)) ?? 0,
+  none => 0,
+}
+
+// Whether a word is an address as it is written before a port: four numbers
+// with dots between them, or an IPv6 address in brackets. The engine reads
+// it for good; this only tells an address from a name.
+local fn is_address(text: String) -> Bool = {
+  let numbers = string.split(text, ".")
+  let v4 = list.len(numbers) == 4 and list.all(numbers, (part) => is_number(part) and string.len(part) <= 3)
+  let inner = string.strip_suffix(string.strip_prefix(text, "[") ?? "", "]") ?? ""
+  let v6 = string.contains(inner, ":") and string.to_list(inner) |> list.all((c) => string.contains("0123456789abcdefABCDEF:.", c))
+  v4 or v6
+}
+
+// Where a workload that holds its own socket may listen: the `ADDRESS:PORT`
+// of a published port. The workload binds the address, so it is an address
+// of this machine and not a name (ADR-0007).
+fn listening_at(host: String) -> String! = {
+  let address = match string.last_index_of(host, ":") {
+    some(i) => string.take(host, i),
+    none => host,
+  }
+  guard is_address(address) else err("-p ${host} names '${address}', which is not an address: a workload listens on an address of this machine, such as 127.0.0.1, 0.0.0.0 or [::1]")
+  host
+}
+
+// A published port as it is written on a line, both sides: `-p` and all.
+fn as_written(p: PortMap) -> String = "-p ${p.host}:${p.guest}"
 
 // `NAME@HOST[:PORT][,HOST…]`. The port is 443 unless written.
 fn parse_secret(text: String) -> SecretGrant! = {
@@ -256,7 +338,14 @@ local fn with_value(g: Grants, flag: String, text: String) -> Grants! = match fl
   "-v" | "--volume" => { ...g, mounts: g.mounts + [parse_mount(text)!] },
   "-e" | "--env" => { ...g, env: g.env + [parse_env(text)!] },
   "--allow-net" => { ...g, net: g.net + [parse_net(text)!] },
-  "-p" | "--publish" => { ...g, publish: parse_publish(text)! },
+  "-p" | "--publish" => {
+    let p = parse_publish(text)!
+    // One port alone is, in Docker, the workload's port published on a port
+    // Docker picks. Nautra picks none, and does not read the word as
+    // anything else: a published port is written with both sides.
+    guard p.guest != 0 else err("'-p ${text}' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p ${string.strip_prefix(p.host, "127.0.0.1:") ?? p.host}:${port_of(p.host)}")
+    { ...g, ports: g.ports + [p] }
+  },
   "--secret" => { ...g, secrets: g.secrets + [parse_secret(text)!] },
   "--auth" => { ...g, auths: g.auths + [parse_auth(text)!] },
   "--audit" => { ...g, audit: text },
@@ -319,31 +408,15 @@ local fn takes_value(flag: String) -> Bool =
 // value, or one of the options that are read before the grants are (`-f`,
 // `--env-file`) or that are about the run itself.
 fn wants_value(flag: String) -> Bool =
-  takes_value(flag) or list.contains(["--name", "--run-id", "-f", "--file", "--env-file"], flag)
+  takes_value(flag) or list.contains(["--name", "--run-id", "-f", "--file", "--env-file", "--pull", "--cidfile"], flag)
 
-// An option the container tools have and a Wasm workload has nothing to
-// stand for: what there is instead. A refusal that only said "unknown"
-// would leave a person to guess whether it was misspelled.
-fn elsewhere(flag: String) -> String? = match flag {
-  "-t" | "--tty" | "-it" | "-ti" => some("a workload writes to this terminal as it is, so there is nothing to allocate; -i gives it this terminal's stdin"),
-  "-w" | "--workdir" => some("a workload has no directory of its own to start in; it sees the directories it is given with -v, where they are mounted"),
-  "--entrypoint" => some("an image is one Wasm binary, which is its own entry point; its arguments go after the image"),
-  "-u" | "--user" | "--group-add" => some("a workload runs as no user: there are none inside it, only its grants"),
-  "--privileged" | "--cap-add" | "--cap-drop" | "--security-opt" | "--device" => some("a workload has only what the run grants, so there is nothing to add or to drop"),
-  "--network" | "--net" | "--link" | "--add-host" | "--dns" => some("a workload has no network of its own; name each destination it may reach with --allow-net HOST:PORT"),
-  "-P" | "--publish-all" | "--expose" => some("an image exposes no ports; an HTTP service is published with -p PORT"),
-  "--cpus" | "--cpu-shares" | "--cpuset-cpus" => some("--fuel N is a ceiling on executed instructions, and --timeout a deadline"),
-  "--mount" | "--tmpfs" | "--volumes-from" => some("a directory is given with -v HOST:GUEST[:ro], and nothing else is mounted"),
-  "--restart" => some("nothing restarts a run; `nautra restart RUN` starts a background run again, and the host's own supervisor (systemd, launchd) can keep one running"),
-  "--pull" => some("an image that names a registry is pulled when it is not stored yet; `nautra pull IMAGE` fetches it again"),
-  "--hostname" | "--platform" | "--init" | "--ipc" | "--pid" | "--uts" | "--shm-size" | "--ulimit" | "--sysctl" => some("it describes a Linux container, and a Wasm workload has no such thing"),
-  _ => none,
-}
+// Whether an option of a `run` line stands alone, with no value.
+fn stands_alone(flag: String) -> Bool =
+  list.contains(["-i", "--interactive", "-d", "--detach", "--declared-only", "--rm", "-q", "--quiet"], flag)
 
-local fn unknown(flag: String) -> String = match elsewhere(flag) {
-  some(instead) => "unknown option '${flag}': ${instead}",
-  none => "unknown option '${flag}'",
-}
+// The options with a value that are about how a run is started, not about
+// what it is given.
+local fn about_the_start(flag: String) -> Bool = list.contains(["--name", "--run-id", "--pull", "--cidfile"], flag)
 
 // Options come before the image; everything after it belongs to the guest.
 fn is_run_name(text: String) -> Bool =
@@ -379,6 +452,9 @@ fn parse_run(args: List[String]) -> RunLine! = {
   var remove = false
   var name = ""
   var run_id = ""
+  var pull = ""
+  var quiet = false
+  var cidfile = ""
   var i = 0
   var image = ""
   while image == "" and i < list.len(args) {
@@ -391,7 +467,7 @@ fn parse_run(args: List[String]) -> RunLine! = {
         some((o, v)) if string.starts_with(arg, "--") => (o, some(v)),
         _ => (arg, none),
       }
-      if flag == "--name" or flag == "--run-id" then {
+      if about_the_start(flag) then {
         let text = match inline {
           some(v) => v,
           none => {
@@ -400,8 +476,20 @@ fn parse_run(args: List[String]) -> RunLine! = {
             next
           },
         }
-        guard is_run_name(text) else err("'${text}' is not a name: use letters, digits, '_', '.' and '-'")
-        if flag == "--name" then { name = text } else { run_id = text }
+        match flag {
+          "--pull" => {
+            guard list.contains(["always", "missing", "never"], text) else err("--pull ${text}: an image is pulled always, when it is missing (as without this option), or never")
+            pull = text
+          },
+          "--cidfile" => {
+            guard text != "" else err("--cidfile names no file")
+            cidfile = text
+          },
+          _ => {
+            guard is_run_name(text) else err("'${text}' is not a name: use letters, digits, '_', '.' and '-'")
+            if flag == "--name" then { name = text } else { run_id = text }
+          },
+        }
       } else if takes_value(flag) then {
         let text = match inline {
           some(v) => v,
@@ -420,16 +508,21 @@ fn parse_run(args: List[String]) -> RunLine! = {
           // A foreground run leaves nothing behind; a background one leaves
           // its record and log until removed, unless this is given.
           "--rm" => { remove = true },
-          _ => err(unknown(flag))!,
+          "-q" | "--quiet" => { quiet = true },
+          _ => err("unknown option '${flag}'")!,
         }
       }
     }
   }
   guard image != "" else err("run needs an image or a .wasm file")
-  guard grants.record == "" or grants.publish == "" else err("--record is for a run that ends; a published service takes requests from outside, which a record cannot replay")
+  guard grants.record == "" or list.is_empty(grants.ports) else err("--record is for a run whose exchanges it starts itself; one with a published port takes requests from outside, which a record cannot replay")
   guard not (detach and grants.stdin) else err("-d runs without a terminal, so -i has nothing to read from")
-  guard name == "" or detach else err("--name names a background run; add -d")
-  RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id }
+  // A foreground run leaves nothing behind for a name to find. With --rm
+  // that is what was asked for, and the name is only what the run is called
+  // while it lasts; without it the line asks for a run that stays.
+  guard name == "" or detach or remove else err("--name names a run that stays, and a foreground run leaves nothing behind: add -d to run it in the background, or --rm to say it is to leave nothing")
+  guard cidfile == "" or detach else err("--cidfile is where a background run's id is written, and a foreground run has none: add -d")
+  RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id, pull: pull, quiet: quiet, cidfile: cidfile }
 }
 
 test "--help among the options asks for the usage" {
@@ -507,21 +600,87 @@ test "mistakes are refused, not guessed" {
   assert(result.is_err(parse_run(["-v"])))
   assert(result.is_err(parse_run(["-v", "data", "app"])))
   assert(result.is_err(parse_run(["-v", "./a:rel", "app"])))
+  // In Docker a host side that is not a path names a volume. Nautra keeps none.
+  assert(result.is_err(parse_run(["-v", "data:/data", "app"])))
+  assert(result.is_ok(parse_run(["-v", ".:/data", "-v", "../shared:/shared:ro", "-v", "/srv/data:/srv", "app"])))
   assert(result.is_err(parse_run(["-v", "./a:/a:exec", "app"])))
 }
 
-test "a service is published on this machine unless an address is named" {
-  assert_eq(parse_publish("8080"), ok("127.0.0.1:8080"))
-  assert_eq(parse_publish("0.0.0.0:8080"), ok("0.0.0.0:8080"))
-  assert_eq(parse_publish("[::1]:8080"), ok("[::1]:8080"))
-  assert(result.is_err(parse_publish("8080:80")))
+test "a port is published on this machine unless an address is named" {
+  assert_eq(parse_run(["-p", "8080:80", "web"])!.grants.ports, [PortMap { host: "127.0.0.1:8080", guest: 80 }])
+  assert_eq(parse_run(["--publish=0.0.0.0:8080:80", "web"])!.grants.ports, [PortMap { host: "0.0.0.0:8080", guest: 80 }])
   assert(result.is_err(parse_publish("http")))
   assert(result.is_err(parse_publish(":8080")))
-  assert_eq(parse_run(["-p", "8080", "web"])!.grants.publish, "127.0.0.1:8080")
+  // What the port is for is not known until the workload is.
+  assert_eq(parse_run(["-p", "8080:80", "web"])!.grants.publish, "")
+  assert_eq(parse_run(["-p", "8080:80", "web"])!.grants.listen, [])
+}
+
+test "one port alone is not read as anything" {
+  // In Docker it is the workload's port, on a port Docker picks.
+  assert(result.is_err(parse_run(["-p", "8080", "web"])))
+  assert(result.is_err(parse_run(["-p", "0.0.0.0:8080", "web"])))
+  assert(result.is_err(parse_run(["-p", "[::1]:8080", "web"])))
+}
+
+test "a port is published as Docker writes it" {
+  assert_eq(parse_publish("8080:80"), ok(PortMap { host: "127.0.0.1:8080", guest: 80 }))
+  assert_eq(parse_publish("8080:80/tcp"), ok(PortMap { host: "127.0.0.1:8080", guest: 80 }))
+  assert_eq(parse_publish("0.0.0.0:8080:80"), ok(PortMap { host: "0.0.0.0:8080", guest: 80 }))
+  assert_eq(parse_publish("[::1]:8080:80"), ok(PortMap { host: "[::1]:8080", guest: 80 }))
+  assert_eq(parse_publish("6379/TCP"), ok(PortMap { host: "127.0.0.1:6379", guest: 0 }))
+  // Over UDP, a range, a port left for Docker to pick: none of them is one port over TCP.
+  assert(result.is_err(parse_publish("53:53/udp")))
+  assert(result.is_err(parse_publish("8000-8010:8000-8010")))
+  assert(result.is_err(parse_publish("127.0.0.1::80")))
+  assert(result.is_err(parse_publish("8080:80:80:80")))
+  assert(result.is_err(parse_publish("8080:http")))
+  assert(result.is_err(parse_publish("8080:0")))
+  let line = parse_run(["-p", "8080:80", "-p", "127.0.0.1:9090:90", "web"])!
+  assert_eq(line.grants.ports, [PortMap { host: "127.0.0.1:8080", guest: 80 }, PortMap { host: "127.0.0.1:9090", guest: 90 }])
+  assert_eq(as_written(PortMap { host: "0.0.0.0:8080", guest: 80 }), "-p 0.0.0.0:8080:80")
+  assert_eq(port_of("127.0.0.1:8080"), 8080)
+  assert_eq(port_of("[::1]:6379"), 6379)
+}
+
+test "where nautra listens itself there is one port" {
+  assert_eq(parse_address("8000"), ok("127.0.0.1:8000"))
+  assert_eq(parse_address("0.0.0.0:8000"), ok("0.0.0.0:8000"))
+  assert(result.is_err(parse_address("8000:80")))
+}
+
+test "a run is told when its image is pulled and where its id is written" {
+  let line = parse_run(["-d", "--pull", "always", "--cidfile=run.id", "-q", "web"])!
+  assert_eq(line.pull, "always")
+  assert_eq(line.cidfile, "run.id")
+  assert(line.quiet)
+  assert_eq(parse_run(["web"])!.pull, "")
+  assert(result.is_err(parse_run(["--pull", "sometimes", "web"])))
+  assert(result.is_err(parse_run(["--cidfile", "run.id", "web"])))
+  // A value is a value: the word after --pull is not read as an option.
+  assert_eq(option_count(["--pull", "never", "--cidfile", "-d", "web"]), 4)
+}
+
+test "a foreground run is named only when it is to leave nothing" {
+  assert_eq(parse_run(["--rm", "--name", "once", "web"])!.name, "once")
+  assert(result.is_err(parse_run(["--name", "once", "web"])))
+}
+
+test "a workload listens on an address of this machine, not on a name" {
+  assert_eq(listening_at("127.0.0.1:5432"), ok("127.0.0.1:5432"))
+  assert_eq(listening_at("0.0.0.0:5432"), ok("0.0.0.0:5432"))
+  assert_eq(listening_at("[::1]:5432"), ok("[::1]:5432"))
+  assert_eq(listening_at("[::]:5432"), ok("[::]:5432"))
+  assert(result.is_err(listening_at("localhost:5432")))
+  assert(result.is_err(listening_at("example.com:80")))
+  assert(result.is_err(listening_at("1.2.3:80")))
+  assert_eq(parse_run(["db"])!.grants.listen, [])
+  assert(result.is_err(parse_run(["--allow-listen", "5432", "db"])))
+  assert(result.is_err(parse_run(["--record", "r.jsonl", "-p", "5432:5432", "db"])))
 }
 
 test "a background run is named, and has no terminal" {
-  let line = parse_run(["-d", "--name", "web-1", "-p", "8080", "web"])!
+  let line = parse_run(["-d", "--name", "web-1", "-p", "8080:80", "web"])!
   assert(line.detach)
   assert_eq(line.name, "web-1")
   assert(result.is_err(parse_run(["-d", "-i", "app"])))

@@ -36,6 +36,29 @@ Releases before this file was started are described on the
 - `nautra ps -q` and `nautra images -q` print ids and names alone; `--json`
   (or `--format json`) prints one JSON object to a line.
 - `nautra logs -n LINES` (or `--tail LINES`).
+- A workload may listen itself, over TCP, on a port the run publishes:
+  `nautra run -p 6379:6379 IMAGE`. It is for a server that is not an HTTP
+  handler, one that speaks a protocol of its own or keeps a connection
+  open; until now a workload could take no connection at all. The workload
+  binds the port of this machine, on this machine only unless an address is
+  named; nothing maps one port to another yet, and nothing else is opened
+  by it. In a composition file it is `[agent] publish`, and an image asks
+  for it with `[wants] ports`
+  ([ADR-0007](docs/adr/0007-a-workload-that-listens.md)).
+  [`examples/rust/kv-server`](examples/rust/kv-server/README.md) is a
+  key-value server that speaks the Redis protocol.
+- The `run` line is Docker's, where Docker has the word
+  ([ADR-0008](docs/adr/0008-dockers-words.md)). One-letter options go
+  together (`-it`, `-dit`), a switch may say `=true` or `=false`, and
+  `--mount type=bind,source=HOST,target=GUEST[,readonly]` is `-v`. An
+  option that asks for what every run already is changes nothing and is
+  accepted: `-t`, `--init`, `--read-only`, `--cap-drop`, `--user`,
+  `--hostname`, `--network none`, `--security-opt no-new-privileges`,
+  `--platform wasi/wasm`, `--runtime io.containerd.wasmtime.v1`,
+  `--restart no`. One that asks for more, or for a limit nautra would not
+  hold, is refused with its reason.
+- `nautra run --pull always|missing|never`, `-q` and `--cidfile FILE`, and
+  `--name` on a foreground run that has `--rm`.
 - `nautra run --env-file FILE`: one `-e` for each line of the file.
 - `nautra help COMMAND`, and a usage of its own for every command.
 - `scripts/install.sh`: installs a release for this machine after checking
@@ -58,6 +81,20 @@ Releases before this file was started are described on the
 
 ### Changed
 
+- **Breaking.** `-p` names both sides of a port, as Docker writes it:
+  `-p [ADDRESS:]PORT:PORT`, the port of this machine and then the
+  workload's own. An HTTP service's own port is 80, so `nautra run -p 8080
+  web.wasm` is now `nautra run -p 8080:80 web.wasm`, and `publish = "8080"`
+  in a `nautra.toml` is `publish = "8080:80"`. One port alone is refused,
+  with the line to write: in Docker it is the workload's port on a port
+  Docker picks, and nautra gives the word no other meaning. `-p 8080:80`
+  was refused before. `[mcp]` and `[invoke]` keep `listen = "PORT"`: nautra
+  listens there itself, and there is one port.
+- **Breaking.** `-v data:/data` is refused: as in Docker, a host side that
+  is not written as a path names a volume, and nautra keeps none. A
+  directory is written as a path, `-v ./data:/data`.
+- **Breaking.** `--record` with a published port says that a record cannot
+  replay requests from outside, in one message for both kinds of workload.
 - `nautra COMMAND --help` prints that command's usage, where it printed the
   overview.
 - **Breaking.** `nautra images` refuses a word it does not know, where it

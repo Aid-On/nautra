@@ -18,6 +18,7 @@ change.
 | [sqlite](rust/sqlite/) | Rust over C | SQLite itself: one database file, which the host's `sqlite3` reads too |
 | [duckdb](rust/duckdb/) | Rust over C++ | DuckDB itself: SQL over files and a database, where a container would run a server |
 | [notes-api](rust/notes-api/) | Rust | an HTTP service with `-p` that keeps its state in one directory |
+| [kv-server](rust/kv-server/) | Rust | a server that listens itself on a port published with `-p`, and speaks the Redis protocol |
 | [mcp-tools](go/mcp-tools/) | Go | three tools published as an MCP server, each with grants of its own |
 | [agent](agent/) | Almide | an agent whose model key it never holds, with two tools |
 | [platforms](platforms/) | Dockerfile | what goes in a container for a platform that hosts agents |

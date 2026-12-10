@@ -68,7 +68,7 @@ The workload.
 |---|---|---|
 | `image` | required | the workload: an image name or a `.wasm` file |
 | `args` | list of strings | its arguments, when the `run` line gives none |
-| `publish` | string, `"PORT"` or `"ADDRESS:PORT"` | `-p`: for an agent that is an HTTP service |
+| `publish` | string or list of strings, each `"PORT:PORT"` or `"ADDRESS:PORT:PORT"` | `-p`: the port an HTTP service is served on (`"8080:80"`), or the ports a workload that holds its own socket may listen on (`"6379:6379"`). Not with `[invoke]`, and a tool has no such key |
 | `audit` | string, a file | `--audit` |
 | `max_tool_calls` | whole number above zero | a ceiling on all tool calls of the run |
 | the grants | | above |

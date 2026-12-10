@@ -16,8 +16,10 @@ There are no networks to create, no bridges, and no names that resolve
 between runs. A workload reaches another one the way it reaches anything:
 through a destination that was granted.
 
-A workload cannot listen. A service is a component that exports an HTTP
-handler, and nautra listens for it: see [Services](services.md).
+Listening is apart from all of this, and no `--allow-net` opens it. An HTTP
+service is a component that exports a handler, and nautra listens for it.
+A workload that holds a socket itself binds the port it is given. Either
+way the port is published with `-p`: see [Services](services.md).
 
 ## What a grant can name
 

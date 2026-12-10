@@ -105,6 +105,10 @@ neither.
 
 ## 7. A service is published, not mapped
 
+*Revised by [ADR-0008](0008-dockers-words.md): `-p` is written with both
+sides of the port, as Docker writes it, and an HTTP service's own side is
+80. What follows is the record as it was decided.*
+
 A component that exports a `wasi:http` handler is served with `-p PORT`. The
 option takes one port, on this machine only unless an address is written
 (`-p 0.0.0.0:8080`). There is no `HOST:CONTAINER` mapping and no `EXPOSE`.

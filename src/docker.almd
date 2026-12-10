@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+// Docker's words for a run, read into nautra's own (ADR-0008). A line that
+// is right for `docker run` and names a Wasm workload does the same thing
+// here, or is refused with the reason. Each of Docker's options is one of
+// three things:
+//
+// - it has a meaning here, and is rewritten into the option that carries it:
+//   `--mount type=bind` is `-v`, `-it` is `-i`;
+// - it asks for what every run here already holds to, so there is nothing to
+//   do and it is passed over: `--read-only`, `--cap-drop`, `--network none`.
+//   The run that results is never more open than the one that was asked for;
+// - it asks for what a Wasm workload cannot be given, or for a limit nautra
+//   would not hold, and is refused saying so: `--privileged`, `--cpus`.
+//
+// No other file knows an option of Docker's that is not also nautra's own.
+
+import self.grants
+
+// Switches that every run here already holds to: there is no terminal to
+// allocate, no second process to reap, no root filesystem to write to, no
+// health check to turn off, and a signal is never passed to a guest.
+let HELD = ["-t", "--tty", "--init", "--read-only", "--no-healthcheck", "--sig-proxy"]
+
+// Options whose value changes nothing here, whatever it is: a workload has
+// no host name, no user, no capability to drop, no second process to count
+// and no terminal to detach from; and a port an image exposes opens nothing
+// in Docker either.
+let HELD_VALUED = ["-h", "--hostname", "--domainname", "-u", "--user", "--group-add", "--cap-drop", "--pids-limit", "--detach-keys", "--expose"]
+
+// Options whose value decides: passed over when it asks for what a run here
+// is anyway, refused when it asks for more.
+let DECIDED = ["--network", "--net", "--platform", "--runtime", "--security-opt", "--ipc", "--pid", "--uts", "--userns", "--cgroupns", "--restart"]
+
+// Why an option is not given here, for the ones a person coming from Docker
+// will type. A refusal that only said "unknown" would leave them to guess
+// whether it was misspelled.
+let REFUSED = [
+  (["-w", "--workdir"], "a workload has no directory of its own to start in; it sees the directories it is given with -v, where they are mounted"),
+  (["--entrypoint"], "an image is one Wasm binary, which is its own entry point; its arguments go after the image"),
+  (["--privileged", "--cap-add", "--device", "--device-cgroup-rule", "--gpus"], "a workload has only what the run grants, and there is nothing of the machine to add to it"),
+  (
+    ["--link", "--add-host", "--dns", "--dns-search", "--dns-option", "--ip", "--ip6", "--mac-address", "--network-alias", "--link-local-ip"],
+    "a workload has no network of its own; name each destination it may reach with --allow-net HOST:PORT",
+  ),
+  (["-P", "--publish-all"], "an image exposes no ports to publish; name the port with -p"),
+  (
+    ["--cpus", "-c", "--cpu-shares", "--cpuset-cpus", "--cpuset-mems", "--cpu-period", "--cpu-quota", "--cpu-rt-period", "--cpu-rt-runtime"],
+    "nautra holds no share of a processor; --fuel N is a ceiling on executed instructions, and --timeout a deadline",
+  ),
+  (
+    ["--memory-swap", "--memory-reservation", "--memory-swappiness", "--kernel-memory", "--oom-kill-disable", "--oom-score-adj", "--shm-size"],
+    "a workload's memory is its own linear memory and nothing else; -m SIZE is its ceiling",
+  ),
+  (["--tmpfs", "--volumes-from", "--volume-driver", "--storage-opt"], "a directory of this machine is given with -v HOST:GUEST[:ro], and nothing else is mounted"),
+  (["-l", "--label", "--label-file", "--annotation"], "a run carries no labels yet; it is found by its --name"),
+  (["--log-driver", "--log-opt"], "a background run's output is kept in its log, which `nautra logs` reads; there is no other place to send it"),
+  (
+    ["--health-cmd", "--health-interval", "--health-retries", "--health-start-interval", "--health-start-period", "--health-timeout"],
+    "nothing checks a run's health yet; `nautra ps` says whether it is running",
+  ),
+  (["-a", "--attach"], "a foreground run writes to this terminal as it is, and reads from it with -i"),
+  (["--stop-signal", "--stop-timeout"], "a workload is ended by nautra and is sent no signal; `nautra stop -t DURATION` says how long it is waited for"),
+  (
+    ["--ulimit", "--sysctl", "--isolation", "--cgroup-parent", "--use-api-socket", "--blkio-weight", "--blkio-weight-device", "--device-read-bps", "--device-read-iops", "--device-write-bps", "--device-write-iops"],
+    "it describes a Linux container, and a Wasm workload has no such thing",
+  ),
+]
+
+fn refused(flag: String) -> String? =
+  REFUSED |> list.find_map(((flags, why)) => if list.contains(flags, flag) then some(why) else none)
+
+// Whether a platform, written `OS/ARCH[/VARIANT]`, names WebAssembly.
+local fn is_wasm(platform: String) -> Bool =
+  string.split(string.to_lower(platform), "/") |> list.any((part) => string.starts_with(part, "wasm") or string.starts_with(part, "wasi"))
+
+// An option whose value decides. Passed over when the value asks for what
+// the run is anyway; an error says what there is instead.
+local fn decided(flag: String, text: String) -> Unit! = {
+  let shared = "a workload shares nothing of the machine's: ${flag} ${text} has nothing to join"
+  match flag {
+    "--network" | "--net" => {
+      guard text == "none" else err("${flag} ${text}: a workload has no network of its own to join; name each destination it may reach with --allow-net HOST:PORT, and publish a port with -p")
+      ()
+    },
+    "--platform" => {
+      guard is_wasm(text) else err("--platform ${text}: nautra runs WebAssembly, and nothing built for another platform; a Wasm image is wasi/wasm")
+      ()
+    },
+    "--runtime" => {
+      guard text == "io.containerd.wasmtime.v1" else err("--runtime ${text}: nautra runs a workload on Wasmtime and has no other engine to hand it to")
+      ()
+    },
+    "--security-opt" => {
+      guard not string.contains(text, "unconfined") and not string.contains(text, "disable") else err("--security-opt ${text}: a workload is confined by what it is, and there is nothing to lift")
+      ()
+    },
+    "--restart" => {
+      guard text == "no" else err("--restart ${text}: nothing restarts a run yet; `nautra restart RUN` starts a background run again, and the machine's own supervisor (systemd, launchd) can keep one running")
+      ()
+    },
+    _ => {
+      guard text == "none" or text == "private" else err(shared)
+      ()
+    },
+  }
+}
+
+// `--mount type=bind,source=HOST,target=GUEST[,readonly]`, as the `-v` it is.
+// Docker's other mount types are storage Docker keeps, and nautra keeps none.
+fn bind(text: String) -> String! = {
+  var kind = "volume"
+  var host = ""
+  var guest = ""
+  var readonly = false
+  for part in string.split(text, ",") {
+    let (key, written) = string.split_once(part, "=") ?? (part, "")
+    match key {
+      "type" => { kind = written },
+      "source" | "src" => { host = written },
+      "target" | "dst" | "destination" => { guest = written },
+      "readonly" | "ro" => { readonly = written != "false" },
+      "bind-propagation" | "consistency" | "bind-recursive" => (),
+      _ => err("--mount ${text}: '${key}' is not a word of a bind mount; write type=bind,source=HOST_DIR,target=GUEST_DIR[,readonly]")!,
+    }
+  }
+  guard kind == "bind" else err("--mount ${text}: only a directory of this machine is mounted (type=bind); nautra keeps no volumes and no memory filesystem")
+  guard host != "" and guest != "" else err("--mount ${text}: a bind mount names both sides, source=HOST_DIR and target=GUEST_DIR")
+  guard not string.contains(host, ":") and not string.contains(guest, ":") else err("--mount ${text}: a path with ':' in it cannot be mounted")
+  "${host}:${guest}${if readonly then ":ro" else ""}"
+}
+
+// Whether an option takes a value, and whether it stands alone. Each list
+// of options is written once, here and in grants.almd, and these read them:
+// nothing else says which letters there are. A refused option is taken to
+// stand alone, since it is refused before a value would be read.
+local fn valued(flag: String) -> Bool = grants.wants_value(flag) or list.contains(HELD_VALUED, flag) or list.contains(DECIDED, flag) or flag == "--mount"
+
+local fn alone(flag: String) -> Bool = grants.stands_alone(flag) or list.contains(HELD, flag) or option.is_some(refused(flag))
+
+// One word of one-letter options written together, apart: `-dit` is
+// `-d -i -t`, and `-eA=1` is `-e A=1`. None when a letter in it is not an
+// option of `run`, so that the word is refused as it was written.
+fn apart(word: String) -> List[String]? = {
+  var out: List[String] = []
+  var letters = string.to_list(string.drop(word, 1))
+  var known = true
+  while known and not list.is_empty(letters) {
+    let letter = list.first(letters) ?? ""
+    letters = list.drop(letters, 1)
+    if valued("-${letter}") then {
+      // What is left of the word is this option's value.
+      out = out + (if list.is_empty(letters) then ["-${letter}"] else ["-${letter}", list.join(letters, "")])
+      letters = []
+    } else if alone("-${letter}") then {
+      out = out + ["-${letter}"]
+    } else {
+      known = false
+    }
+  }
+  if known then some(out) else none
+}
+
+// The options of a `run` line in nautra's own words. What follows the image
+// is the workload's, and is passed on as it is.
+fn run_words(args: List[String]) -> List[String]! = {
+  var out: List[String] = []
+  var rest = args
+  var reading = true
+  while reading and not list.is_empty(rest) {
+    let arg = list.first(rest) ?? ""
+    rest = list.drop(rest, 1)
+    let (flag, inline) = match string.split_once(arg, "=") {
+      some((o, v)) if string.starts_with(arg, "--") => (o, some(v)),
+      _ => (arg, none),
+    }
+    let clustered = string.starts_with(arg, "-") and not string.starts_with(arg, "--") and string.len(arg) > 2
+    // An option that takes a value takes the word after it, whatever that
+    // word looks like, unless the value is written against it with `=`.
+    let value = match inline {
+      some(v) => v,
+      none => list.first(rest) ?? "",
+    }
+    let written = option.is_some(inline)
+    let takes_next = not written
+    if not string.starts_with(arg, "-") or arg == "-" then {
+      out = out + [arg]
+      reading = false
+    } else if clustered and option.is_some(apart(arg)) then {
+      rest = (apart(arg) ?? []) + rest
+    } else if flag == "-h" and list.is_empty(rest) then {
+      // Alone at the end it asks for the usage, as it always has here.
+      out = out + [arg]
+    } else if flag == "--mount" then {
+      guard written or not list.is_empty(rest) else err("--mount needs a value")
+      out = out + ["-v", bind(value)!]
+      if takes_next then { rest = list.drop(rest, 1) }
+    } else if list.contains(HELD_VALUED, flag) or list.contains(DECIDED, flag) then {
+      guard written or not list.is_empty(rest) else err("${flag} needs a value")
+      if list.contains(DECIDED, flag) then { decided(flag, value)! }
+      if takes_next then { rest = list.drop(rest, 1) }
+    } else if written and alone(flag) and not valued(flag) then {
+      // An option that stands alone may say `=true` or `=false`, as in Docker.
+      guard value == "true" or value == "false" else err("${flag} is given or not: '${arg}' says neither true nor false")
+      if value == "true" then { rest = [flag] + rest }
+    } else if list.contains(HELD, flag) then {
+      ()
+    } else if option.is_some(refused(flag)) then {
+      err("unknown option '${flag}': ${refused(flag) ?? ""}")!
+    } else {
+      // One of nautra's own, or one nobody has: read where the grants are.
+      let valued = takes_next and grants.wants_value(flag) and not list.is_empty(rest)
+      out = out + (if valued then [arg, value] else [arg])
+      if valued then { rest = list.drop(rest, 1) }
+    }
+  }
+  out + rest
+}
+
+test "one-letter options written together are read apart" {
+  assert_eq(run_words(["-it", "app"]), ok(["-i", "app"]))
+  assert_eq(run_words(["-dit", "--name", "web", "app"]), ok(["-d", "-i", "--name", "web", "app"]))
+  assert_eq(run_words(["--rm", "-ti", "app", "-it"]), ok(["--rm", "-i", "app", "-it"]))
+  assert_eq(run_words(["-eA=1", "-p8080:80", "app"]), ok(["-e", "A=1", "-p", "8080:80", "app"]))
+  assert_eq(run_words(["-de", "A=1", "app"]), ok(["-d", "-e", "A=1", "app"]))
+  // A letter that is no option leaves the word as it was written, to be refused.
+  assert_eq(run_words(["-ix", "app"]), ok(["-ix", "app"]))
+}
+
+test "a value is never read as an option" {
+  assert_eq(run_words(["-e", "-t", "app"]), ok(["-e", "-t", "app"]))
+  assert_eq(run_words(["--name", "--init", "app"]), ok(["--name", "--init", "app"]))
+  assert_eq(run_words(["-h", "--rm", "app"]), ok(["app"]))
+}
+
+test "what a run already holds to is passed over" {
+  assert_eq(run_words(["-t", "--init", "--read-only", "--cap-drop", "ALL", "--user=1000:1000", "-h", "box", "app", "--init"]), ok(["app", "--init"]))
+  assert_eq(run_words(["--network", "none", "--security-opt", "no-new-privileges", "--platform=wasi/wasm", "--restart", "no", "app"]), ok(["app"]))
+  assert_eq(run_words(["--runtime", "io.containerd.wasmtime.v1", "--ipc=none", "--pids-limit", "8", "app"]), ok(["app"]))
+}
+
+test "what asks for more than a workload can be given is refused" {
+  assert(result.is_err(run_words(["--privileged", "app"])))
+  assert(result.is_err(run_words(["--network", "host", "app"])))
+  assert(result.is_err(run_words(["--platform", "linux/amd64", "app"])))
+  assert(result.is_err(run_words(["--runtime", "runc", "app"])))
+  assert(result.is_err(run_words(["--security-opt", "seccomp=unconfined", "app"])))
+  assert(result.is_err(run_words(["--pid", "host", "app"])))
+  assert(result.is_err(run_words(["--cpus", "2", "app"])))
+  assert(result.is_err(run_words(["--restart", "always", "app"])))
+  assert(result.is_err(run_words(["--cap-add", "NET_ADMIN", "app"])))
+}
+
+test "a switch may say true or false" {
+  assert_eq(run_words(["--detach=false", "--rm=true", "--tty=true", "app"]), ok(["--rm", "app"]))
+  assert_eq(run_words(["--privileged=false", "app"]), ok(["app"]))
+  assert(result.is_err(run_words(["--privileged=true", "app"])))
+  assert(result.is_err(run_words(["--rm=maybe", "app"])))
+}
+
+test "a bind mount is a directory given with -v" {
+  assert_eq(run_words(["--mount", "type=bind,source=/srv/data,target=/data", "app"]), ok(["-v", "/srv/data:/data", "app"]))
+  assert_eq(run_words(["--mount=type=bind,src=./d,dst=/data,readonly", "app"]), ok(["-v", "./d:/data:ro", "app"]))
+  assert_eq(bind("type=bind,source=/a,destination=/b,ro=true"), ok("/a:/b:ro"))
+  assert(result.is_err(bind("type=volume,source=data,target=/data")))
+  assert(result.is_err(bind("type=tmpfs,target=/tmp")))
+  assert(result.is_err(bind("source=/a,target=/b")))
+  assert(result.is_err(bind("type=bind,target=/b")))
+}
+
+test "nautra's own options and the ones nobody has are left to the grants" {
+  assert_eq(run_words(["-v", "./d:/data", "--allow-net", "api.example.com:443", "-f", "nautra.toml"]), ok(["-v", "./d:/data", "--allow-net", "api.example.com:443", "-f", "nautra.toml"]))
+  assert_eq(run_words(["--frob", "app"]), ok(["--frob", "app"]))
+  assert_eq(run_words(["-h"]), ok(["-h"]))
+  assert_eq(run_words([]), ok([]))
+}

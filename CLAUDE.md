@@ -10,7 +10,10 @@ that work is done in; ADR-0003 is hosted agent platforms and publishing
 tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
 what a scheme is; ADR-0005 is the permissions an Almide artifact declares,
 and how a run is compared with them; ADR-0006 is where `native/` goes: into
-Almide, stage by stage, until Nautra's own code is Almide alone.
+Almide, stage by stage, until Nautra's own code is Almide alone; ADR-0007 is
+a workload that listens itself; ADR-0008 is the command line: where Docker
+has a word for a thing, that word with Docker's meaning is Nautra's only
+word for it.
 
 ## Layout
 
@@ -18,6 +21,7 @@ Almide, stage by stage, until Nautra's own code is Almide alone.
 |---|---|
 | `src/main.almd`, `help.almd` | command dispatch, one function per command |
 | `src/grants.almd` | the `run` options: what a workload is given |
+| `src/docker.almd` | the words of `docker run` that are not grants: the ones every run already holds to, which change nothing, and the ones refused, each with its reason |
 | `src/reference.almd` | image names `[registry/]name[:tag][@digest]` |
 | `src/oci.almd` | OCI wire types, with their wire names |
 | `src/store.almd` | the local store, an OCI image layout |
@@ -107,6 +111,17 @@ about twice as slowly. CI builds the same way.
 - A workload starts with nothing. A new capability is a new grant on `run`,
   never a default.
 - Nothing an image says about itself opens anything. `[wants]` is displayed.
+- A workload takes a connection only at an address a `-p` names, held
+  exactly (a port published on every address admits any one of that
+  family). A network grant never opens listening, and a published port
+  never opens a way out. For an HTTP component nautra listens; any other
+  workload holds the socket itself (ADR-0007).
+- Where Docker has a word for a thing, that word with Docker's meaning is
+  nautra's only word for it, and nautra adds words only for what Docker
+  cannot say. A word never means something else here than it does there:
+  it is given Docker's meaning, accepted because what it asks for holds of
+  every run, or refused with the reason. Every such word that is not a
+  grant lives in `src/docker.almd` (ADR-0008).
 - No word reaches this machine, the networks around it or cloud metadata
   (`grants.NOT_PUBLIC`): not a granted name, not `*`, not `public`. Those
   addresses are reached only by a grant that writes them out, an address or

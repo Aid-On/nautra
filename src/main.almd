@@ -14,6 +14,7 @@ import self.authenticator
 import self.compose
 import self.credentials
 import self.declaration
+import self.docker
 import self.engine
 import self.grants
 import self.help
@@ -62,8 +63,8 @@ local fn kind_of(config: Value) -> String = match value.get_string(config, "os")
 local effect fn config_doc(store_dir: String, m: oci.Manifest) -> Value =
   (store.read_blob(store_dir, m.config.digest)? |> option.flat_map((data) => json.parse(bytes.to_string_lossy(data))?)) ?? value.object([])
 
-local effect fn pull_into(store_dir: String, r: reference.Reference) -> oci.Descriptor = {
-  eprintln("pulling ${reference.key(r)}")
+local effect fn pull_into(store_dir: String, r: reference.Reference, quiet: Bool) -> oci.Descriptor = {
+  if not quiet then eprintln("pulling ${reference.key(r)}")
   registry.pull(store_dir, r)!
 }
 
@@ -78,15 +79,21 @@ local effect fn is_file_word(text: String) -> Bool = {
 
 // Finds what `run` was pointed at: a .wasm file as it is, or an image from
 // the store, pulled first when it names a registry and is not stored yet.
-local effect fn locate(text: String) -> Target = {
+// `--pull always` fetches it whether it is stored or not, and `--pull never`
+// runs only what is stored; a name with no registry is never sent anywhere,
+// whichever is said.
+local effect fn locate(line: grants.RunLine) -> Target = {
+  let text = line.image
   if is_file_word(text)! then Target { path: text, name: path.basename(text), config: image.empty() } else {
     let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
     let store_dir = store.open()!
-    let stored = match store.resolve(store_dir, reference.key(r))! {
+    let kept = if line.pull == "always" and r.registry != "" then none else store.resolve(store_dir, reference.key(r))!
+    let stored = match kept {
       some(d) => d,
       none => {
         guard r.registry != "" else err("no image named ${reference.key(r)}: build it with `nautra build -t ${reference.key(r)}`, or name a registry to pull from")!
-        pull_into(store_dir, r)!
+        guard line.pull != "never" else err("no image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
+        pull_into(store_dir, r, line.quiet)!
       },
     }
     let manifest = store.read_manifest(store_dir, stored.digest)!
@@ -173,22 +180,55 @@ local effect fn compare_declared(line: grants.RunLine, surface: engine.Surface, 
 // `mode` says how the run relates to a record: "record" starts one,
 // "replay" and "resume" follow one, "" has none. `written` is the run line
 // a new record is headed with.
-local effect fn prepare(line: grants.RunLine, mode: String, written: List[String]) -> Value = {
-  for mount in line.grants.mounts {
+// The port an HTTP service has: the port of HTTP. A component exports a
+// handler and holds no socket, so the port is not one it could choose; it
+// is written on the line so that a published port reads the same way for
+// every workload, the port of this machine and then the workload's.
+let HTTP_PORT = 80
+
+// What a line's `-p` options are for the workload they were written for
+// (ADR-0008). For an HTTP service nautra listens on the one address and
+// hands it each request. Any other workload holds its own socket, so each
+// `-p` is an address it may listen on (ADR-0007): it binds the port of this
+// machine itself, and nothing stands between the two sides to map one port
+// to another.
+fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
+  if service then {
+    guard list.len(g.ports) <= 1 else err("an HTTP service is published on one address, and this line has ${list.len(g.ports)} -p options")
+    match list.first(g.ports) {
+      some(p) => {
+        guard p.guest == HTTP_PORT else err("this is an HTTP service, which nautra listens for and hands each request: its port is ${HTTP_PORT}, the port of HTTP, and ${grants.as_written(p)} names ${p.guest}. Write -p ${grants.port_of(p.host)}:${HTTP_PORT}")
+        { ...g, publish: p.host }
+      },
+      none => g,
+    }
+  } else {
+    let listen = g.ports |> list.map((p) => {
+      let here = grants.port_of(p.host)
+      guard p.guest == here else err("${grants.as_written(p)} would map port ${here} of this machine to port ${p.guest} of the workload. A workload that listens binds the port of this machine itself, and nothing maps one port to another yet: write -p ${p.guest}:${p.guest}, or have it listen on ${here}")
+      grants.listening_at(p.host)!
+    })!
+    { ...g, listen: listen }
+  }
+}
+
+local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[String]) -> Value = {
+  for mount in written_as.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
-  let target = locate(line.image)!
-  let argv = [target.name] + (if list.is_empty(line.args) then target.config.args else line.args)
+  let target = locate(written_as)!
+  let argv = [target.name] + (if list.is_empty(written_as.args) then target.config.args else written_as.args)
+  let surface = engine.inspect(target.path)!
+  // An HTTP service exports a handler instead of a `run`; it has to be told
+  // where to listen.
+  let service = surface.exports |> list.any((name) => string.starts_with(name, "wasi:http/handler") or string.starts_with(name, "wasi:http/incoming-handler"))
+  guard not service or not list.is_empty(written_as.grants.ports) else err("this is an HTTP service: publish it with -p, for example `nautra run -p 8080:${HTTP_PORT} ${written_as.image}`")!
+  let line = { ...written_as, grants: published(written_as.grants, service)! }
   let missing = image.ungranted(target.config, line.grants)
   if not list.is_empty(missing) then {
     eprintln("nautra: this image asks for grants this run does not give: ${list.join(missing, "  ")}")
   }
-  let surface = engine.inspect(target.path)!
   compare_declared(line, surface, target.config.env |> list.map((e) => e.name))!
-  // An HTTP service exports a handler instead of a `run`; it has to be told
-  // where to listen.
-  let service = surface.exports |> list.any((name) => string.starts_with(name, "wasi:http/handler") or string.starts_with(name, "wasi:http/incoming-handler"))
-  guard not service or line.grants.publish != "" else err("this is an HTTP service: publish it with -p PORT, for example `nautra run -p 8080 ${line.image}`")!
   // A replay sends nothing anywhere, so it needs no secret's value.
   let secrets = bind_secrets(line.grants.secrets, mode != "replay")!
   // Each --auth is given its scheme's meaning. A replay authenticates
@@ -346,7 +386,7 @@ fn written_line(args: List[String]) -> List[String] = {
   // of these options is kept as the value it is.
   for group in grants.option_groups(args) {
     let flag = list.first(group) ?? ""
-    let about_the_run = list.contains(["--record", "--name", "--run-id", "-d", "--detach", "--rm"], flag) or list.any(["--record=", "--name=", "--run-id="], (p) => string.starts_with(flag, p))
+    let about_the_run = list.contains(["--record", "--name", "--run-id", "-d", "--detach", "--rm", "--pull", "--cidfile"], flag) or list.any(["--record=", "--name=", "--run-id=", "--pull=", "--cidfile="], (p) => string.starts_with(flag, p))
     if not about_the_run then {
       kept = kept + group
     }
@@ -380,12 +420,18 @@ local effect fn start_detached(args: List[String], line: grants.RunLine, listens
   for mount in line.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
-  let target = locate(line.image)!
+  // As Docker has it: a file that is there already is somebody's, and is
+  // not written over.
+  guard line.cidfile == "" or not fs.exists(line.cidfile) else err("--cidfile ${line.cidfile} is there already: remove it, or name another file")!
+  let target = locate(line)!
   let id = runs.new_id()!
   let derived = "${string.strip_suffix(target.name, ".wasm") ?? target.name}-${string.take(id, 6)}"
   let name = if line.name != "" then line.name else if grants.is_run_name(derived) then derived else id
   guard not runs.is_name_taken(name)! else err("a run named '${name}' already exists: remove it with `nautra rm ${name}`, or pick another --name")!
   fs.mkdir_p(runs.dir(id)!)!
+  if line.cidfile != "" then {
+    fs.write_text(line.cidfile, id) |> result.map_err((e) => "cannot write --cidfile ${line.cidfile}: ${e}")!
+  }
   // The background process is given the line as it was written — a
   // composition file and all — less the options that ask for the background.
   let options = grants.option_count(args)
@@ -452,9 +498,11 @@ local effect fn start_again(text: String, again: Bool, grace_ms: Int) -> Int = {
   launch({ ...r, line: some(line) }, r.name)!
 }
 
+// A line is read in nautra's own words: what Docker spells otherwise is
+// rewritten first, and from here on nothing knows that it was (docker.almd).
 local effect fn cmd_run(args: List[String]) -> Int = match args {
   ["--resume", file] => follow_record(file, "resume")!,
-  _ => start_run(args)!,
+  _ => start_run(docker.run_words(args)!)!,
 }
 
 // A composition that publishes its tools: serves them as an MCP server until
@@ -534,8 +582,10 @@ local effect fn run_line(args: List[String]) -> Int = {
   let mode = if line.grants.record == "" then "" else "record"
   let written = written_line(args)
   // Where the run takes requests, for `ps` to show: the port a service is
-  // published on, or the one its file's [invoke] listens on.
-  let listens = if line.grants.publish != "" then line.grants.publish else match composed { some(c) => c.invoke, none => "" }
+  // published on, the ones the workload may listen on itself, or the one
+  // its file's [invoke] listens on.
+  let listens = if not list.is_empty(line.grants.ports) then line.grants.ports |> list.map((p) => p.host) |> list.join(",")
+    else match composed { some(c) => c.invoke, none => "" }
   if line.detach then start_detached(args, line, listens)!
   else if line.run_id == "" then run_here(line, composed, mode, written)!
   else {
@@ -1030,6 +1080,7 @@ local effect fn image_view(store_dir: String, r: reference.Reference, stored: oc
   let wants = (config.wants.mounts |> list.map((dir) => "-v <dir>:${dir}"))
     + (config.wants.net |> list.map((destination) => "--allow-net ${destination}"))
     + (config.wants.env |> list.map((name) => "-e ${name}"))
+    + ((config.wants.ports ?? []) |> list.map((port) => "-p ${port}:${port}"))
   View {
     lines: ["name      ${reference.key(r)}", "digest    ${stored.digest}", "wasm      ${layer.digest}"]
       + surface_lines(surface.kind, surface.size, surface.imports)
@@ -1053,7 +1104,7 @@ local effect fn image_view(store_dir: String, r: reference.Reference, stored: oc
       ("description", value.string(image.printable(about ?? ""))),
       ("args", texts(config.args)),
       ("env", value.object(config.env |> list.map((e) => (image.printable(e.name), value.string(image.printable(e.value)))))),
-      ("wants", value.object([("mounts", texts(config.wants.mounts)), ("net", texts(config.wants.net)), ("env", texts(config.wants.env))])),
+      ("wants", value.object([("mounts", texts(config.wants.mounts)), ("net", texts(config.wants.net)), ("env", texts(config.wants.env)), ("ports", texts(config.wants.ports ?? []))])),
     ]),
   }
 }
@@ -1130,7 +1181,7 @@ local effect fn cmd_rmi(args: List[String]) -> Int = {
 
 local effect fn cmd_pull(args: List[String]) -> Int = {
   let r = reference.parse(list.get(args, 0) |> option.to_result("pull needs an image")!)!
-  let stored = pull_into(store.open()!, r)!
+  let stored = pull_into(store.open()!, r, false)!
   println("${reference.key(r)}  ${stored.digest}")
   0
 }
@@ -1196,7 +1247,7 @@ local effect fn dispatch(args: List[String]) -> Int = {
   // `run` line it is looked for among the options only: after the image it
   // is the workload's.
   let asked = not string.starts_with(command, "__") and command != "help"
-    and (if command == "run" then grants.asks_for_help(rest) else list.contains(rest, "--help") or list.contains(rest, "-h"))
+    and (if command == "run" then grants.asks_for_help(docker.run_words(rest) ?? rest) else list.contains(rest, "--help") or list.contains(rest, "-h"))
   // The usage shown is the command's own, when it is a command.
   let (word, said) = if asked then ("help", [command] + (rest |> list.filter((a) => a != "--help" and a != "-h"))) else (command, rest)
   match word {

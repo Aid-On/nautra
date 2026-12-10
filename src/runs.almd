@@ -253,14 +253,17 @@ effect fn await_record(id: String) -> Unit = {
 }
 
 // The options of a `run` line as its background process should get them:
-// without the ones that ask for the background.
+// without the ones that ask for the background, and without the ones the
+// process that started it has already done — the image is pulled and the
+// id written down once, not again by the run itself.
 fn child_options(options: List[String]) -> List[String] = {
   var kept: List[String] = []
   // Option by option, each with its value: the `-d` of `-e -d` is a
   // variable's name and stays where it is.
   for group in grants.option_groups(options) {
     let flag = list.first(group) ?? ""
-    if not list.contains(["-d", "--detach", "--name"], flag) and not string.starts_with(flag, "--name=") then {
+    let done = list.contains(["-d", "--detach", "--name", "--pull", "--cidfile"], flag) or list.any(["--name=", "--pull=", "--cidfile="], (start) => string.starts_with(flag, start))
+    if not done then {
       kept = kept + group
     }
   }
@@ -268,7 +271,8 @@ fn child_options(options: List[String]) -> List[String] = {
 }
 
 test "the background process is started without the background options" {
-  assert_eq(child_options(["-d", "--name", "web", "-p", "8080"]), ["-p", "8080"])
+  assert_eq(child_options(["-d", "--name", "web", "-p", "8080:80"]), ["-p", "8080:80"])
+  assert_eq(child_options(["-d", "--pull", "always", "--cidfile=run.id", "-q", "-e", "A=1"]), ["-q", "-e", "A=1"])
   assert_eq(child_options(["--detach", "--name=web", "--rm", "-e", "A=1"]), ["--rm", "-e", "A=1"])
   assert_eq(child_options([]), [])
 }

@@ -134,7 +134,7 @@ def service_checks(n, wasm):
     """An HTTP component published with -p, requested, and stopped."""
     port = free_port()
     env = {"PATH": os.environ["PATH"], "HOME": str(n.home), "NAUTRA_HOME": str(n.home)}
-    server = subprocess.Popen([n.binary, "run", "-p", str(port), "--timeout", "5s", str(wasm("web"))], env=env, stderr=subprocess.PIPE, text=True)
+    server = subprocess.Popen([n.binary, "run", "-p", f"{port}:80", "--timeout", "5s", str(wasm("web"))], env=env, stderr=subprocess.PIPE, text=True)
     try:
         for _ in range(100):
             if fetch(f"http://127.0.0.1:{port}/ready")[0]:
@@ -619,7 +619,7 @@ def record_checks(n, project, env, asked, token):
     before = len(asked)
     check("an exchange in flight is not repeated", n("run", "--resume", flight, env=env, cwd=project), 3, err="in flight")
     expect("nothing was sent for it", len(asked) == before, f"{len(asked) - before} model call(s)")
-    check("a service cannot be recorded", n("run", "--record", project / "x.record", "-p", "8080", "-f", "agent.toml", cwd=project), 125, err="a run that ends")
+    check("a service cannot be recorded", n("run", "--record", project / "x.record", "-p", "8080:80", "-f", "agent.toml", cwd=project), 125, err="which a record cannot replay")
 
 
 def team_checks(n, wasm, project, env, port, tools):
@@ -1340,7 +1340,7 @@ mounts = ["ws:/work:ro"]
 def background_checks(n, wasm):
     """run -d, ps, logs, stop and rm: a run that outlives the command that started it."""
     port = free_port()
-    started = n("run", "-d", "--name", "web", "-p", port, wasm("web"))
+    started = n("run", "-d", "--name", "web", "-p", f"{port}:80", wasm("web"))
     check("run -d prints an id", started, 0)
     run_id = started[1].strip()
     expect("the id is twelve hex digits", len(run_id) == 12 and all(c in "0123456789abcdef" for c in run_id), repr(run_id))
@@ -1352,8 +1352,8 @@ def background_checks(n, wasm):
     check("ps lists a running run", n("ps"), 0, out="running")
     check("ps shows where it is published", n("ps"), 0, out=f"127.0.0.1:{port}")
     check("logs shows what it wrote", n("logs", "web"), 0, out=f"serving on http://127.0.0.1:{port}")
-    check("a name is used once", n("run", "-d", "--name", "web", "-p", free_port(), wasm("web")), 125, err="already exists")
-    check("a run that fails at once says so", n("run", "-d", "--name", "clash", "-p", port, wasm("web")), 125, err="ended at once")
+    check("a name is used once", n("run", "-d", "--name", "web", "-p", f"{free_port()}:80", wasm("web")), 125, err="already exists")
+    check("a run that fails at once says so", n("run", "-d", "--name", "clash", "-p", f"{port}:80", wasm("web")), 125, err="ended at once")
     check("a running run is not removed", n("rm", "web"), 125, err="is running")
     check("a run is found by the start of its id", n("stop", run_id[:6]), 0, out="web")
     expect("a stopped service no longer answers", fetch(f"http://127.0.0.1:{port}/")[0] == 0)
@@ -1721,7 +1721,7 @@ def lifecycle_checks(n, wasm):
     """What is done to a background run after it is started: listed for a
     script, inspected, signalled, waited for, started again, pruned."""
     port = free_port()
-    started = n("run", "-d", "--name", "svc", "-p", port, wasm("web"))
+    started = n("run", "-d", "--name", "svc", "-p", f"{port}:80", wasm("web"))
     check("a service starts in the background", started, 0)
     run_id = started[1].strip()
 
@@ -1741,7 +1741,7 @@ def lifecycle_checks(n, wasm):
     check("ps refuses what it does not know", n("ps", "--frob"), 125, err="ps has no option '--frob'")
     check("inspect shows a run", n("inspect", "svc"), 0, out=f"port      127.0.0.1:{port}")
     shown = json.loads(n("inspect", "--json", "svc")[1])
-    expect("inspect --json shows the line it was started with", shown["line"] == ["-p", str(port), str(wasm("web"))] and shown["status"] == "running", repr(shown))
+    expect("inspect --json shows the line it was started with", shown["line"] == ["-p", f"{port}:80", str(wasm("web"))] and shown["status"] == "running", repr(shown))
 
     check("restart stops a run and starts it again", n("restart", "svc"), 0, out="svc")
     expect("it answers again", answers())
@@ -2073,8 +2073,8 @@ def rust_example_checks(n, work, built, examples):
 
     notes, port = work / "notes-data", free_port()
     notes.mkdir()
-    check("Rust: an HTTP service is told apart from a command", n("run", wasm("notes-api")), 125, err="this is an HTTP service: publish it with -p PORT")
-    server = published(n, "run", "-p", port, "-v", f"{notes}:/data", wasm("notes-api"), port=port)
+    check("Rust: an HTTP service is told apart from a command", n("run", wasm("notes-api")), 125, err="this is an HTTP service: publish it with -p, for example `nautra run -p 8080:80 ")
+    server = published(n, "run", "-p", f"{port}:80", "-v", f"{notes}:/data", wasm("notes-api"), port=port)
     try:
         expect("Rust: a service with nothing kept yet", call(port, method="GET", path="/notes")[:2] == (200, ""))
         expect("Rust: a note is kept", call(port, "high water at 04:12", path="/notes")[:2] == (201, "noted; 1 in all\n"))
@@ -2087,7 +2087,7 @@ def rust_example_checks(n, work, built, examples):
     finally:
         stop(server)
     expect("Rust: the service's state is one file on the host", (notes / "notes.txt").read_text() == "high water at 04:12\nlow water at 10:47\n")
-    server = published(n, "run", "-p", port, "-v", f"{notes}:/data:ro", wasm("notes-api"), port=port)
+    server = published(n, "run", "-p", f"{port}:80", "-v", f"{notes}:/data:ro", wasm("notes-api"), port=port)
     try:
         expect("Rust: started again read-only, the service has its notes", call(port, method="GET", path="/notes")[:2] == (200, "high water at 04:12\nlow water at 10:47\n"))
         status, body, _ = call(port, "x", path="/notes")
@@ -2221,6 +2221,186 @@ def language_example_checks(n, work):
                 check(f"Go: {name}'s image says what it asks for", n("inspect", f"examples/{name}"), 0, out=f"asks for  {asks}")
 
 
+def redis(port, *words, typed=None):
+    """One command to a server that speaks the Redis protocol on this machine,
+    and its answer as the bytes that came back. `typed` sends a line as a
+    person would type it."""
+    sent = typed.encode() if typed is not None else b"*%d\r\n" % len(words) + b"".join(b"$%d\r\n%s\r\n" % (len(str(word).encode()), str(word).encode()) for word in words)
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as client:
+        client.sendall(sent)
+        client.settimeout(1)
+        answer = b""
+        try:
+            while not answer.endswith(b"\r\n") or answer.count(b"\r\n") < (2 if answer[:1] == b"$" and answer[:3] != b"$-1" else 1):
+                part = client.recv(65536)
+                if not part:
+                    break
+                answer += part
+        except socket.timeout:
+            pass
+        return answer.decode()
+
+
+def listen_checks(n, work):
+    """A port published for a workload that holds a socket itself (ADR-0007,
+    ADR-0008). The guest is examples/rust/kv-server, a key-value server that
+    speaks the Redis protocol. No Almide guest holds a socket, so where the Rust
+    examples were not built these are skipped, and said to be."""
+    built, examples = WASM / "rust", ROOT / "examples" / "rust"
+    if not (built / "kv-server.wasm").exists():
+        print("skip  a workload that listens (not built: bash scripts/build-examples.sh rust)")
+        return
+    wasm, data, port, other = built / "kv-server.wasm", work / "kv-server-data", free_port(), free_port()
+    data.mkdir()
+    here = f"127.0.0.1:{port}"
+
+    check("listen: with no grant there is nowhere to listen", n("run", wasm, here), 1, err=f"cannot listen on {here}: Permission denied")
+    check("listen: a workload that listens runs in the background", n("run", "-d", "--name", "kv", "-p", f"{port}:{port}", "-v", f"{data}:/data", wasm, here), 0)
+    for _ in range(100):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+    check("listen: ps shows where it listens", n("ps"), 0, out=here)
+    check("listen: it says so itself", n("logs", "kv"), 0, out=f"kv-server: listening on {here}; 0 keys from /data/kv.log")
+    expect("listen: a client's command is answered", redis(port, "SET", "port", "Hakodate") == "+OK\r\n" and redis(port, "GET", "port") == "$8\r\nHakodate\r\n", redis(port, "GET", "port"))
+    # Two clients with their connections open at once, one thread to serve them.
+    first, second = socket.create_connection(("127.0.0.1", port), timeout=5), socket.create_connection(("127.0.0.1", port), timeout=5)
+    try:
+        said = []
+        for client in (first, second, first, second):
+            client.sendall(b"INCR visits\r\n")
+            said.append(client.recv(100))
+        expect("listen: two clients at once are served in turn by one loop", said == [b":1\r\n", b":2\r\n", b":3\r\n", b":4\r\n"], repr(said))
+        first.sendall(b"*2\r\n$3\r\nGET\r\n$4\r\npo")
+        time.sleep(0.2)
+        first.sendall(b"rt\r\n")
+        expect("listen: a command that arrives in two pieces is one command", first.recv(100) == b"$8\r\nHakodate\r\n")
+    finally:
+        first.close()
+        second.close()
+    check("listen: the run is stopped like any other", n("stop", "kv"), 0, out="kv")
+    with socket.socket() as probe:
+        expect("listen: and its port is free again", probe.connect_ex(("127.0.0.1", port)) != 0)
+    check("listen: and started again", n("start", "kv"), 0, out="kv")
+    for _ in range(100):
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                break
+        time.sleep(0.05)
+    expect("listen: what it kept in its directory is there again", redis(port, "GET", "visits") == "$1\r\n4\r\n" and "2 keys from /data/kv.log" in n("logs", "kv")[1], redis(port, "GET", "visits") + n("logs", "kv")[1])
+    check("listen: the run is removed", n("rm", "-f", "kv"), 0)
+
+    server = published(n, "run", "-p", f"{port}:{port}", "-v", f"{data}:/data:ro", wasm, here, port=port)
+    try:
+        expect("listen: given its directory read-only, it answers", redis(port, "GET", "port") == "$8\r\nHakodate\r\n")
+        expect("listen: and keeps nothing new", redis(port, "SET", "port", "Otaru").startswith("-ERR /data is read-only") and redis(port, "GET", "port") == "$8\r\nHakodate\r\n", redis(port, "SET", "port", "Otaru"))
+    finally:
+        stop(server)
+
+    # What the grant holds: the address and the port it names, and nothing else.
+    check("listen: every address is not this machine's alone", n("run", "-p", f"{port}:{port}", wasm, f"0.0.0.0:{port}"), 1,
+        err=f"nautra: the workload asked to listen on 0.0.0.0:{port}, and this run publishes the port on {here}: have it bind 127.0.0.1, or publish it with -p 0.0.0.0:{port}:{port}")
+    check("listen: another port is not the one granted", n("run", "-p", f"{port}:{port}", wasm, f"127.0.0.1:{other}"), 1,
+        err=f"nautra: the workload asked to listen on 127.0.0.1:{other}, which this run does not let it: publish the port with -p {other}:{other}")
+    audit = work / "listen.jsonl"
+    server = published(n, "run", "-p", f"0.0.0.0:{port}:{port}", "--audit", audit, wasm, here, port=port)
+    try:
+        expect("listen: a grant of every address lets it bind one of them", redis(port, typed="PING\r\n") == "+PONG\r\n")
+    finally:
+        stop(server)
+    expect("listen: the bind, the listen and each connection are on record",
+        decided(audit, "socket", "allow", use="TcpBind", port=port) and decided(audit, "socket", "allow", use="TcpListen", port=port) and decided(audit, "socket", "allow", use="TcpAccept", address="127.0.0.1"), audit.read_text())
+    open_port, reach_audit = listener(), work / "listen-reach.jsonl"
+    code, out, _ = n("run", "-p", f"{port}:{port}", "--audit", reach_audit, built / "reach.wasm", f"127.0.0.1:{open_port}")
+    expect("listen: a run that may listen may still go nowhere", code == 0 and f"{'127.0.0.1:' + str(open_port):<20} refused (" in out and decided(reach_audit, "socket", "deny", port=open_port), out)
+
+    # The line is read before anything runs.
+    check("listen: a name is not an address to bind", n("run", "-p", f"localhost:{port}:{port}", wasm), 125, err="'localhost', which is not an address")
+    check("listen: one port is not mapped to another", n("run", "-p", f"{other}:{port}", wasm), 125, err=f"nothing maps one port to another yet: write -p {port}:{port}, or have it listen on {other}")
+    check("listen: one port alone is not read as anything", n("run", "-p", port, wasm), 125, err=f"'-p {port}' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p {port}:{port}")
+    check("listen: the old word for it is gone", n("run", "--allow-listen", port, wasm), 125, err="unknown option '--allow-listen'")
+    check("listen: connections from outside are not in a record", n("run", "--record", work / "listen-record.jsonl", "-p", f"{port}:{port}", wasm), 125, err="which a record cannot replay")
+    check("listen: an HTTP service has the port of HTTP", n("run", "-p", f"{port}:{port}", built / "notes-api.wasm"), 125, err=f"its port is 80, the port of HTTP, and -p {here}:{port} names {port}. Write -p {port}:80")
+    check("listen: which is not a port this workload has", n("run", "-p", f"{port}:80", wasm), 125, err=f"-p {here}:80 would map port {port} of this machine to port 80 of the workload")
+    check("listen: an image that declares no listening is told the run is wider", n("run", "-p", f"{port}:{port}", WASM / "declared.wasm"), 1, err=f"this run grants more than the image declares: -p {here}:{port}")
+
+    # In a composition file, and in what an image asks for.
+    file = work / "listen.toml"
+    file.write_text(f'[agent]\nimage = "{wasm}"\nargs = ["{here}"]\npublish = ["{port}:{port}"]\n')
+    server = published(n, "run", "-f", file, port=port)
+    try:
+        expect("listen: a composition file names the ports its workload is published on", redis(port, typed="PING\r\n") == "+PONG\r\n")
+    finally:
+        stop(server)
+    file.write_text(f'[agent]\nimage = "{wasm}"\n[tools.t]\nimage = "{WASM / "upper.wasm"}"\npublish = "{port}:{port}"\n')
+    check("listen: a tool is a call that ends, and has no port", n("run", "-f", file), 125, err="unknown key 'publish' in [tools.t]")
+    file.write_text(f'[agent]\nimage = "{wasm}"\npublish = "{port}:{port}"\n[invoke]\nlisten = "{other}"\n')
+    check("listen: a workload run once for each request does not stay to listen", n("run", "-f", file), 125, err="A file has one or the other")
+    file.write_text(f'[agent]\nimage = "{wasm}"\nlisten = ["{port}"]\n')
+    check("listen: a file has one word for a port too", n("run", "-f", file), 125, err="unknown key 'listen' in [agent]")
+    check("listen: the example builds as an image", n("build", "-t", "examples/kv-server", examples / "kv-server"), 0, out="examples/kv-server:latest")
+    check("listen: its image says what it asks for", n("inspect", "examples/kv-server"), 0, out="asks for  -v <dir>:/data, -p 6379:6379")
+    check("listen: and a run that gives it nothing is told", n("run", "examples/kv-server"), 1, err="this image asks for grants this run does not give: -v <dir>:/data  -p 6379:6379")
+    shown = json.loads(n("inspect", "--json", "examples/kv-server")[1])
+    expect("listen: inspect --json has what it asks for", shown["wants"]["ports"] == ["6379"], repr(shown.get("wants")))
+
+
+def docker_line_checks(n, wasm, work):
+    """The run line is Docker's where Docker has the word (ADR-0008): its
+    spellings are read, an option that asks for what every run here already
+    is changes nothing, and one that asks for more is refused with the
+    reason."""
+    hello = wasm("hello")
+    check("docker: one-letter options go together", n("run", "-it", hello, stdin=""), 0, out="hello, world")
+    check("docker: in either order, with others", n("run", "--rm", "-ti", "-m64m", hello, stdin=""), 0, out="hello, world")
+    check("docker: a letter that is no option is refused as written", n("run", "-ix", hello), 125, err="unknown option '-ix'")
+    check("docker: after the image a word is the workload's", n("run", hello, "-it", "--privileged"), 0, out="-it")
+    check("docker: an option's value is never read as an option", n("run", "-e", "-t", hello), 0, out="hello, world")
+    check("docker: a switch may say true or false", n("run", "--detach=false", "--rm=true", "--tty=false", hello), 0, out="hello, world")
+    check("docker: and nothing else", n("run", "--rm=maybe", hello), 125, err="--rm is given or not")
+    check("docker: -h with a value is a host name, which a workload has none of", n("run", "-h", "box", hello), 0, out="hello, world")
+    check("docker: -h alone still asks for the usage", n("run", "-h"), 0, out="Usage: nautra run")
+
+    held = ["-t", "--init", "--read-only", "--cap-drop", "ALL", "--user", "1000:1000", "--hostname", "box", "--network", "none", "--security-opt", "no-new-privileges",
+        "--platform", "wasi/wasm", "--runtime", "io.containerd.wasmtime.v1", "--restart", "no", "--pids-limit", "8", "--ipc=none", "--expose", "80"]
+    check("docker: what every run already is changes nothing", n("run", "--rm", *held, hello), 0, out="hello, world")
+    for line, why in [
+        (["--privileged"], "there is nothing of the machine to add to it"),
+        (["--cap-add", "NET_ADMIN"], "there is nothing of the machine to add to it"),
+        (["--network", "host"], "--network host: a workload has no network of its own to join"),
+        (["--platform", "linux/amd64"], "--platform linux/amd64: nautra runs WebAssembly"),
+        (["--runtime", "runc"], "--runtime runc: nautra runs a workload on Wasmtime"),
+        (["--security-opt", "seccomp=unconfined"], "there is nothing to lift"),
+        (["--pid", "host"], "--pid host has nothing to join"),
+        (["--cpus", "2"], "unknown option '--cpus': nautra holds no share of a processor; --fuel N is a ceiling on executed instructions"),
+        (["--memory-swap", "1g"], "-m SIZE is its ceiling"),
+        (["--restart", "always"], "--restart always: nothing restarts a run yet"),
+        (["-w", "/data"], "unknown option '-w': a workload has no directory of its own to start in"),
+        (["--entrypoint", "sh"], "which is its own entry point"),
+        (["--label", "tier=web"], "a run carries no labels yet"),
+        (["--tmpfs", "/tmp"], "nothing else is mounted"),
+        (["--add-host", "db:10.0.0.5"], "name each destination it may reach with --allow-net HOST:PORT"),
+    ]:
+        check(f"docker: {' '.join(line)} is refused, and says why", n("run", *line, hello), 125, err=why)
+
+    check("docker: --mount type=bind is -v", n("run", "--mount", f"type=bind,source={work / 'no-such-dir'},target=/data,readonly", hello), 125, err=f"cannot mount '{work / 'no-such-dir'}': it is not a directory")
+    check("docker: nautra keeps no volumes to mount", n("run", "--mount", "type=volume,source=data,target=/data", hello), 125, err="only a directory of this machine is mounted (type=bind)")
+    check("docker: a mount names both sides", n("run", "--mount=type=bind,target=/data", hello), 125, err="a bind mount names both sides")
+
+    check("docker: a foreground run is named when it is to leave nothing", n("run", "--rm", "--name", "once", hello), 0, out="hello, world")
+    check("docker: and not when it would have to stay", n("run", "--name", "once", hello), 125, err="a foreground run leaves nothing behind: add -d")
+    check("docker: --pull never runs what is here", n("run", "--pull", "never", "-q", hello), 0, out="hello, world")
+    check("docker: and fetches nothing that is not", n("run", "--pull", "never", "registry.invalid/acme/app:1"), 125, err="no image named registry.invalid/acme/app:1 is stored, and --pull never says not to fetch it")
+    check("docker: --pull is always, missing or never", n("run", "--pull", "sometimes", hello), 125, err="--pull sometimes")
+    cid = work / "run.cid"
+    code, out, _ = n("run", "-d", "--name", "cid", "--cidfile", cid, wasm("spin"))
+    expect("docker: --cidfile is where a background run's id is written", code == 0 and cid.exists() and cid.read_text() == out.strip(), out)
+    check("docker: and a file that is there is not written over", n("run", "-d", "--cidfile", cid, wasm("spin")), 125, err="is there already")
+    check("docker: a foreground run has no id to write", n("run", "--cidfile", work / "other.cid", hello), 125, err="a foreground run has none: add -d")
+    n("rm", "-f", "cid")
+
+
 def run_checks(n, work):
     wasm = lambda name: WASM / f"{name}.wasm"
     documentation_checks(n)
@@ -2239,9 +2419,9 @@ def run_checks(n, work):
     check("run a module file", n("run", wasm("hello"), "tide"), 0, out="hello, tide")
     check("run a WASI 0.2 component", n("run", WASM / "motd.component.wasm"), 0, out="the tide is in")
     check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
-    check("unknown option is refused", n("run", "--privileged", wasm("hello")), 125, err="unknown option")
-    check("an option of the container tools is answered with what there is", n("run", "-it", wasm("hello")), 125, err="-i gives it this terminal's stdin")
-    check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="published with -p PORT")
+    check("unknown option is refused", n("run", "--frob", wasm("hello")), 125, err="unknown option '--frob'")
+    docker_line_checks(Nautra(n.binary, work / "home-docker"), wasm, work)
+    check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="an image exposes no ports to publish; name the port with -p")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")
 
     # Environment: empty unless granted; the host's variables do not leak.
@@ -2332,8 +2512,14 @@ def run_checks(n, work):
 
     # HTTP in: a service is published where -p says, and nowhere otherwise.
     check("a service needs -p", n("run", wasm("web")), 125, err="publish it with -p")
-    check("-p needs a service", n("run", "-p", free_port(), wasm("hello")), 125, err="no HTTP handler")
-    check("-p takes one port, not a mapping", n("run", "-p", "8080:80", wasm("web")), 125, err="no port of its own")
+    check("-p names both sides of a port: one alone is not read as anything", n("run", "-p", "8080", wasm("web")), 125, err="'-p 8080' names one port, and a published port has two sides, the port of this machine and then the workload's own: write -p 8080:8080")
+    check("an address does not make it two", n("run", "-p", "0.0.0.0:8080", wasm("web")), 125, err="write -p 0.0.0.0:8080:8080")
+    check("an HTTP service's own port is the port of HTTP", n("run", "-p", "8080:8080", wasm("web")), 125, err="its port is 80, the port of HTTP, and -p 127.0.0.1:8080:8080 names 8080. Write -p 8080:80")
+    check("an HTTP service is published on one address", n("run", "-p", "8080:80", "-p", "8081:80", wasm("web")), 125, err="this line has 2 -p options")
+    check("a port is published over TCP", n("run", "-p", "5353:53/udp", wasm("hello")), 125, err="publishes over udp, and a port is published over TCP only")
+    check("a port is one port", n("run", "-p", "8000-8010:8000-8010", wasm("hello")), 125, err="names a range of ports")
+    shared = free_port()
+    check("a workload that never listens is not stopped by a port it may listen on", n("run", "-p", f"{shared}:{shared}", wasm("hello")), 0, out="hello")
     service_checks(n, wasm)
     shared_engine_checks(n, wasm, work)
     invoke_without_deadline_checks(n, wasm, work)
@@ -2355,6 +2541,7 @@ def run_checks(n, work):
     store_checks(Nautra(n.binary, work / "home-store"), wasm)
     login_checks(Nautra(n.binary, work / "home-logins"), work)
     language_example_checks(Nautra(n.binary, work / "home-examples"), work)
+    listen_checks(Nautra(n.binary, work / "home-listen"), work)
 
     # Images: build, name, inspect, remove.
     (work / "files.wasm").write_bytes(wasm("files").read_bytes())
