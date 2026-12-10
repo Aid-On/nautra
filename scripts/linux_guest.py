@@ -70,8 +70,12 @@ def registry():
     manifest = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "config": add(json.dumps(config).encode(), "application/vnd.oci.image.config.v1+json"), "layers": layers}
     entry = add(json.dumps(manifest).encode(), manifest["mediaType"]) | {"platform": {"os": "linux", "architecture": "arm64"}}
     served["v1"] = ("application/vnd.oci.image.index.v1+json", json.dumps({"schemaVersion": 2, "manifests": [entry]}).encode())
-    broken = manifest | {"layers": base["layers"] + [add(b"\x28\xb5\x2f\xfdxxxx", gz)]}
-    served["zstd"] = (manifest["mediaType"], json.dumps(broken).encode())
+    zst = "application/vnd.oci.image.layer.v1.tar+zstd"
+    packed = [subprocess.run(["zstd", "-q", "-c", "-19", "--check"], input=gzip.decompress(data), check=True, capture_output=True).stdout for data in made]
+    cut = bytearray(packed[1])
+    cut[len(cut) // 2] ^= 64
+    for tag, last in (("zstd", packed), ("damaged", [packed[0], bytes(cut)])):
+        served[tag] = (manifest["mediaType"], json.dumps(manifest | {"layers": base["layers"] + [add(data, zst) for data in last]}).encode())
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
@@ -200,12 +204,15 @@ s = os.stat("/t/owned"); print(s.st_uid, s.st_gid, oct(s.st_mode & 0o7777), os.p
 code, out, err, _ = run("--secret", "API_KEY@api.test", f"{made}:v1", look)
 expect("an image's entry point, user, directory and environment are used", out.split("\n")[0] == "/made/here 4321 4322 [4322, 4400] /home/app yes nautra", (code, out, err))
 expect("its layers are laid over one another", out.split("\n")[1:3] == ["[None, 'lower', None, 'upper', 'through', 'lower', 'file', 'climbed'] True True", "4321 4322 0o4750 False"], (code, out, err))
+same = out
 code, out, err, _ = run(f"{made}:v1")
 expect("with no words it runs its own command", (code, out) == (0, "its own command\n"), (code, out, err))
 code, out, err, _ = run("--pull", "never", f"{made}:v2")
 expect("--pull never fetches nothing", code != 0 and "--pull never" in err, (code, err))
-code, out, err, _ = run(f"{made}:zstd")
-expect("a layer that cannot be unpacked is said, and leaves no disk", code != 0 and "zstd" in err and not [p for p in (home / "cache/linux").iterdir() if ".tmp-" in p.name], (code, err))
+code, out, err, _ = run("--secret", "API_KEY@api.test", f"{made}:zstd", look)
+expect("layers compressed with zstd make the same image", out == same, (code, out, err))
+code, out, err, _ = run(f"{made}:damaged")
+expect("a layer that cannot be unpacked is said, and leaves nothing behind", code != 0 and "cannot unpack" in err and "zstd" in err and not [p for p in (home / "cache/linux").iterdir() if ".tmp-" in p.name], (code, err))
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
 expect("without --linux a stored Linux image says what to add", going.returncode != 0 and "--linux" in going.stderr, going.stderr)
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")

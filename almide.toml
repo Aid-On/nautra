@@ -37,6 +37,9 @@ porta_sandbox = { git = "https://github.com/almide/porta", branch = "develop", s
 # AWS Signature Version 4, in pure Almide: the signing behind the `sigv4`
 # scheme of --auth (ADR-0004, src/auth_sigv4.almd).
 sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
+# Zstandard in pure Almide, for an image's layers compressed with it
+# (ADR-0010, src/linux.almd).
+zstd = { git = "https://github.com/almide/zstd", tag = "v0.1.0" }
 
 # Almide builds a dependency from outside github.com/almide only when its
 # owner is named here.

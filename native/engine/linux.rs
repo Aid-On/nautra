@@ -85,9 +85,9 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     let runner = text("runner");
     let mut command = std::process::Command::new(&runner);
     command.args(["exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
-    command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
+    command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/plain:ro", text("plain")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
     command.args(["--", "/nautra/bin/nautra-guest", "unpack"]);
-    command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/layers/{layer}")));
+    command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/{layer}")));
     let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start unkernel-rs ({runner}): {error}"))?;
     if ended.status.success() {
         return Ok(json!({ "exit_code": 0 }));
