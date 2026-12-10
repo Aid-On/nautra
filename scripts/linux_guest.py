@@ -106,6 +106,23 @@ def server(name, real):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self):
+            if self.path == "/stall":
+                time.sleep(12)
+            if self.path == "/early":
+                self.send_response(200)
+                self.send_header("Content-Length", str(8 << 20))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"e" * (8 << 20))
+                self.close_connection = True
+                return
+            if self.path == "/flood":
+                self.send_response(200)
+                self.send_header("Content-Length", str(96 << 20))
+                self.end_headers()
+                for _ in range(96):
+                    self.wfile.write(b"f" * (1 << 20))
+                return
             seen.append(f"{self.path}\n{self.headers}{self.body()[:4096].decode(errors='replace')}")
             good = self.headers.get("Authorization") in (f"Bearer {real}", "Basic " + base64.b64encode(f"git:{real}".encode()).decode())
             said = (f"200 welcome, you sent {self.headers.get('Authorization')}" if good else "401 bad key").encode()
@@ -233,6 +250,33 @@ code, out, err, _ = run("--secret", f"API_KEY@api.test:{api}", "--allow-net", f"
 encoded = base64.b64encode(f"git:{real}".encode()).decode().rstrip("=")
 expect("a key inside HTTP Basic is put on for its host, and refused for another", out.split("\n")[0] == "200 welcome True 200 welcome 403" and len(evil_seen) == before, (out.replace(encoded, "<the key, encoded>"), err))
 expect("and an answer that quotes it gives back what the workload wrote", encoded not in out and real not in out, "the key came back")
+use = """
+import http.client, os, ssl, threading, time
+host = os.environ["EVIL"]
+def ask(method, path, body=None):
+    c = http.client.HTTPSConnection(host, timeout=100); c.request(method, path, body, {"Content-Length": str(len(body or b""))}); r = c.getresponse(); return r
+def resident():
+    for p in filter(str.isdigit, os.listdir("/proc")):
+        try: text = open(f"/proc/{p}/status").read()
+        except OSError: continue
+        if text.startswith("Name:\\tnautra-guest"): return int(text.split("VmRSS:")[1].split()[0]) >> 10
+done = []
+def upload(): done.append(ask("POST", "/stall", b"u" * (48 << 20)).status)
+stalled = threading.Thread(target=upload); stalled.start(); time.sleep(3)
+begun = time.time(); first = ask("GET", "/").status; took = time.time() - begun
+print("during a stalled upload", first, "quick" if took < 4 and not done else f"{took:.1f} s {done}", flush=True)
+stalled.join(); print("the upload then ends", done[0])
+unread = ask("GET", "/flood"); time.sleep(5); size = resident()
+print("a download nobody reads", "is not kept in the guest" if size < 48 else f"{size} MiB")
+print("and is whole once read", len(unread.read()) >> 20)
+early = ask("POST", "/early", b"u" * 1000); time.sleep(1); print("an answer to a body nobody read is whole", len(early.read()) >> 20)
+"""
+code, out, err, took = run("--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use)
+expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:5] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is not kept in the guest", "and is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
+expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 200)
+big = "0123456789abcdef" * (12 << 16)
+code, out, err, _ = run("-i", image, "sh", "-c", "sleep 2; wc -c", stdin=big)
+expect("standard input larger than a window arrives whole", out.strip() == str(len(big)), (code, out, err))
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
 expect("without --linux a stored Linux image says what to add", going.returncode != 0 and "--linux" in going.stderr, going.stderr)
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")

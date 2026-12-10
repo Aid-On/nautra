@@ -42,6 +42,12 @@ a Wasm workload's requests go. Grants, secrets, `--auth`, the ranges a name
 may not lead into, the scrubbed answer and the audit record are that code and
 no other.
 
+The pipe is one, and the connections are many. Each way of each connection,
+and the standard input, has a window of 256 KiB: its sender stops there until
+the other end says it has taken some. Neither end ever waits on one connection
+before reading the next message, so a server that stops reading holds up its
+own upload and nothing else. A helper that sends past its window ends the run.
+
 Nothing in the guest is trusted. A workload that takes `nautra-guest` over
 can name a destination and send bytes to it, which is what it could do
 already; it can also say what its own output and exit code were.
