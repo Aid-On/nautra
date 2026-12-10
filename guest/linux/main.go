@@ -20,11 +20,11 @@ import (
 const root = "/data/rootfs"
 
 type config struct {
-	CA     string      `json:"ca"`
-	Env    [][2]string `json:"env"`
-	Args   []string    `json:"args"`
-	Ports  []int       `json:"ports"`
-	Stdin  bool        `json:"stdin"`
+	CA  string      `json:"ca"`
+	Env [][2]string `json:"env"`
+	program
+	Ports  []int `json:"ports"`
+	Stdin  bool  `json:"stdin"`
 	Mounts []struct {
 		From string `json:"from"`
 		To   string `json:"to"`
@@ -41,6 +41,16 @@ var (
 )
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == "unpack" {
+		if err := unpack(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "nautra-guest:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) == 3 && os.Args[1] == "start" {
+		os.Exit(start(os.Args[2]))
+	}
 	link = newLink(os.Stdin, os.Stdout)
 	f, err := link.Recv()
 	var c config
@@ -79,9 +89,9 @@ func run(c config) int {
 			f.Close()
 		}
 	}
-	cmd := &exec.Cmd{Path: "/bin/sh", Args: append([]string{"sh", "-c", `exec "$@"`, "sh"}, c.Args...), Dir: "/"}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: root}
-	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"}
+	what, _ := json.Marshal(c.program)
+	cmd := exec.Command("/proc/self/exe", "start", string(what))
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, n := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"} {
 		cmd.Env = append(cmd.Env, n+"="+bundle)
 	}
@@ -101,6 +111,9 @@ func run(c config) int {
 		var e *exec.ExitError
 		if errors.As(err, &e) {
 			code = e.ExitCode()
+			if by, ok := e.Sys().(syscall.WaitStatus); ok && by.Signaled() {
+				code = 128 + int(by.Signal())
+			}
 		} else {
 			link.Send(Stderr, 0, []byte("nautra-guest: "+err.Error()+"\n"))
 		}
@@ -115,8 +128,9 @@ func prepare(c config) (err error) {
 	if rootDir, err = os.OpenRoot(root); err != nil {
 		return err
 	}
-	rootDir.Mkdir("proc", 0o755)
-	rootDir.Mkdir("dev", 0o755)
+	for _, dir := range []string{"proc", "dev", "etc"} {
+		rootDir.Mkdir(dir, 0o755)
+	}
 	if err := syscall.Mount("proc", root+"/proc", "proc", 0, ""); err != nil {
 		return err
 	}

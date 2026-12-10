@@ -102,7 +102,7 @@ type Grants = {
   record: String,
   // Refuse to run wider than the image's declaration (ADR-0005).
   declared_only: Bool,
-  // The target is the disk of a Linux image, run on a Linux kernel in Wasm
+  // The target is a Linux image, or its disk, run on a Linux kernel in Wasm
   // (ADR-0010).
   linux: Bool,
 }
@@ -533,7 +533,6 @@ fn parse_run(args: List[String]) -> RunLine! = {
 // What a run of a Linux image cannot be given yet, said before it starts.
 fn fits_linux(line: RunLine) -> Unit! = {
   let g = line.grants
-  guard not list.is_empty(line.args) else err("--linux: name the command to run after the disk")
   guard list.is_empty(g.ports) else err("--linux: a port of a Linux image cannot be published yet")
   guard g.fuel == 0 else err("--linux: --fuel counts a Wasm workload's work, and a Linux image has none to count; use --timeout")
   guard g.record == "" else err("--linux: a run of a Linux image cannot be recorded yet")
@@ -555,7 +554,7 @@ test "a Linux image takes its command from the line, and not what it cannot have
   assert_eq(line.args, ["sh", "-c", "id"])
   assert_eq(fits_linux(line), ok(()))
   assert_eq(list.sort(reached_ports(line.grants)), [443, 8443])
-  for refused in [["--linux", "./a.disk"], ["--linux", "-p", "80:80", "./a.disk", "sh"], ["--linux", "--fuel", "9", "./a.disk", "sh"], ["--linux", "--record", "r", "./a.disk", "sh"], ["--linux", "--declared-only", "./a.disk", "sh"]] {
+  for refused in [["--linux", "-p", "80:80", "./a.disk", "sh"], ["--linux", "--fuel", "9", "./a.disk", "sh"], ["--linux", "--record", "r", "./a.disk", "sh"], ["--linux", "--declared-only", "./a.disk", "sh"]] {
     assert(result.is_err(fits_linux(parse_run(refused)!)))
   }
   assert(not nothing().linux)

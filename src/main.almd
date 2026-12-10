@@ -19,6 +19,7 @@ import self.engine
 import self.grants
 import self.help
 import self.image
+import self.linux
 import self.native
 import self.oci
 import self.reference
@@ -63,9 +64,9 @@ local fn kind_of(config: Value) -> String = match value.get_string(config, "os")
 local effect fn config_doc(store_dir: String, m: oci.Manifest) -> Value =
   (store.read_blob(store_dir, m.config.digest)? |> option.flat_map((data) => json.parse(bytes.to_string_lossy(data))?)) ?? value.object([])
 
-local effect fn pull_into(store_dir: String, r: reference.Reference, quiet: Bool) -> oci.Descriptor = {
+local effect fn pull_into(store_dir: String, r: reference.Reference, wanted: String, quiet: Bool) -> oci.Descriptor = {
   if not quiet then eprintln("pulling ${reference.key(r)}")
-  registry.pull(store_dir, r)!
+  registry.pull(store_dir, r, wanted)!
 }
 
 // Whether a word names a file here rather than an image: one written as a
@@ -124,11 +125,11 @@ local effect fn locate(line: grants.RunLine) -> Target = {
       none => {
         guard r.registry != "" else err("no image named ${reference.key(r)}: build it with `nautra build -t ${reference.key(r)}`, or name a registry to pull from")!
         guard line.pull != "never" else err("no image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
-        pull_into(store_dir, r, line.quiet)!
+        pull_into(store_dir, r, "wasm", line.quiet)!
       },
     }
     let manifest = store.read_manifest(store_dir, stored.digest)!
-    let layer = oci.wasm_layer(manifest) |> option.to_result("${reference.key(r)} has no WebAssembly layer to run")!
+    let layer = oci.wasm_layer(manifest) |> option.to_result(if oci.is_linux(manifest) then "${reference.key(r)} is stored as a Linux image: run it with --linux" else "${reference.key(r)} has no WebAssembly layer to run")!
     // Reading the blob checks it against its digest before it is run.
     let _ = store.read_blob(store_dir, layer.digest)!
     Target {
@@ -243,17 +244,50 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
   }
 }
 
-// A run of a Linux image (ADR-0010). Its target is a disk file, so nothing
-// of it is read here; its secrets and credentials are bound as any run's.
+// The disk and the start of a Linux image. A path is a disk as it is; any
+// other word is an image, pulled for the architecture the guest has when it
+// is not stored. A name stored as a WebAssembly image is pulled again, as
+// Docker does for another platform.
+local effect fn locate_linux(line: grants.RunLine) -> (String, linux.Launch) = {
+  let text = line.image
+  if is_file_word(text)! then {
+    guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
+    (text, linux.Launch { args: line.args, env: [], user: "", workdir: "" })
+  } else {
+    let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
+    let store_dir = store.open()!
+    let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
+    let kept = match found {
+      some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
+      none => none,
+    }
+    let stored = match kept {
+      some(d) => d,
+      none => {
+        guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
+        guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
+        pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
+      },
+    }
+    let manifest = store.read_manifest(store_dir, stored.digest)!
+    let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
+    (linux.disk(store_dir, stored.digest, manifest, reference.key(r), line.quiet)!, launch)
+  }
+}
+
+// A run of a Linux image (ADR-0010). Its secrets and credentials are bound
+// as any run's, before anything is fetched for it.
 local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   grants.fits_linux(line)!
-  guard is_file_word(line.image)! else err("--linux: '${line.image}' is not a disk file: write its path")!
-  let helper = env.get("NAUTRA_LINUX_HELPER") |> option.to_result("--linux: set NAUTRA_LINUX_HELPER to the directory that holds nautra-guest (scripts/build-linux-guest.sh)")!
+  let runner = linux.runner()!
   let (secrets, auths) = credentials(line, true)!
-  let env_pairs = held_env(image.empty(), line.grants, secrets)!
-  value.merge(engine.request(line.image, [path.basename(line.image)] + line.args, env_pairs, line.grants, secrets, auths), value.object([("linux", value.object([
-    ("runner", value.string(env.get("NAUTRA_LINUX_RUNNER") ?? "unkernel-rs")),
-    ("helper", value.string(helper)),
+  let (disk, launch) = locate_linux(line)!
+  let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
+  value.merge(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths), value.object([("linux", value.object([
+    ("runner", value.string(runner.program)),
+    ("helper", value.string(runner.helper)),
+    ("user", value.string(launch.user)),
+    ("workdir", value.string(launch.workdir)),
     ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
   ]))]))
 }
@@ -1037,9 +1071,10 @@ local effect fn compiled_size() -> Int = {
 
 local effect fn forget_compiled() -> Int = {
   let freed = compiled_size()!
-  let dir = store.compiled_dir()!
-  if dir != "" and fs.is_dir(dir) then {
-    fs.remove_all(dir)!
+  for dir in [store.compiled_dir()!, linux.disks()!] {
+    if dir != "" and fs.is_dir(dir) then {
+      fs.remove_all(dir)!
+    }
   }
   freed
 }
@@ -1537,7 +1572,8 @@ local fn only_wasm(w: Words) -> Unit! = match valued(w, ["--platform"]) {
 // new, and its name. With -q, the name alone.
 local effect fn cmd_pull(args: List[String]) -> Int = {
   let w = words(args, ["-q", "--quiet"], ["--platform"], "pull")!
-  only_wasm(w)!
+  let as_linux = valued(w, ["--platform"]) == some("linux/${linux.ARCHITECTURE}")
+  if not as_linux then only_wasm(w)!
   let r = match w.names {
     [one] => reference.parse(one)!,
     _ => err("pull takes one image")!,
@@ -1545,7 +1581,7 @@ local effect fn cmd_pull(args: List[String]) -> Int = {
   let quiet = has(w, ["-q", "--quiet"])
   let store_dir = store.open()!
   let before = store.resolve(store_dir, reference.key(r))! |> option.map((d) => d.digest)
-  let stored = pull_into(store_dir, r, quiet)!
+  let stored = pull_into(store_dir, r, if as_linux then linux.ARCHITECTURE else "wasm", quiet)!
   if not quiet then {
     println("Digest: ${stored.digest}")
     println(if before == some(stored.digest) then "Status: Image is up to date for ${reference.key(r)}" else "Status: Downloaded newer image for ${reference.key(r)}")

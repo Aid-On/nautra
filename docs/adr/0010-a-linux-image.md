@@ -10,7 +10,7 @@ what it adds to a Wasm workload: a bound on what is reached, and keys that
 are used without being held.
 
 ```text
-nautra run --linux --secret API_KEY@api.example.com ./python.disk python3 script.py
+nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.13-alpine python3 script.py
 ```
 
 ## 1. Nautra does not boot Linux
@@ -32,7 +32,8 @@ of `unkernel-rs wrap-mcp`, leads out of it. `nautra-guest` (`guest/linux`),
 the first program in the guest, answers every name with an address of its
 own in 127.64.0.0/16, accepts connections to them on 80, 443 and the ports
 the grants name, and passes each on as a name, a port and bytes. The
-workload is started in a chroot of the image.
+workload is started in a chroot of the image, as the user and in the
+directory the image names.
 
 On the host, `native/engine/linux.rs` reads a connection as HTTP, and as
 HTTPS behind a certificate made for that name and that run, whose authority
@@ -52,9 +53,18 @@ that was looked up is refused.
 
 A directory shared from the host does not hold an image: unkernel-rs 0.11.3
 refuses a lookup once 512 names are held, and Linux holds each name it has
-seen. The image is unpacked once into a disk file, and each run writes to a
-copy in memory (`--disk-snapshot`). Today the disk is made by hand; making it
-from an image's layers is the next step.
+seen. The image is unpacked once into a disk file, kept under its manifest's
+digest in `cache/linux`, and each run writes to a copy in memory
+(`--disk-snapshot`). `nautra builder prune` removes the disks.
+
+The layers are checked against their digests and unpacked inside a guest, by
+`nautra-guest` in a chroot of the new disk. An archive made to write outside
+the place it is unpacked in has nowhere else to write, and nothing on this
+machine reads it as an archive. python:3.13-slim takes about 26 seconds, once.
+
+`linux/arm64` is the only platform, since it is the guest's. A name stored as
+a WebAssembly image is pulled again with `--linux`, as Docker does for another
+`--platform`.
 
 ## 4. The helper is Go
 
@@ -74,13 +84,13 @@ decides nothing, so it is not where the policy has to be read.
   request goes out without the key.
 - `-p`, `--record`, `--fuel`, tools and checks are refused.
 - A mounted directory is held to the 512 names of §3.
+- Layers compressed with zstd are refused.
 - `nautra inspect` has nothing to say of a Linux image. The grants are the
   only bound.
 - The guest's processor is emulated. It is for what exists only for Linux.
 
 ## 6. Before this is more than a trial
 
-- The disk made from an image, with its entrypoint, user and environment.
 - unkernel-rs and the kernel fetched and checked by nautra. The kernel is
   GPL-2.0-only and stays outside nautra's own files; someone qualified checks
   that reading before a release.

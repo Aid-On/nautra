@@ -378,6 +378,9 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
 }
 
 fn run_linux(request: &Value, capture: Option<&Capture>) -> Value {
+    if request["linux"]["unpack"].is_array() {
+        return linux::unpack(request).unwrap_or_else(refused);
+    }
     if capture.is_some() {
         return refused("a Linux image runs as a workload, not yet as a tool or a check".into());
     }

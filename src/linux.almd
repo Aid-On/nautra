@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// A Linux image made ready to run (ADR-0010): what its config says of how it
+// is started, and the disk its layers are unpacked into.
+
+import env
+import fs
+import json
+import path
+import process
+import self.engine
+import self.image
+import self.oci
+import self.store
+
+let ARCHITECTURE = "arm64"
+
+type Launch = { args: List[String], env: List[image.EnvVar], user: String, workdir: String }
+
+type Runner = { program: String, helper: String }
+
+effect fn runner() -> Runner = Runner {
+  program: env.get("NAUTRA_LINUX_RUNNER") ?? "unkernel-rs",
+  helper: env.get("NAUTRA_LINUX_HELPER") |> option.to_result("--linux: set NAUTRA_LINUX_HELPER to the directory that holds nautra-guest (scripts/build-linux-guest.sh)")!,
+}
+
+local fn texts(config: Value, key: String) -> List[String] =
+  (value.get_array(config, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
+
+// The program an image is started as: its entry point, and then the words of
+// the line, or its own when the line has none.
+fn launch(doc: Value, said: List[String]) -> Launch! = {
+  let architecture = value.get_string(doc, "architecture") ?? ""
+  guard architecture == ARCHITECTURE else err("the image is for '${string.take(oci.printable(architecture), 32)}', and a Linux image runs as ${ARCHITECTURE}")
+  let config = value.get(doc, "config") ?? value.object([])
+  let args = texts(config, "Entrypoint") + (if list.is_empty(said) then texts(config, "Cmd") else said)
+  guard not list.is_empty(args) else err("the image names no command of its own: write one after it")
+  Launch {
+    args: args,
+    env: texts(config, "Env") |> list.filter_map((pair) => string.split_once(pair, "=") |> option.map(((name, text)) => image.EnvVar { name: name, value: text })),
+    user: value.get_string(config, "User") ?? "",
+    workdir: value.get_string(config, "WorkingDir") ?? "",
+  }
+}
+
+effect fn disks() -> String = path.join(path.join(store.home()!, "cache"), "linux")
+
+// The disk an image's layers make, unpacked the first time it is asked for
+// and kept under its manifest's digest. The layers are unpacked inside a
+// guest, by the program that starts a workload there: nothing of an image is
+// read as an archive on this machine.
+effect fn disk(store_dir: String, digest: String, m: oci.Manifest, said: String, quiet: Bool) -> String = {
+  let dir = disks()!
+  let made = path.join(dir, "${string.strip_prefix(digest, "sha256:") ?? digest}.disk")
+  if fs.is_file(made) then made else {
+    let r = runner()!
+    for layer in m.layers {
+      let _ = store.read_blob(store_dir, layer.digest)!
+    }
+    if not quiet then eprintln("unpacking ${said}, once")
+    fs.mkdir_p(dir)!
+    let scratch = "${made}.tmp-${process.pid()}"
+    let made_of = value.object([
+      ("runner", value.string(r.program)),
+      ("helper", value.string(r.helper)),
+      ("blobs", value.string(path.dirname(store.blob_path(store_dir, digest)))),
+      ("unpack", value.array(m.layers |> list.map((layer) => value.string(string.strip_prefix(layer.digest, "sha256:") ?? "")))),
+    ])
+    let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
+    if outcome.exit_code != 0 then {
+      let _ = fs.remove(scratch)
+      err("cannot unpack ${said}: ${string.take(oci.printable(outcome.error), 300)}")!
+    }
+    fs.rename(scratch, made)!
+    made
+  }
+}
+
+local fn built(architecture: String, config: List[(String, Value)]) -> Value =
+  value.object([("architecture", value.string(architecture)), ("config", value.object(config))])
+
+local fn words(all: List[String]) -> Value = value.array(all |> list.map(value.string))
+
+test "an image is started as its entry point and then the line's words, or its own" {
+  let doc = built("arm64", [("Entrypoint", words(["/entry"])), ("Cmd", words(["serve"])), ("Env", words(["A=1", "B=x=y", "broken"])), ("User", value.string("app")), ("WorkingDir", value.string("/srv"))])
+  assert_eq(launch(doc, []), ok(Launch { args: ["/entry", "serve"], env: [image.EnvVar { name: "A", value: "1" }, image.EnvVar { name: "B", value: "x=y" }], user: "app", workdir: "/srv" }))
+  assert_eq(launch(doc, ["sh"])!.args, ["/entry", "sh"])
+  let plain = built("arm64", [("Entrypoint", value.null()), ("Cmd", words(["python3"]))])
+  assert_eq(launch(plain, [])!.args, ["python3"])
+  assert_eq(launch(plain, ["id"])!.args, ["id"])
+  assert(result.is_err(launch(built("arm64", []), [])))
+  assert(result.is_err(launch(built("amd64", [("Cmd", words(["sh"]))]), [])))
+  assert(result.is_err(launch(value.object([]), ["sh"])))
+}

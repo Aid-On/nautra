@@ -71,6 +71,31 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     Ok((args, mounts))
 }
 
+const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME"];
+
+fn passed_on() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
+    PASSED_ON.into_iter().filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+}
+
+/// Makes a disk of an image's layers. They are read as archives by the helper
+/// in a guest, and by nothing on this machine.
+pub(super) fn unpack(request: &Value) -> Result<Value, String> {
+    let linux = &request["linux"];
+    let text = |key: &str| linux[key].as_str().unwrap_or("").to_owned();
+    let runner = text("runner");
+    let mut command = std::process::Command::new(&runner);
+    command.args(["exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
+    command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
+    command.args(["--", "/nautra/bin/nautra-guest", "unpack"]);
+    command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/layers/{layer}")));
+    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start unkernel-rs ({runner}): {error}"))?;
+    if ended.status.success() {
+        return Ok(json!({ "exit_code": 0 }));
+    }
+    let said = String::from_utf8_lossy(&ended.stderr);
+    Err(said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("the guest ended without saying why").to_owned())
+}
+
 async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Result<Value, String> {
     let linux = &request["linux"];
     let runner = linux["runner"].as_str().unwrap_or("");
@@ -79,12 +104,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
     }
     let (args, mounts) = arguments(request, limits)?;
     let mut command = tokio::process::Command::new(runner);
-    command.args(args).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    for name in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
-    }
+    command.args(args).env_clear().envs(passed_on()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = command.spawn().map_err(|error| format!("cannot start unkernel-rs ({runner}): {error}"))?;
     let (Some(stdin), Some(mut stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
         return Err("unkernel-rs was started without its pipes".into());
@@ -98,6 +118,8 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound) -> Resu
         "ca": authority.pem,
         "env": request["env"],
         "args": strings(&request["args"]).into_iter().skip(1).collect::<Vec<_>>(),
+        "user": linux["user"],
+        "workdir": linux["workdir"],
         "mounts": mounts,
         "ports": linux["ports"],
         "stdin": request["stdin"],
