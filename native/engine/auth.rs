@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Asking how a request is authenticated (ADR-0004).
+//! Asking how a request is authenticated (ADR-0004), and whether a tool
+//! call's arguments meet the tool's input schema (ADR-0006 §3).
 //!
 //! A request to a destination granted with `--auth` is authenticated, as the
 //! host, before it leaves. How is a scheme's business, and schemes are
@@ -61,9 +62,9 @@ fn exchange(copy: &mut Copy, question: &str) -> std::io::Result<String> {
     Ok(answer)
 }
 
-/// How to authenticate the request `question` describes, or why it cannot
-/// be. Blocks while the copy answers.
-pub(super) fn ask(question: &Value) -> Result<Answer, String> {
+/// The copy's answer to `question`, one JSON document. Blocks while the copy
+/// answers.
+pub(super) fn ask_raw(question: &Value) -> Result<Value, String> {
     // serde_json writes no newline inside a document, so it is one line.
     let line = question.to_string();
     let mut held = COPY.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -87,7 +88,13 @@ pub(super) fn ask(question: &Value) -> Result<Answer, String> {
         }
     }
     let answer = answer.ok_or("nautra's answering copy stopped answering")?;
-    let answer: Value = serde_json::from_str(&answer).map_err(|_| "nautra's answering copy gave no answer")?;
+    serde_json::from_str(&answer).map_err(|_| "nautra's answering copy gave no answer".to_owned())
+}
+
+/// How to authenticate the request `question` describes, or why it cannot
+/// be. Blocks while the copy answers.
+pub(super) fn ask(question: &Value) -> Result<Answer, String> {
+    let answer = ask_raw(question)?;
     if let Some(reason) = answer["error"].as_str() {
         return Err(reason.to_owned());
     }

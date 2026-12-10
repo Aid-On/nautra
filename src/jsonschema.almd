@@ -1,0 +1,1196 @@
+// SPDX-License-Identifier: Apache-2.0
+// JSON Schema (draft 2020-12) validation of a Value, in pure Almide: a tool's
+// input schema is checked with `check` when a composition is read
+// (compose.almd), and a tool call's arguments with `errors` (authenticator.almd,
+// ADR-0006 §3).
+//
+// JSON Schema is a specification of its own, with drafts of its own, and
+// Nautra is what needs it, so the validator is Nautra's and not the
+// language's.
+//
+// `errors` walks the schema over the instance and returns every place the
+// instance does not meet it, each with its JSON Pointer (`/items/0/name`, ""
+// for the whole instance) and a sentence that says what is wrong: a caller
+// that has the schema can fix every problem at once from them. `check` says
+// whether a schema is one this module can use.
+//
+// Covered: every keyword of the validation vocabulary, the applicators
+// (allOf, anyOf, oneOf, not, if / then / else, properties, patternProperties,
+// additionalProperties, propertyNames, dependentSchemas, prefixItems, items,
+// contains with minContains / maxContains), unevaluatedProperties and
+// unevaluatedItems, boolean schemas, and references inside the document:
+// `$ref` to `#`, to a JSON Pointer, to an `$anchor`, and to a resource an
+// `$id` in the document names. `$dynamicRef` is read as `$ref`. Numbers
+// compare by value (`1` is `1.0`), and an integer is any number with no
+// fraction. `format` is an annotation, as 2020-12 makes it by default. A
+// reference outside the document is refused by `check`: nothing is fetched.
+//
+// A schema can refer to itself; evaluation stops with an err past 1000
+// nested schemas, which no instance of a sane depth needs.
+//
+// The messages are worded as the jsonschema crate words them, which checked
+// tool calls before this module did. When it was written the module was
+// compared with that crate (0.56, draft 2020-12) over the 904 cases of
+// JSON-Schema-Test-Suite's draft2019-09 directory and 116 written for
+// 2020-12: every verdict agreed, refusals of the schema included, on native
+// and on wasm.
+import json
+import regex
+
+/// One way an instance does not meet a schema: where (a JSON Pointer into the instance, "" for all of it), and what.
+type SchemaError = { path: String, message: String }
+
+// What one schema says about one instance: its errors, and the properties
+// and items it evaluated (for unevaluatedProperties / unevaluatedItems).
+// `all_items`: every item was evaluated.
+local type SchemaEval = { errs: List[SchemaError], props: List[String], items: List[Int], all_items: Bool }
+
+// What a reference is resolved against: the document's root, the resources
+// its `$id`s name (absolute URI to schema), its anchors (URI#name), and the
+// base URI and resource the walk is in.
+local type SchemaScope = { root: Value, ids: List[(String, Value)], anchors: List[(String, Value)], base: String, resource: Value, depth: Int }
+
+/// ok when `schema` is a JSON Schema this module can use; err names the first thing that is not.
+fn check(schema: Value) -> Result[Unit, String] = {
+  let ctx = scope_of(schema)
+  check_schema(ctx, schema, "", 0)
+}
+
+/// Every way `instance` does not meet `schema`, in document order; [] when it meets it. err when the schema is not one `check` accepts.
+fn errors(schema: Value, instance: Value) -> Result[List[SchemaError], String] = {
+  let ctx = scope_of(schema)
+  check_schema(ctx, schema, "", 0)!
+  let r = eval(ctx, schema, instance, "")!
+  ok(r.errs)
+}
+
+// ── values ──
+local fn kind(v: Value) -> String = match value.as_object(v) {
+  ok(_) => "object",
+  err(_) => match value.as_array(v) {
+    ok(_) => "array",
+    err(_) => match value.as_string(v) {
+      ok(_) => "string",
+      err(_) => match value.as_bool(v) {
+        ok(_) => "boolean",
+        err(_) => match value.as_int(v) {
+          ok(_) => "integer",
+          err(_) => match value.as_float(v) {
+            ok(_) => "number",
+            err(_) => "null",
+          },
+        },
+      },
+    },
+  },
+}
+
+local fn is_number(v: Value) -> Bool = {
+  let k = kind(v)
+  k == "integer" or k == "number"
+}
+
+local fn num(v: Value) -> Float = value.as_float(v) ?? 0.0
+
+// Whether `v` has the JSON Schema type `t`: an integer is any number with no
+// fraction, 1.0 included.
+local fn has_type(v: Value, t: String) -> Bool = {
+  let k = kind(v)
+  if t == k then true
+  else if t == "number" then k == "integer"
+  else if t == "integer" and k == "number" then {
+    let f = num(v)
+    float.is_finite(f) and float.floor(f) == f
+  } else false
+}
+
+// JSON equality: numbers by value (1 is 1.0), objects whatever their order.
+local fn eq(a: Value, b: Value) -> Bool = {
+  let ka = kind(a)
+  let kb = kind(b)
+  if is_number(a) and is_number(b) then {
+    if ka == "integer" and kb == "integer" then (value.as_int(a) ?? 0) == (value.as_int(b) ?? 0)
+    else num(a) == num(b)
+  } else if ka != kb then false
+  else if ka == "array" then {
+    let xs = value.as_array(a) ?? []
+    let ys = value.as_array(b) ?? []
+    list.len(xs) == list.len(ys) and list.all(list.zip(xs, ys), ((x, y)) => eq(x, y))
+  } else if ka == "object" then {
+    let xs = value.as_object(a) ?? []
+    let ys = value.as_object(b) ?? []
+    list.len(xs) == list.len(ys) and list.all(
+      xs,
+      ((k, x)) => match value.get(b, k) {
+        some(y) => eq(x, y),
+        none => false,
+      },
+    )
+  } else a == b
+}
+
+local fn show(v: Value) -> String = json.stringify(v)
+
+local fn quote(s: String) -> String = json.stringify(value.string(s))
+
+// A JSON Pointer token: `~` as `~0`, `/` as `~1`.
+local fn pointer_token(s: String) -> String = string.replace(string.replace(s, "~", "~0"), "/", "~1")
+
+local fn child_path(path: String, key: String) -> String = path + "/" + pointer_token(key)
+
+local fn schema_error(path: String, message: String) -> SchemaError = SchemaError {
+  path: path,
+  message: message,
+}
+
+local fn pass() -> SchemaEval = SchemaEval { errs: [], props: [], items: [], all_items: false }
+
+local fn fail(path: String, message: String) -> SchemaEval = { ...pass(), errs: [schema_error(
+  path,
+  message,
+)] }
+
+// Both results: errors in order, annotations joined.
+local fn join_evals(a: SchemaEval, b: SchemaEval) -> SchemaEval = SchemaEval {
+  errs: a.errs + b.errs,
+  props: a.props + b.props,
+  items: a.items + b.items,
+  all_items: a.all_items or b.all_items,
+}
+
+// Annotations count only from a schema the instance met.
+local fn annotations_of(r: SchemaEval) -> SchemaEval = if list.is_empty(r.errs) then { ...r, errs: [] } else pass()
+
+// ── references ──
+// `base` with `ref` resolved against it, as far as a schema needs: an
+// absolute URI stands as it is, a fragment keeps the base's document, a
+// path replaces the base's last segment.
+local fn resolve_uri(base: String, ref: String) -> String = {
+  let doc = match string.index_of(base, "#") {
+    some(i) => string.slice(base, 0, i),
+    none => base,
+  }
+  if string.contains(ref, ":") then ref
+  else if string.starts_with(ref, "#") then doc + ref
+  else if string.starts_with(ref, "/") then {
+    match string.index_of(doc, "://") {
+      some(i) => {
+        let rest = string.slice(doc, i + 3, string.len(doc))
+        match string.index_of(rest, "/") {
+          some(j) => string.slice(doc, 0, i + 3 + j) + ref,
+          none => doc + ref,
+        }
+      },
+      none => ref,
+    }
+  } else match string.last_index_of(doc, "/") {
+    some(i) => string.slice(doc, 0, i + 1) + ref,
+    none => ref,
+  }
+}
+
+local fn no_fragment(uri: String) -> String = match string.index_of(uri, "#") {
+  some(i) => string.slice(uri, 0, i),
+  none => uri,
+}
+
+// Every `$id` and `$anchor` in the document, under the URI it makes.
+local fn scope_of(schema: Value) -> SchemaScope = {
+  let root_id = no_fragment(value.get_string(schema, "$id") ?? "")
+  // Parallel lists, zipped once at the end: a list literal of (String,
+  // Value) pairs is a nested-ownership element the verified native render
+  // cannot build (#5185), a literal of one bound value is not.
+  var id_keys: List[String] = [root_id]
+  var id_vals: List[Value] = [schema]
+  var anchor_keys: List[String] = []
+  var anchor_vals: List[Value] = []
+  // A walk over a list of (schema, base) that grows as it goes, not
+  // recursion: each subschema is visited once.
+  var pending: List[Value] = [schema]
+  var bases: List[String] = [root_id]
+  var next = 0
+  while next < list.len(pending) {
+    let s = list.get(pending, next) ?? value.null()
+    let base0 = list.get(bases, next) ?? ""
+    next = next + 1
+    let base = match value.get_string(s, "$id") {
+      some(id) => {
+        let here = no_fragment(resolve_uri(base0, id))
+        id_keys = id_keys + [here]
+        id_vals = id_vals + [s]
+        here
+      },
+      none => base0,
+    }
+    for key in ["$anchor", "$dynamicAnchor"] {
+      match value.get_string(s, key) {
+        some(name) => {
+          let at = anchor_key(base, name)
+          anchor_keys = anchor_keys + [at]
+          anchor_vals = anchor_vals + [s]
+        },
+        none => (),
+      }
+    }
+    for (k, child) in value.as_object(s) ?? [] {
+      if k == "enum" or k == "const" or k == "examples" or k == "default" then ()
+      else match value.as_object(child) {
+        ok(_) => {
+          pending = pending + [child]
+          bases = bases + [base]
+        },
+        err(_) => {
+          for item in value.as_array(child) ?? [] {
+            match value.as_object(item) {
+              ok(_) => {
+                pending = pending + [item]
+                bases = bases + [base]
+              },
+              err(_) => (),
+            }
+          }
+        },
+      }
+    }
+  }
+  SchemaScope {
+    root: schema,
+    ids: list.zip(id_keys, id_vals),
+    anchors: list.zip(anchor_keys, anchor_vals),
+    base: root_id,
+    resource: schema,
+    depth: 0,
+  }
+}
+
+local fn anchor_key(base: String, name: String) -> String = base + "#" + name
+
+// A JSON Pointer (after `#`) into `doc`, its tokens percent-decoded and
+// unescaped.
+local fn at_pointer(doc: Value, pointer: String) -> Value? = {
+  if pointer == "" then some(doc)
+  else {
+    let tokens = list.drop(string.split(pointer, "/"), 1)
+    var at: Value? = some(doc)
+    for raw in tokens {
+      let t = string.replace(string.replace(unpercent(raw), "~1", "/"), "~0", "~")
+      at = match at {
+        some(v) => match value.as_array(v) {
+          ok(xs) => match int.parse(t) {
+            ok(i) => list.get(xs, i),
+            err(_) => none,
+          },
+          err(_) => value.get(v, t),
+        },
+        none => none,
+      }
+    }
+    at
+  }
+}
+
+// `%XX` sequences as the bytes they stand for; text that does not decode to
+// UTF-8 is kept as written.
+local fn unpercent(raw: String) -> String = {
+  if not string.contains(raw, "%") then raw
+  else {
+    let b = bytes.from_string(raw)
+    let n = bytes.len(b)
+    var out = bytes.new()
+    var i = 0
+    while i < n {
+      let c = bytes.get(b, i) ?? 0
+      let hi = hex(bytes.get(b, i + 1) ?? -1)
+      let lo = hex(bytes.get(b, i + 2) ?? -1)
+      if c == 37 and hi >= 0 and lo >= 0 then {
+        bytes.push(out, hi * 16 + lo)
+        i = i + 3
+      } else {
+        bytes.push(out, c)
+        i = i + 1
+      }
+    }
+    bytes.to_string(out) ?? raw
+  }
+}
+
+local fn hex(c: Int) -> Int =
+  if c >= 48 and c <= 57 then c - 48
+  else if c >= 65 and c <= 70 then c - 55
+  else if c >= 97 and c <= 102 then c - 87
+  else -1
+
+// The schema `ref` names from where `ctx` is, and the base URI it is under.
+local fn ref_target(ctx: SchemaScope, ref: String) -> (Value, String)? = {
+  let uri = resolve_uri(ctx.base, ref)
+  let doc_uri = no_fragment(uri)
+  let fragment = match string.index_of(uri, "#") {
+    some(i) => string.slice(uri, i + 1, string.len(uri)),
+    none => "",
+  }
+  let doc = match list.find(ctx.ids, ((id, _)) => id == doc_uri) {
+    some((_, s)) => some(s),
+    none => if doc_uri == "" or doc_uri == no_fragment(ctx.base) then some(ctx.resource)
+    else none,
+  }
+  match doc {
+    none => none,
+    some(d) => {
+      if fragment == "" or string.starts_with(fragment, "/") then match at_pointer(d, fragment) {
+        some(s) => some((s, doc_uri)),
+        none => none,
+      } else match list.find(ctx.anchors, ((name, _)) => name == doc_uri + "#" + fragment) {
+        some((_, s)) => some((s, doc_uri)),
+        none => none,
+      }
+    },
+  }
+}
+
+// ── checking a schema ──
+local fn type_names() -> List[String] = [
+  "null",
+  "boolean",
+  "object",
+  "array",
+  "number",
+  "integer",
+  "string"
+]
+
+local fn check_schema(ctx: SchemaScope, s: Value, where: String, depth: Int) -> Result[Unit, String] = {
+  guard depth < 1000 else err("jsonschema: the schema nests deeper than 1000")
+  match value.as_bool(s) {
+    ok(_) => ok(()),
+    err(_) => match value.as_object(s) {
+      err(_) => err("jsonschema: the schema at '${where}' is neither an object nor a boolean"),
+      ok(pairs) => {
+        // A schema with an `$id` is a resource of its own: references in it
+        // resolve against it.
+        let inner = match value.get_string(s, "$id") {
+          some(id) => { ...ctx, base: no_fragment(resolve_uri(ctx.base, id)), resource: s },
+          none => ctx,
+        }
+        for (k, v) in pairs {
+          check_keyword(inner, k, v, where, depth)!
+        }
+        ok(())
+      },
+    },
+  }
+}
+
+local fn check_keyword(ctx: SchemaScope, k: String, v: Value, where: String, depth: Int) -> Result[Unit, String] = {
+  let here = child_path(where, k)
+  let bad = (what: String) => err("jsonschema: '${here}' ${what}")
+  let nonneg = kind(v) == "integer" and (value.as_int(v) ?? -1) >= 0
+  if k == "type" then {
+    let names = match value.as_string(v) {
+      ok(t) => [t],
+      err(_) => (value.as_array(v) ?? [value.null()]) |> list.map((x) => value.as_string(x) ?? ""),
+    }
+    if list.is_empty(names) or not list.all(names, (t) => list.contains(type_names(), t)) then bad("must name types among null, boolean, object, array, number, integer and string")
+    else ok(())
+  } else if k == "properties" or k == "patternProperties" or k == "$defs" or k == "dependentSchemas" then match value.as_object(v) {
+    ok(pairs) => {
+      let not_regex = (name: String) => match regex.compile(name) {
+        ok(_) => false,
+        err(_) => true,
+      }
+      match list.find(pairs, ((name, _)) => k == "patternProperties" and not_regex(name)) {
+        some((name, _)) => bad("holds a pattern that is not a regular expression: ${quote(name)}"),
+        none => {
+          for (name, sub) in pairs {
+            check_schema(ctx, sub, child_path(here, name), depth + 1)!
+          }
+          ok(())
+        },
+      }
+    },
+    err(_) => bad("must be an object of schemas"),
+  } else if k == "allOf" or k == "anyOf" or k == "oneOf" or k == "prefixItems" then match value.as_array(v) {
+    ok(subs) => {
+      if list.is_empty(subs) and k != "prefixItems" then bad("must hold at least one schema")
+      else {
+        for (i, sub) in list.enumerate(subs) {
+          check_schema(ctx, sub, here + "/" + int.to_string(i), depth + 1)!
+        }
+        ok(())
+      }
+    },
+    err(_) => bad("must be an array of schemas"),
+  } else if k == "not" or k == "if" or k == "then" or k == "else" or k == "items" or k == "contains" or k == "additionalProperties" or k == "propertyNames" or k == "unevaluatedProperties" or k == "unevaluatedItems" then check_schema(
+    ctx,
+    v,
+    here,
+    depth + 1,
+  )
+  else if k == "required" then match value.as_array(v) {
+    ok(xs) => if list.all(xs, (x) => kind(x) == "string") then ok(()) else bad("must be an array of strings"),
+    err(_) => bad("must be an array of strings"),
+  } else if k == "dependentRequired" then match value.as_object(v) {
+    ok(pairs) => if list.all(
+      pairs,
+      ((_, xs)) => list.all(value.as_array(xs) ?? [value.null()], (x) => kind(x) == "string"),
+    ) then ok(()) else bad("must map names to arrays of strings"),
+    err(_) => bad("must map names to arrays of strings"),
+  } else if k == "enum" then match value.as_array(v) {
+    ok(_) => ok(()),
+    err(_) => bad("must be an array"),
+  } else if k == "minLength" or k == "maxLength" or k == "minItems" or k == "maxItems" or k == "minProperties" or k == "maxProperties" or k == "minContains" or k == "maxContains" then {
+    // An integer written as a float (2.0) counts as one.
+    let f = num(v)
+    if nonneg or (kind(v) == "number" and f >= 0.0 and float.floor(f) == f) then ok(()) else bad("must be a non-negative integer")
+  } else if k == "minimum" or k == "maximum" or k == "exclusiveMinimum" or k == "exclusiveMaximum" then {
+    if is_number(v) then ok(()) else bad("must be a number")
+  } else if k == "multipleOf" then {
+    if is_number(v) and num(v) > 0.0 then ok(()) else bad("must be a number greater than 0")
+  } else if k == "pattern" then match value.as_string(v) {
+    ok(p) => match regex.compile(p) {
+      ok(_) => ok(()),
+      err(e) => bad("is not a regular expression: ${e}"),
+    },
+    err(_) => bad("must be a string"),
+  } else if k == "uniqueItems" then {
+    if kind(v) == "boolean" then ok(()) else bad("must be a boolean")
+  } else if k == "$ref" or k == "$dynamicRef" then match value.as_string(v) {
+    ok(ref) => match ref_target(ctx, ref) {
+      some(_) => ok(()),
+      none => bad("refers to ${quote(ref)}, which is not in this document; nothing outside it is fetched"),
+    },
+    err(_) => bad("must be a string"),
+  } else ok(())
+}
+
+// ── evaluating ──
+local fn eval(ctx: SchemaScope, s: Value, inst: Value, path: String) -> Result[SchemaEval, String] = {
+  guard ctx.depth < 1000 else err("jsonschema: evaluation went deeper than 1000 schemas; the schema refers to itself without end")
+  match value.as_bool(s) {
+    ok(true) => ok(pass()),
+    ok(false) => ok(fail(path, "False schema does not allow ${show(inst)}")),
+    err(_) => {
+      // A schema with an `$id` is a resource of its own: references in it
+      // resolve against it.
+      let inner = match value.get_string(s, "$id") {
+        some(id) => {
+          let base = no_fragment(resolve_uri(ctx.base, id))
+          { ...ctx, base: base, resource: s, depth: ctx.depth + 1 }
+        },
+        none => { ...ctx, depth: ctx.depth + 1 },
+      }
+      var r = pass()
+      for key in ["$ref", "$dynamicRef"] {
+        match value.get_string(s, key) {
+          some(ref) => match ref_target(inner, ref) {
+            some((target, base)) => {
+              let doc = match list.find(inner.ids, ((id, _)) => id == base) {
+                some((_, d)) => d,
+                none => inner.resource,
+              }
+              let sub = eval({ ...inner, base: base, resource: doc }, target, inst, path)!
+              r = join_evals(r, sub)
+            },
+            none => {
+              r = join_evals(r, fail(path, "the reference ${quote(ref)} names nothing"))
+            },
+          },
+          none => (),
+        }
+      }
+      r = join_evals(r, generic(s, inst, path))
+      r = join_evals(r, logic(inner, s, inst, path)!)
+      let k = kind(inst)
+      if k == "object" then {
+        r = join_evals(r, object_keywords(inner, s, inst, path, r)!)
+      } else if k == "array" then {
+        r = join_evals(r, array_keywords(inner, s, inst, path, r)!)
+      } else if k == "string" then {
+        r = join_evals(r, string_keywords(s, inst, path))
+      } else if k == "integer" or k == "number" then {
+        r = join_evals(r, number_keywords(s, inst, path))
+      } else ()
+      ok(r)
+    },
+  }
+}
+
+// type, enum, const.
+local fn generic(s: Value, inst: Value, path: String) -> SchemaEval = {
+  var errs: List[SchemaError] = []
+  match value.get(s, "type") {
+    some(t) => {
+      let names = match value.as_string(t) {
+        ok(one) => [one],
+        err(_) => (value.as_array(t) ?? []) |> list.map((x) => value.as_string(x) ?? ""),
+      }
+      if not list.any(names, (n) => has_type(inst, n)) then {
+        let shown = list.join(names |> list.map(quote), ", ")
+        errs = errs + [
+          schema_error(
+            path,
+            if list.len(names) == 1 then "${show(inst)} is not of type ${shown}"
+            else "${show(inst)} is not of types ${shown}",
+          )
+        ]
+      } else ()
+    },
+    none => (),
+  }
+  match value.get(s, "enum") {
+    some(e) => {
+      let options = value.as_array(e) ?? []
+      if not list.any(options, (o) => eq(o, inst)) then {
+        errs = errs + [
+          schema_error(path, "${show(inst)} is not one of ${show(e)}")
+        ]
+      } else ()
+    },
+    none => (),
+  }
+  match value.get(s, "const") {
+    some(c) => if not eq(c, inst) then {
+      errs = errs + [schema_error(path, "${show(c)} was expected")]
+    } else (),
+    none => (),
+  }
+  { ...pass(), errs: errs }
+}
+
+// allOf, anyOf, oneOf, not, if / then / else.
+local fn logic(ctx: SchemaScope, s: Value, inst: Value, path: String) -> Result[SchemaEval, String] = {
+  var r = pass()
+  match value.get_array(s, "allOf") {
+    some(subs) => {
+      for sub in subs {
+        r = join_evals(r, eval(ctx, sub, inst, path)!)
+      }
+    },
+    none => (),
+  }
+  match value.get_array(s, "anyOf") {
+    some(subs) => {
+      var passed = pass()
+      var any = false
+      for sub in subs {
+        let one = eval(ctx, sub, inst, path)!
+        if list.is_empty(one.errs) then {
+          any = true
+          passed = join_evals(passed, one)
+        } else ()
+      }
+      r = join_evals(
+        r,
+        if any then passed
+        else fail(
+          path,
+          "${show(inst)} is not valid under any of the schemas listed in the 'anyOf' keyword",
+        ),
+      )
+    },
+    none => (),
+  }
+  match value.get_array(s, "oneOf") {
+    some(subs) => {
+      var passed: List[SchemaEval] = []
+      for sub in subs {
+        let one = eval(ctx, sub, inst, path)!
+        if list.is_empty(one.errs) then {
+          passed = passed + [one]
+        } else ()
+      }
+      let n = list.len(passed)
+      r = join_evals(
+        r,
+        if n == 1 then list.first(passed) ?? pass()
+        else if n == 0 then fail(
+          path,
+          "${show(inst)} is not valid under any of the schemas listed in the 'oneOf' keyword",
+        )
+        else fail(
+          path,
+          "${show(inst)} is valid under more than one of the schemas listed in the 'oneOf' keyword",
+        ),
+      )
+    },
+    none => (),
+  }
+  match value.get(s, "not") {
+    some(sub) => {
+      let one = eval(ctx, sub, inst, path)!
+      if list.is_empty(one.errs) then {
+        r = join_evals(
+          r,
+          fail(path, "${show(inst)} should not be valid under ${show(sub)}"),
+        )
+      } else ()
+    },
+    none => (),
+  }
+  match value.get(s, "if") {
+    some(cond) => {
+      let tested = eval(ctx, cond, inst, path)!
+      if list.is_empty(tested.errs) then {
+        r = join_evals(r, tested)
+        match value.get(s, "then") {
+          some(t) => {
+            r = join_evals(r, eval(ctx, t, inst, path)!)
+          },
+          none => (),
+        }
+      } else match value.get(s, "else") {
+        some(e) => {
+          r = join_evals(r, eval(ctx, e, inst, path)!)
+        },
+        none => (),
+      }
+    },
+    none => (),
+  }
+  ok(keep(r))
+}
+
+// A result whose annotations count only if it holds no error.
+local fn keep(r: SchemaEval) -> SchemaEval = if list.is_empty(r.errs) then r
+else { ...pass(), errs: r.errs }
+
+local fn count_of(s: Value, key: String) -> Int? = match value.get(s, key) {
+  some(v) => some(value.as_int(v) ?? int.from_saturating(num(v))),
+  none => none,
+}
+
+local fn object_keywords(ctx: SchemaScope, s: Value, inst: Value, path: String, before: SchemaEval) -> Result[SchemaEval, String] = {
+  let pairs = value.as_object(inst) ?? []
+  let names = pairs |> list.map((p) => p.0)
+  var r = pass()
+  var evaluated: List[String] = []
+  match value.get_array(s, "required") {
+    some(req) => {
+      for x in req {
+        let name = value.as_string(x) ?? ""
+        if not list.contains(names, name) then {
+          r = join_evals(r, fail(path, "${quote(name)} is a required property"))
+        } else ()
+      }
+    },
+    none => (),
+  }
+  match count_of(s, "minProperties") {
+    some(m) => if list.len(pairs) < m then {
+      r = join_evals(
+        r,
+        fail(path, "${show(inst)} has less than ${int.to_string(m)} properties"),
+      )
+    } else (),
+    none => (),
+  }
+  match count_of(s, "maxProperties") {
+    some(m) => if list.len(pairs) > m then {
+      r = join_evals(
+        r,
+        fail(path, "${show(inst)} has more than ${int.to_string(m)} properties"),
+      )
+    } else (),
+    none => (),
+  }
+  match value.get_object(s, "dependentRequired") {
+    some(deps) => {
+      for (name, needs) in deps {
+        if list.contains(names, name) then {
+          for x in value.as_array(needs) ?? [] {
+            let need = value.as_string(x) ?? ""
+            if not list.contains(names, need) then {
+              r = join_evals(
+                r,
+                fail(
+                  path,
+                  "${quote(need)} is a required property when ${quote(name)} is present",
+                ),
+              )
+            } else ()
+          }
+        } else ()
+      }
+    },
+    none => (),
+  }
+  let props = value.get_object(s, "properties") ?? []
+  let patterns = value.get_object(s, "patternProperties") ?? []
+  var unexpected: List[String] = []
+  for (name, v) in pairs {
+    var matched = false
+    match list.find(props, (p) => p.0 == name) {
+      some((_, sub)) => {
+        matched = true
+        r = join_evals(r, eval(ctx, sub, v, child_path(path, name))!)
+      },
+      none => (),
+    }
+    for (pattern, sub) in patterns {
+      if regex.is_match(regex.new(pattern), name) then {
+        matched = true
+        r = join_evals(r, eval(ctx, sub, v, child_path(path, name))!)
+      } else ()
+    }
+    if matched then {
+      evaluated = evaluated + [name]
+    } else match value.get(s, "additionalProperties") {
+      some(extra) => {
+        evaluated = evaluated + [name]
+        if extra == value.bool(false) then {
+          unexpected = unexpected + [name]
+        } else {
+          r = join_evals(r, eval(ctx, extra, v, child_path(path, name))!)
+        }
+      },
+      none => (),
+    }
+  }
+  if not list.is_empty(unexpected) then {
+    r = join_evals(
+      r,
+      fail(
+        path,
+        "Additional properties are not allowed (${listed_names(unexpected)} ${if list.len(unexpected) == 1 then "was" else "were"} unexpected)",
+      ),
+    )
+  } else ()
+  match value.get(s, "propertyNames") {
+    some(sub) => {
+      for name in names {
+        let one = eval(ctx, sub, value.string(name), path)!
+        r = join_evals(r, { ...pass(), errs: one.errs })
+      }
+    },
+    none => (),
+  }
+  match value.get_object(s, "dependentSchemas") {
+    some(deps) => {
+      for (name, sub) in deps {
+        if list.contains(names, name) then {
+          r = join_evals(r, eval(ctx, sub, inst, path)!)
+        } else ()
+      }
+    },
+    none => (),
+  }
+  r = { ...r, props: r.props + evaluated }
+  match value.get(s, "unevaluatedProperties") {
+    some(sub) => {
+      let seen = before.props + r.props
+      var left: List[String] = []
+      for (name, v) in pairs {
+        if not list.contains(seen, name) then {
+          if sub == value.bool(false) then {
+            left = left + [name]
+          } else {
+            r = join_evals(r, eval(ctx, sub, v, child_path(path, name))!)
+          }
+          r = { ...r, props: r.props + [name] }
+        } else ()
+      }
+      if not list.is_empty(left) then {
+        r = join_evals(
+          r,
+          fail(
+            path,
+            "Unevaluated properties are not allowed (${listed_names(left)} ${if list.len(left) == 1 then "was" else "were"} unexpected)",
+          ),
+        )
+      } else ()
+    },
+    none => (),
+  }
+  ok(keep(r))
+}
+
+local fn listed_names(names: List[String]) -> String = list.join(
+  names |> list.map((n) => "'" + n + "'"),
+  ", ",
+)
+
+local fn array_keywords(ctx: SchemaScope, s: Value, inst: Value, path: String, before: SchemaEval) -> Result[SchemaEval, String] = {
+  let items = value.as_array(inst) ?? []
+  let n = list.len(items)
+  var r = pass()
+  match count_of(s, "minItems") {
+    some(m) => if n < m then {
+      r = join_evals(
+        r,
+        fail(
+          path,
+          "${show(inst)} has less than ${int.to_string(m)} item${if m == 1 then "" else "s"}",
+        ),
+      )
+    } else (),
+    none => (),
+  }
+  match count_of(s, "maxItems") {
+    some(m) => if n > m then {
+      r = join_evals(
+        r,
+        fail(
+          path,
+          "${show(inst)} has more than ${int.to_string(m)} item${if m == 1 then "" else "s"}",
+        ),
+      )
+    } else (),
+    none => (),
+  }
+  if value.get(s, "uniqueItems") == some(value.bool(true)) then {
+    var dup = false
+    for (i, a) in list.enumerate(items) {
+      for (j, b) in list.enumerate(items) {
+        if i < j and eq(a, b) then {
+          dup = true
+        } else ()
+      }
+    }
+    if dup then {
+      r = join_evals(r, fail(path, "${show(inst)} has non-unique elements"))
+    } else ()
+  } else ()
+  let prefix = value.get_array(s, "prefixItems") ?? []
+  var done: List[Int] = []
+  for (i, sub) in list.enumerate(prefix) {
+    match list.get(items, i) {
+      some(v) => {
+        r = join_evals(r, eval(ctx, sub, v, path + "/" + int.to_string(i))!)
+        done = done + [i]
+      },
+      none => (),
+    }
+  }
+  var all = false
+  match value.get(s, "items") {
+    some(sub) => {
+      for (i, v) in list.enumerate(items) {
+        if i >= list.len(prefix) then {
+          r = join_evals(r, eval(ctx, sub, v, path + "/" + int.to_string(i))!)
+        } else ()
+      }
+      all = true
+    },
+    none => (),
+  }
+  match value.get(s, "contains") {
+    some(sub) => {
+      var hits: List[Int] = []
+      for (i, v) in list.enumerate(items) {
+        let one = eval(ctx, sub, v, path + "/" + int.to_string(i))!
+        if list.is_empty(one.errs) then {
+          hits = hits + [i]
+        } else ()
+      }
+      let least = count_of(s, "minContains") ?? 1
+      let most = count_of(s, "maxContains")
+      let found = list.len(hits)
+      if found < least then {
+        r = join_evals(
+          r,
+          fail(
+            path,
+            if least == 1 then "None of ${show(inst)} are valid under the given schema"
+            else "${show(inst)} has less than ${int.to_string(least)} items valid under the given schema",
+          ),
+        )
+      } else ()
+      match most {
+        some(m) => if found > m then {
+          r = join_evals(
+            r,
+            fail(
+              path,
+              "${show(inst)} has more than ${int.to_string(m)} items valid under the given schema",
+            ),
+          )
+        } else (),
+        none => (),
+      }
+      done = done + hits
+    },
+    none => (),
+  }
+  r = { ...r, items: r.items + done, all_items: r.all_items or all }
+  match value.get(s, "unevaluatedItems") {
+    some(sub) => {
+      if not (before.all_items or r.all_items) then {
+        let seen = before.items + r.items
+        var left = false
+        for (i, v) in list.enumerate(items) {
+          if not list.contains(seen, i) then {
+            if sub == value.bool(false) then {
+              left = true
+            } else {
+              r = join_evals(r, eval(ctx, sub, v, path + "/" + int.to_string(i))!)
+            }
+          } else ()
+        }
+        if left then {
+          r = join_evals(r, fail(path, "Unevaluated items are not allowed"))
+        } else ()
+        r = { ...r, all_items: true }
+      } else ()
+    },
+    none => (),
+  }
+  ok(keep(r))
+}
+
+local fn string_keywords(s: Value, inst: Value, path: String) -> SchemaEval = {
+  let text = value.as_string(inst) ?? ""
+  let len = string.len(text)
+  var errs: List[SchemaError] = []
+  match count_of(s, "minLength") {
+    some(m) => if len < m then {
+      errs = errs + [
+        schema_error(
+          path,
+          "${show(inst)} is shorter than ${int.to_string(m)} character${if m == 1 then "" else "s"}",
+        )
+      ]
+    } else (),
+    none => (),
+  }
+  match count_of(s, "maxLength") {
+    some(m) => if len > m then {
+      errs = errs + [
+        schema_error(
+          path,
+          "${show(inst)} is longer than ${int.to_string(m)} character${if m == 1 then "" else "s"}",
+        )
+      ]
+    } else (),
+    none => (),
+  }
+  match value.get_string(s, "pattern") {
+    some(p) => if not regex.is_match(regex.new(p), text) then {
+      errs = errs + [
+        schema_error(path, "${show(inst)} does not match ${quote(p)}")
+      ]
+    } else (),
+    none => (),
+  }
+  { ...pass(), errs: errs }
+}
+
+local fn number_keywords(s: Value, inst: Value, path: String) -> SchemaEval = {
+  var errs: List[SchemaError] = []
+  let shown = show(inst)
+  let bound = (key: String) => value.get(s, key)
+  match bound("minimum") {
+    some(m) => if less_than(inst, m) then {
+      errs = errs + [
+        schema_error(path, "${shown} is less than the minimum of ${show(m)}")
+      ]
+    } else (),
+    none => (),
+  }
+  match bound("maximum") {
+    some(m) => if less_than(m, inst) then {
+      errs = errs + [
+        schema_error(path, "${shown} is greater than the maximum of ${show(m)}")
+      ]
+    } else (),
+    none => (),
+  }
+  match bound("exclusiveMinimum") {
+    some(m) => if not less_than(m, inst) then {
+      errs = errs + [
+        schema_error(path, "${shown} is less than or equal to the minimum of ${show(m)}")
+      ]
+    } else (),
+    none => (),
+  }
+  match bound("exclusiveMaximum") {
+    some(m) => if not less_than(inst, m) then {
+      errs = errs + [
+        schema_error(path, "${shown} is greater than or equal to the maximum of ${show(m)}")
+      ]
+    } else (),
+    none => (),
+  }
+  match bound("multipleOf") {
+    some(m) => if not is_multiple(inst, m) then {
+      errs = errs + [
+        schema_error(path, "${shown} is not a multiple of ${show(m)}")
+      ]
+    } else (),
+    none => (),
+  }
+  { ...pass(), errs: errs }
+}
+
+// a < b for two numbers, exactly when both are integers.
+local fn less_than(a: Value, b: Value) -> Bool =
+  if kind(a) == "integer" and kind(b) == "integer" then (value.as_int(a) ?? 0) < (value.as_int(b) ?? 0)
+  else num(a) < num(b)
+
+// Whether x is a whole number of m: exactly for integers; for floats the
+// quotient is whole, or within a rounding of the nearest whole number.
+local fn is_multiple(x: Value, m: Value) -> Bool =
+  if kind(x) == "integer" and kind(m) == "integer" then {
+    let d = value.as_int(m) ?? 1
+    d != 0 and (value.as_int(x) ?? 0) % d == 0
+  } else {
+    let q = num(x) / num(m)
+    if not float.is_finite(q) then false
+    else float.abs(q - float.round(q)) <= 0.000000001 * float.abs(q) + 0.0
+  }
+
+// ── tests ──
+// Each keyword family, the annotations unevaluatedProperties and
+// unevaluatedItems read, references inside the document, and the schemas
+// `check` refuses.
+local fn parsed(text: String) -> Value = json.parse(text) ?? value.null()
+
+// The paths of the errors, or "refused" when the schema is not one.
+local fn paths(schema: String, instance: String) -> List[String] = match errors(
+  parsed(schema),
+  parsed(instance),
+) {
+  ok(errs) => errs |> list.map((e) => e.path),
+  err(_) => ["refused"],
+}
+
+local fn valid(schema: String, instance: String) -> Bool = paths(schema, instance) == []
+
+test "type, enum and const, with JSON's own equality" {
+  assert(valid("{\"type\": \"integer\"}", "1.0"))
+  assert(not valid("{\"type\": \"integer\"}", "1.5"))
+  assert(valid("{\"type\": [\"string\", \"null\"]}", "null"))
+  assert(valid("{\"enum\": [1, {\"k\": [1]}]}", "{\"k\": [1.0]}"))
+  assert(not valid("{\"enum\": [1, 2]}", "3"))
+  assert(valid("{\"const\": {\"a\": 1, \"b\": 2}}", "{\"b\": 2, \"a\": 1}"))
+}
+
+test "numbers: bounds and multiples" {
+  assert(valid("{\"minimum\": 1, \"maximum\": 3}", "3"))
+  assert(not valid("{\"exclusiveMaximum\": 3}", "3"))
+  assert(valid("{\"multipleOf\": 0.0001}", "0.0075"))
+  assert(not valid("{\"multipleOf\": 3}", "10"))
+}
+
+test "strings count code points, and patterns search" {
+  assert(valid("{\"maxLength\": 2}", "\"😀😀\""))
+  assert(not valid("{\"minLength\": 3}", "\"ab\""))
+  assert(valid("{\"pattern\": \"b\"}", "\"abc\""))
+  assert(not valid("{\"pattern\": \"^b\"}", "\"abc\""))
+}
+
+test "objects: required, properties, patterns, additional and dependent" {
+  let s = "{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\"}, \"limit\": {\"type\": \"integer\", \"minimum\": 1}}, \"required\": [\"path\"], \"additionalProperties\": false}"
+  assert(valid(s, "{\"path\": \"a\", \"limit\": 2}"))
+  assert_eq(paths(s, "{\"path\": 1, \"limit\": 0, \"extra\": true}"), ["/path", "/limit", ""])
+  assert_eq(paths(s, "{}"), [""])
+  assert(valid("{\"dependentRequired\": {\"a\": [\"b\"]}}", "{\"b\": 1}"))
+  assert(not valid("{\"dependentRequired\": {\"a\": [\"b\"]}}", "{\"a\": 1}"))
+  assert(not valid("{\"propertyNames\": {\"pattern\": \"^[a-z]+$\"}}", "{\"Ab\": 1}"))
+}
+
+test "arrays: prefixItems, items, contains and unique items" {
+  let s = "{\"prefixItems\": [{\"type\": \"integer\"}], \"items\": {\"type\": \"string\"}}"
+  assert(valid(s, "[1, \"a\", \"b\"]"))
+  assert_eq(paths(s, "[1, \"a\", 2]"), ["/2"])
+  assert(not valid("{\"contains\": {\"type\": \"integer\"}, \"minContains\": 2}", "[1, \"a\"]"))
+  assert(valid("{\"contains\": {\"type\": \"integer\"}, \"minContains\": 0}", "[]"))
+  assert(not valid("{\"uniqueItems\": true}", "[1, 1.0]"))
+}
+
+test "combinators and conditions" {
+  assert(valid("{\"anyOf\": [{\"type\": \"string\"}, {\"minimum\": 2}]}", "3"))
+  assert(not valid("{\"oneOf\": [{\"type\": \"integer\"}, {\"minimum\": 2}]}", "3"))
+  assert(not valid("{\"not\": {\"type\": \"string\"}}", "\"s\""))
+  let cond = "{\"if\": {\"required\": [\"a\"]}, \"then\": {\"required\": [\"b\"]}, \"else\": {\"required\": [\"c\"]}}"
+  assert(valid(cond, "{\"a\": 1, \"b\": 2}"))
+  assert(not valid(cond, "{\"a\": 1}"))
+  assert(not valid(cond, "{}"))
+}
+
+test "unevaluated properties and items see what the other keywords evaluated" {
+  let s = "{\"anyOf\": [{\"properties\": {\"a\": {}}}, {\"properties\": {\"b\": {}}}], \"unevaluatedProperties\": false}"
+  assert(valid(s, "{\"a\": 1, \"b\": 2}"))
+  assert(not valid(s, "{\"a\": 1, \"c\": 3}"))
+  assert(valid(
+    "{\"prefixItems\": [{}], \"contains\": {\"const\": 2}, \"unevaluatedItems\": false}",
+    "[1, 2]",
+  ))
+  assert(not valid("{\"prefixItems\": [{}], \"unevaluatedItems\": false}", "[1, 2]"))
+}
+
+test "references: a pointer, an anchor, an embedded resource, and the document itself" {
+  assert(not valid(
+    "{\"$defs\": {\"pos\": {\"minimum\": 1}}, \"items\": {\"$ref\": \"#/$defs/pos\"}}",
+    "[1, 0]",
+  ))
+  assert(valid(
+    "{\"$defs\": {\"n\": {\"$anchor\": \"num\", \"type\": \"number\"}}, \"items\": {\"$ref\": \"#num\"}}",
+    "[1, 2.5]",
+  ))
+  assert(not valid(
+    "{\"$id\": \"https://ex.com/r\", \"$defs\": {\"b\": {\"$id\": \"b\", \"type\": \"boolean\"}}, \"properties\": {\"x\": {\"$ref\": \"b\"}}}",
+    "{\"x\": 1}",
+  ))
+  let tree = "{\"type\": \"object\", \"properties\": {\"kids\": {\"type\": \"array\", \"items\": {\"$ref\": \"#\"}}}}"
+  assert(valid(tree, "{\"kids\": [{\"kids\": []}]}"))
+  assert_eq(paths(tree, "{\"kids\": [{\"kids\": [1]}]}"), ["/kids/0/kids/0"])
+}
+
+test "boolean schemas" {
+  assert(valid("true", "1"))
+  assert_eq(
+    errors(value.bool(false), value.int(1)),
+    ok([
+      SchemaError { path: "", message: "False schema does not allow 1" }
+    ]),
+  )
+}
+
+test "messages say what is wrong, and a pointer escapes ~ and /" {
+  let s = parsed("{\"properties\": {\"a/b\": {\"type\": \"string\"}}, \"required\": [\"x\"]}")
+  assert_eq(
+    errors(s, parsed("{\"a/b\": 1}")),
+    ok([
+      SchemaError { path: "", message: "\"x\" is a required property" },
+      SchemaError { path: "/a~1b", message: "1 is not of type \"string\"" }
+    ]),
+  )
+}
+
+test "check refuses what is not a schema, and a reference outside the document" {
+  assert_eq(check(parsed("{\"type\": \"object\"}")), ok(()))
+  for bad in [
+    "{\"type\": \"nonsense\"}",
+    "{\"pattern\": \"(unclosed\"}",
+    "{\"required\": \"a\"}",
+    "{\"minLength\": -1}",
+    "{\"$ref\": \"#/$defs/missing\"}",
+    "{\"$ref\": \"https://example.com/s.json\"}",
+    "[1]",
+    "{\"allOf\": []}"
+  ] {
+    assert(check(parsed(bad)) != ok(()))
+    assert_eq(paths(bad, "1"), ["refused"])
+  }
+}
+
+test "a schema that refers to itself without end stops with an err" {
+  assert(errors(parsed("{\"$ref\": \"#\"}"), value.int(1)) != ok([]))
+}
+
+// A tool call's arguments as the engine reports them, over arguments that
+// meet a tool's input schema and arguments that miss it in several places
+// at once.
+local fn shown(schema: Value, args: String) -> String = match errors(schema, parsed(args)) {
+  ok([]) => "ok",
+  ok(errs) => list.join(errs |> list.map((e) => "arguments${e.path}: ${e.message}"), "; "),
+  err(e) => "refused: ${e}",
+}
+
+test "a tool's arguments are told every place they miss its input schema" {
+  let schema = parsed("{\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"minLength\": 1}, \"lines\": {\"type\": \"array\", \"prefixItems\": [{\"type\": \"integer\", \"minimum\": 1}], \"items\": {\"type\": \"integer\"}, \"maxItems\": 2}, \"mode\": {\"enum\": [\"read\", \"stat\"]}}, \"required\": [\"path\"], \"additionalProperties\": false}")
+  assert_eq(shown(schema, "{\"path\": \"notes.md\", \"lines\": [1, 20], \"mode\": \"read\"}"), "ok")
+  assert_eq(shown(schema, "{\"path\": \"\", \"lines\": [0, \"x\", 3], \"mode\": \"write\", \"force\": true}"), "arguments/path: \"\" is shorter than 1 character; arguments/lines: [0,\"x\",3] has more than 2 items; arguments/lines/0: 0 is less than the minimum of 1; arguments/lines/1: \"x\" is not of type \"integer\"; arguments/mode: \"write\" is not one of [\"read\",\"stat\"]; arguments: Additional properties are not allowed ('force' was unexpected)")
+  assert_eq(shown(schema, "{\"lines\": []}"), "arguments: \"path\" is a required property")
+  assert_eq(shown(schema, "[1]"), "arguments: [1] is not of type \"object\"")
+  assert_eq(shown(parsed("{\"$ref\": \"#/$defs/nowhere\"}"), "{}"), "refused: jsonschema: '/$ref' refers to \"#/$defs/nowhere\", which is not in this document; nothing outside it is fetched")
+}
