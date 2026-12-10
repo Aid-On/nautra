@@ -45,28 +45,26 @@ name without a registry is local; a registry is always written out
 
 ## Commands
 
-| Docker | Nautra | |
-|---|---|---|
-| `docker run IMAGE` | `nautra run IMAGE` | also runs a `.wasm` file directly |
-| `docker run -d --name web` | `nautra run -d --name web` | |
-| `docker run --rm` | `nautra run --rm` | a foreground run leaves nothing behind anyway |
-| `docker build -t app:v1 .` | `nautra build -t app:v1 .` | reads a `Nautrafile`; packages, does not compile |
-| `docker images` | `nautra images` | `-q` prints names, `--json` or `--format json` one object to a line |
-| `docker inspect X` | `nautra inspect X` | an image, a `.wasm` file, a record or a background run; text unless `--json` |
-| `docker tag A B` | `nautra tag A B` | |
-| `docker rmi IMAGE` | `nautra rmi IMAGE` | |
-| `docker pull` / `push` | `nautra pull` / `push` | the registry is always named |
-| `docker login REGISTRY` | `nautra login REGISTRY` | the password comes from stdin, never from the command line |
-| `docker logout REGISTRY` | `nautra logout REGISTRY` | |
-| `docker ps`, `ps -a` | `nautra ps`, `ps -a` | background runs; `-q` prints ids |
-| `docker logs -f --tail 20` | `nautra logs -f -n 20` | `--tail` is accepted too |
-| `docker stop -t 5` | `nautra stop -t 5` | SIGTERM, then SIGKILL |
-| `docker kill -s HUP` | `nautra kill -s HUP` | |
-| `docker start`, `restart` | `nautra start`, `restart` | from the directory the run was started in |
-| `docker wait` | `nautra wait` | prints the exit code |
-| `docker rm`, `rm -f` | `nautra rm`, `rm -f` | |
-| `docker system prune` | `nautra prune -f` | ended runs and unused blobs; without `-f` it only says what would go |
-| `docker image ls`, `container ls` | `nautra image ls`, `container ls` | the noun may come first |
+Every command below is spelled as in Docker and takes Docker's options,
+one-letter ones together (`ps -aq`). A run is what Docker calls a container,
+and is listed under Docker's headers. An image is named by its name or by
+its id.
+
+| Command | |
+|---|---|
+| `run` | also runs a `.wasm` file directly |
+| `build -t app:v1 .` | reads a `Nautrafile`; packages, does not compile |
+| `images`, `image ls` | `-q` ids, `--digests`, `--filter reference=…`, `--format` |
+| `inspect X` | an image, a `.wasm` file, a record or a run; `--format json` is the whole of it, and other templates are not read yet |
+| `tag`, `rmi` | `Untagged:` and `Deleted:` as in Docker |
+| `pull`, `push` | the registry is always named |
+| `login`, `logout` | the password comes from stdin, never from the command line |
+| `ps`, `container ls` | `-a`, `-q`, `-n`, `-l`, `--filter`, `--format` with Docker's field names |
+| `port`, `rename` | |
+| `logs -f --tail 20` | a log has no times in it yet: `-t` and `--since` are refused |
+| `stop -t 5`, `kill -s HUP`, `start`, `restart`, `wait`, `rm -f` | |
+| `system prune`, `container prune`, `image prune` | ended runs and unused blobs; without `-f` it asks |
+| `system df`, `info`, `version` | |
 | `docker compose up` | `nautra run -f nautra.toml` | one workload and its tools; see below |
 
 These have nothing to stand for, and nautra says so when you type them:

@@ -5,44 +5,49 @@ List background runs.
 ## Usage
 
 ```text
-Usage: nautra ps [-a] [-q] [--json]
+Usage: nautra ps [-a] [-q] [-n N] [-l] [--no-trunc] [-f FILTER]… [--format FORMAT]
 
-Lists background runs.
+Lists background runs, the newest first.
 
-  -a, --all           the ones that have ended too, with how they ended
+  -a, --all           the ones that have ended too
   -q, --quiet         only the ids, one to a line
-      --json          one JSON object to a line (also --format json)
+  -n, --last N        the N started last, ended or not
+  -l, --latest        the one started last
+      --no-trunc      the command whole
+  -f, --filter FILTER name=PART, id=START, status=running|exited,
+                      ancestor=IMAGE, or exited=CODE
+      --format FORMAT json, or a template over .ID .Image .Command
+                      .CreatedAt .RunningFor .Ports .State .Status .Names,
+                      with `table` in front for a header
 
-STATUS is `running`, `exited (N)` for a run that ended by itself, or
-`stopped` for one that was ended from outside.
+STATUS is `Up` and for how long, `Exited (N)` for a run that ended by
+itself, or `Exited` for one that was ended from outside.
 ```
 
 ## Examples
 
 ```text
 $ nautra ps
-ID            NAME  IMAGE     STATUS   PORT            STARTED
-5398289e5ec8  web   web.wasm  running  127.0.0.1:8080  2026-12-09T09:41:38Z
+CONTAINER ID  IMAGE     COMMAND     CREATED        STATUS         PORTS                   NAMES
+5398289e5ec8  web.wasm  "web.wasm"  5 minutes ago  Up 5 minutes   127.0.0.1:8080->80/tcp  web
 
 $ nautra ps -a
-ID            NAME          IMAGE       STATUS        PORT            STARTED
-5398289e5ec8  web           web.wasm    running       127.0.0.1:8080  2026-12-09T09:41:38Z
-78097f9e8970  clash         web.wasm    exited (125)  127.0.0.1:8080  2026-12-09T09:45:57Z
-a4e65770fd36  hello-a4e657  hello.wasm  exited (0)    -               2026-12-09T09:45:59Z
+CONTAINER ID  IMAGE       COMMAND       CREATED        STATUS         PORTS                   NAMES
+a4e65770fd36  hello.wasm  "hello.wasm"  1 minute ago   Exited (0)                             hello-a4e657
+78097f9e8970  web.wasm    "web.wasm"    2 minutes ago  Exited (125)   127.0.0.1:8080->80/tcp  clash
+5398289e5ec8  web.wasm    "web.wasm"    5 minutes ago  Up 5 minutes   127.0.0.1:8080->80/tcp  web
 ```
 
 For a script:
 
 ```bash
 nautra ps -q | xargs nautra stop
-nautra ps -a --json | jq -r 'select(.status == "exited" and .exit_code != 0) | .name'
+nautra ps -a --filter status=exited --format '{{.Names}} {{.Status}}'
+nautra ps --format json | jq -r .Names
 ```
 
-Each JSON object has `id`, `name`, `image`, `status` (`running`, `exited` or
-`stopped`), `exit_code` when it exited, `pid`, `publish`, `started`, `args`,
-`line`, `cwd` and `log`.
-
-`nautra container ls` is the same command.
+`nautra container ls` is the same command. Everything about one run is
+`nautra inspect RUN`.
 
 ## See also
 

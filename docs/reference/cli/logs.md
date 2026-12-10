@@ -10,7 +10,9 @@ Usage: nautra logs [-f] [-n LINES] RUN
 Prints what a background run has written to stdout and stderr.
 
   -f, --follow        keep printing until the run ends
-  -n, --tail LINES    only the last LINES lines
+  -n, --tail LINES    only the last LINES lines (all: every line)
+
+A log has no times in it yet, so -t, --since and --until are refused.
 ```
 
 ## Examples

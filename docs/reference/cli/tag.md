@@ -7,19 +7,21 @@ Give a stored image another name.
 ```text
 Usage: nautra tag SOURCE NAME
 
-Gives a stored image another name. Naming it REGISTRY/NAME[:TAG] is how an
-image is made ready to push.
+Gives a stored image another name, and says nothing when it has. SOURCE is
+a name or an id. Naming an image REGISTRY/NAME[:TAG] is how it is made
+ready to push.
 ```
 
 ## Examples
 
 ```text
 $ nautra tag upper:v1 ghcr.io/you/upper:v1
-ghcr.io/you/upper:v1  sha256:1c3ac94c0743ccd08b2be77d3bf610cab3e1c9abc8a4eca0729e45db3941557e
+$ nautra tag 1c3ac94c0743 upper:latest
 ```
 
-Both names are the same image and share its blobs. A new name cannot carry
-a digest: a digest is what an image has, not what it is called.
+It says nothing when it has done it. Both names are the same image and
+share its blobs. A new name cannot carry a digest: a digest is what an
+image has, not what it is called.
 
 ## See also
 

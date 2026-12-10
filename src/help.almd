@@ -54,7 +54,9 @@ fn usage() -> String = """
     run --resume FILE                       continue a recorded run that stopped
     replay FILE                             re-run a recorded run from FILE; nothing is sent
     run -d [--name NAME] …                  the same, in the background; prints the run's id
-    ps [-a]                                 list background runs (-a: ended ones too)
+    ps [-a] [-q] [-f FILTER]                list background runs (-a: ended ones too)
+    port RUN                                where a background run's ports are published
+    rename RUN NAME                         give a background run another name
     logs [-f] [-n LINES] RUN                what a background run has written (-f: keep following)
     stop [-t DURATION] RUN…                 ask a background run to end, then end it
     kill [-s SIGNAL] RUN…                   send a background run a signal (KILL unless named)
@@ -63,11 +65,12 @@ fn usage() -> String = """
     wait RUN…                               wait for background runs to end; prints their exit codes
     rm [-f] RUN…                            forget a background run and its log
     build [-t NAME] [-f Nautrafile] [PATH]  package a .wasm file as an image
-    images                                  list stored images
+    images [-q] [REPOSITORY[:TAG]]          list stored images
     inspect IMAGE|FILE.wasm|RECORD|RUN      what it is: an image's reach and wants, a record's run
     tag SOURCE NAME                         give a stored image another name
-    rmi IMAGE…                              remove stored images
-    prune [-f]                              forget ended runs, remove blobs no image uses
+    rmi [-f] IMAGE…                         remove stored images
+    system prune [-f]                       forget ended runs, remove blobs no image uses
+    info                                    what there is here: runs, images, where they are kept
     pull IMAGE                              fetch an image from an OCI registry
     push IMAGE                              publish an image to an OCI registry
     login [-u USER] REGISTRY                store a login for a registry
@@ -147,7 +150,7 @@ fn of(command: String) -> String? = match command {
   record does not have next. Run it from the directory the record was made in.
   """),
   "build" => some("""
-  Usage: nautra build [-t NAME]… [-f Nautrafile] [PATH]
+  Usage: nautra build [-q] [-t NAME]… [-f Nautrafile] [PATH]
 
   Packages one .wasm file as an image in the local store, and prints each
   name with the image's digest.
@@ -155,6 +158,10 @@ fn of(command: String) -> String? = match command {
     PATH                a directory holding a Nautrafile (default: .), or a .wasm file
     -t, --tag NAME      a name for the image, [REGISTRY/]NAME[:TAG]; may be given again
     -f, --file FILE     the Nautrafile, when it is not PATH/Nautrafile
+    -q, --quiet         print the image's digest and nothing else
+
+  --no-cache, --pull, --rm and --platform wasi/wasm are accepted and change
+  nothing: there is no cache, no base image, and one platform.
 
   A Nautrafile is TOML: wasm = "app.wasm", description = "…", [run] args and
   [run.env], and [wants] mounts, net, env: what a run needs to be granted,
@@ -162,21 +169,32 @@ fn of(command: String) -> String? = match command {
   inputs build the same digest.
   """),
   "images" => some("""
-  Usage: nautra images [-q] [--json]
+  Usage: nautra images [-q] [--digests] [--no-trunc] [-f FILTER]… [--format FORMAT] [REPOSITORY[:TAG]]
 
-  Lists the images in the local store.
+  Lists the images in the local store, or the ones of one repository.
 
-    -q, --quiet         only the names, one to a line
-        --json          one JSON object to a line (also --format json)
+    -q, --quiet         only the ids, one to a line
+        --digests       the digests too
+        --no-trunc      the ids whole
+    -f, --filter FILTER reference=PATTERN (* is any run of characters), or
+                        dangling=false
+        --format FORMAT json, or a template over .Repository .Tag .ID
+                        .Digest .CreatedSince .CreatedAt .Size, with `table`
+                        in front for a header
+
+  An image's id is the start of its digest. Wherever an image is named, its
+  id does as well: nautra run ID, nautra rmi ID, nautra tag ID NAME.
   """),
   "inspect" => some("""
-  Usage: nautra inspect [--json] IMAGE|FILE.wasm|RECORD|RUN
+  Usage: nautra inspect [--format json] IMAGE|FILE.wasm|RECORD|RUN
 
   Says what something is, without running it: a stored image (its digest,
   what it can reach, what it asks to be granted), a .wasm file, a record
   written by `run --record`, or a background run.
 
-        --json          one JSON object (also --format json)
+    -f, --format json   the whole of it, as one JSON object
+        --type TYPE     image or container, as Docker asks; nautra tells
+                        them apart itself
 
   `reach` is read from the binary's imports: the outer bound of what it can
   ever use, whatever it is granted.
@@ -184,37 +202,61 @@ fn of(command: String) -> String? = match command {
   "tag" => some("""
   Usage: nautra tag SOURCE NAME
 
-  Gives a stored image another name. Naming it REGISTRY/NAME[:TAG] is how an
-  image is made ready to push.
+  Gives a stored image another name, and says nothing when it has. SOURCE is
+  a name or an id. Naming an image REGISTRY/NAME[:TAG] is how it is made
+  ready to push.
   """),
   "rmi" => some("""
-  Usage: nautra rmi IMAGE…
+  Usage: nautra rmi [-f] IMAGE…
 
   Removes names from the local store, and every blob no name reaches any
-  more. Exit code 1 if a name was not stored.
+  more. It prints `Untagged:` for each name, and `Deleted:` for an image
+  that has no name left. Exit code 1 if a name was not stored.
+
+    -f, --force         remove every name of an image that is named by its
+                        id and has several
+        --no-prune      leave the blobs no name reaches any more
   """),
-  "prune" => some("""
-  Usage: nautra prune [-f]
+  "system" => some("""
+  Usage: nautra system prune [-f]
+         nautra system df
+         nautra system info
 
-  Forgets every background run that has ended, with its log, and removes
-  every blob no stored image uses. Without -f it only says what would go.
+  `system prune` forgets every background run that has ended, with its log,
+  and removes every blob no stored image uses. It says what it is about to
+  remove and asks first.
 
-    -f, --force         remove them
+    -f, --force         do not ask
+
+  `nautra container prune` is the ended runs alone, and `nautra image prune`
+  the blobs alone. `system df` says how much the images and the runs take,
+  and `system info` is `nautra info`.
+  """),
+  "info" => some("""
+  Usage: nautra info
+
+  Says what there is here: how many runs and how many of them running, how
+  many images, nautra's version, and where it keeps them.
   """),
   "pull" => some("""
-  Usage: nautra pull REGISTRY/NAME[:TAG][@DIGEST]
+  Usage: nautra pull [-q] REGISTRY/NAME[:TAG][@DIGEST]
 
-  Fetches an image from an OCI registry into the local store. Everything is
-  checked against its digest before it is stored, and an image with no Wasm
-  layer (a Linux container image) is refused. `run` pulls an image that names
-  a registry and is not stored yet; `pull` fetches it again, for a tag that
-  has moved.
+  Fetches an image from an OCI registry into the local store, and prints its
+  digest, whether it was new, and its name. Everything is checked against
+  its digest before it is stored, and an image with no Wasm layer (a Linux
+  container image) is refused. `run` pulls an image that names a registry
+  and is not stored yet; `pull` fetches it again, for a tag that has moved.
+
+    -q, --quiet         print the name and nothing else
+        --platform wasi/wasm   accepted: it is the one platform there is
   """),
   "push" => some("""
-  Usage: nautra push REGISTRY/NAME[:TAG]
+  Usage: nautra push [-q] REGISTRY/NAME[:TAG]
 
   Publishes a stored image to an OCI registry. The image is stored under the
   name it is pushed as: `nautra tag app:v1 ghcr.io/you/app:v1` first.
+
+    -q, --quiet         print the name and nothing else
   """),
   "login" => some("""
   Usage: nautra login [-u USER] [--password-stdin] REGISTRY
@@ -238,16 +280,34 @@ fn of(command: String) -> String? = match command {
   Forgets the login stored for a registry. Exit code 1 if there was none.
   """),
   "ps" => some("""
-  Usage: nautra ps [-a] [-q] [--json]
+  Usage: nautra ps [-a] [-q] [-n N] [-l] [--no-trunc] [-f FILTER]… [--format FORMAT]
 
-  Lists background runs.
+  Lists background runs, the newest first.
 
-    -a, --all           the ones that have ended too, with how they ended
+    -a, --all           the ones that have ended too
     -q, --quiet         only the ids, one to a line
-        --json          one JSON object to a line (also --format json)
+    -n, --last N        the N started last, ended or not
+    -l, --latest        the one started last
+        --no-trunc      the command whole
+    -f, --filter FILTER name=PART, id=START, status=running|exited,
+                        ancestor=IMAGE, or exited=CODE
+        --format FORMAT json, or a template over .ID .Image .Command
+                        .CreatedAt .RunningFor .Ports .State .Status .Names,
+                        with `table` in front for a header
 
-  STATUS is `running`, `exited (N)` for a run that ended by itself, or
-  `stopped` for one that was ended from outside.
+  STATUS is `Up` and for how long, `Exited (N)` for a run that ended by
+  itself, or `Exited` for one that was ended from outside.
+  """),
+  "port" => some("""
+  Usage: nautra port RUN [PORT[/tcp]]
+
+  Says where a background run's ports are published: the workload's port,
+  then the address of this machine. With a port, that one's address alone.
+  """),
+  "rename" => some("""
+  Usage: nautra rename RUN NAME
+
+  Gives a background run another name.
   """),
   "logs" => some("""
   Usage: nautra logs [-f] [-n LINES] RUN
@@ -255,7 +315,9 @@ fn of(command: String) -> String? = match command {
   Prints what a background run has written to stdout and stderr.
 
     -f, --follow        keep printing until the run ends
-    -n, --tail LINES    only the last LINES lines
+    -n, --tail LINES    only the last LINES lines (all: every line)
+
+  A log has no times in it yet, so -t, --since and --until are refused.
   """),
   "stop" => some("""
   Usage: nautra stop [-t DURATION] RUN…
@@ -301,6 +363,7 @@ fn of(command: String) -> String? = match command {
   Forgets background runs that have ended, and their logs.
 
     -f, --force         stop one that is still running first
+    -v, --volumes       accepted: a run keeps no volumes to remove with it
   """),
   "version" => some("""
   Usage: nautra version
@@ -326,12 +389,14 @@ fn elsewhere(command: String) -> String? = match command {
   "search" => some("nautra has no registry of its own to search; an image is named with its registry, REGISTRY/NAME"),
   "save" | "load" | "export" | "import" => some("an image moves through a registry (`nautra push`, `nautra pull`); the store at $NAUTRA_HOME/store is a standard OCI image layout"),
   "commit" | "diff" => some("an image is one Wasm binary and never changes; `nautra build` makes a new one"),
+  "prune" => some("it is `nautra system prune`, as in Docker; `nautra container prune` is the ended runs alone, and `nautra image prune` the blobs alone"),
+  "ls" => some("stored images are listed by `nautra images`, or `nautra image ls`"),
   "top" | "stats" | "pause" | "unpause" => some("`nautra ps` lists background runs and `nautra inspect RUN` says which process one is"),
   _ => none,
 }
 
 test "every command the overview names has a usage of its own" {
-  for command in ["run", "replay", "build", "images", "inspect", "tag", "rmi", "prune", "pull", "push", "login", "logout", "ps", "logs", "stop", "kill", "start", "restart", "wait", "rm", "version", "help"] {
+  for command in ["run", "replay", "build", "images", "inspect", "tag", "rmi", "system", "info", "pull", "push", "login", "logout", "ps", "port", "rename", "logs", "stop", "kill", "start", "restart", "wait", "rm", "version", "help"] {
     assert(option.is_some(of(command)))
     assert(string.contains(usage(), "\n  ${command} "))
   }

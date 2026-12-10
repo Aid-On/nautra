@@ -34,7 +34,7 @@ The password is never an argument. There is no `-p`.
 
 ```text
 $ echo "$GITHUB_TOKEN" | nautra login -u you --password-stdin ghcr.io
-logged in to ghcr.io as you
+Login Succeeded
 ```
 
 From the environment:

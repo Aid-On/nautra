@@ -1330,7 +1330,7 @@ mounts = ["ws:/work:ro"]
     started = n("run", "-d", "--name", "agent-bg", "-f", project / "agent.toml", "What does the note say?", env=env)
     check("a composition runs in the background", started, 0)
     for _ in range(100):
-        if "exited" in n("ps", "-a")[1]:
+        if "Exited" in n("ps", "-a")[1]:
             break
         time.sleep(0.1)
     check("its answer is in its log", n("logs", "agent-bg"), 0, out="The note says: THE TIDE IS IN")
@@ -1349,8 +1349,12 @@ def background_checks(n, wasm):
             break
         time.sleep(0.1)
     expect("a background service answers", "GET /bg" in fetch(f"http://127.0.0.1:{port}/bg")[1])
-    check("ps lists a running run", n("ps"), 0, out="running")
-    check("ps shows where it is published", n("ps"), 0, out=f"127.0.0.1:{port}")
+    check("ps lists a running run as Docker does", n("ps"), 0, out="CONTAINER ID  IMAGE")
+    check("ps says it is up", n("ps"), 0, out="  Up ")
+    check("ps shows where it is published, both sides", n("ps"), 0, out=f"127.0.0.1:{port}->80/tcp")
+    check("port says it too", n("port", "web"), 0, out=f"80/tcp -> 127.0.0.1:{port}")
+    check("port with the workload's port says that one's address", n("port", "web", "80"), 0, out=f"127.0.0.1:{port}\n")
+    check("port of a port that is not published says so", n("port", "web", "81"), 125, err="no public port '81/tcp' published for web")
     check("logs shows what it wrote", n("logs", "web"), 0, out=f"serving on http://127.0.0.1:{port}")
     check("a name is used once", n("run", "-d", "--name", "web", "-p", f"{free_port()}:80", wasm("web")), 125, err="already exists")
     check("a run that fails at once says so", n("run", "-d", "--name", "clash", "-p", f"{port}:80", wasm("web")), 125, err="ended at once")
@@ -1358,12 +1362,12 @@ def background_checks(n, wasm):
     check("a run is found by the start of its id", n("stop", run_id[:6]), 0, out="web")
     expect("a stopped service no longer answers", fetch(f"http://127.0.0.1:{port}/")[0] == 0)
     check("ps hides what has ended", n("ps"), 0, absent="web")
-    check("ps -a shows how it ended", n("ps", "-a"), 0, out="exited (0)")
+    check("ps -a shows how it ended", n("ps", "-a"), 0, out="Exited (0)")
     check("stop of an ended run fails", n("stop", "web"), 1, err="is not running")
 
     check("a background command runs to its end", n("run", "-d", "--name", "hi", wasm("hello"), "tide"), 0)
     for _ in range(50):
-        if "exited" in n("ps", "-a")[1].split("hi")[-1].splitlines()[0]:
+        if n("ps", "-a", "-f", "name=hi", "--format", "{{.State}}")[1].strip() == "exited":
             break
         time.sleep(0.1)
     check("its output is kept", n("logs", "hi"), 0, out="hello, tide")
@@ -1379,7 +1383,8 @@ def background_checks(n, wasm):
     for name, value in [("TZ", "UTC"), ("TZ", "America/New_York"), ("LC_ALL", "fr_FR.UTF-8"), ("LANG", "ja_JP.UTF-8")]:
         seen = n("ps", "-q", env={name: value})[1].split()
         expect(f"it is running for a reader with {name}={value}", seen == running, repr(seen))
-    check("a prune under another time zone would not forget it", n("prune", env={"TZ": "Pacific/Auckland"}), 0, absent="loop")
+    check("a prune under another time zone does not count it as ended", n("container", "prune", env={"TZ": "Pacific/Auckland"}, stdin="n\n"), 0, err="all stopped containers: 3 ended runs")
+    expect("and it is still there", n("ps", "-q")[1].split() == running, n("ps", "-q")[1])
     record = n.home / "runs" / running[0] / "run.json"
     kept = json.loads(record.read_text())
     expect("its record says when its process began in a way that does not change with the reader", re.fullmatch(r"(proc|at):\d+", kept["born"]), kept["born"])
@@ -1395,7 +1400,7 @@ def background_checks(n, wasm):
 
     check("rm -f stops and forgets it", n("rm", "-f", "loop"), 0, out="loop")
     check("rm forgets ended runs", n("rm", "web", "hi", "clash"), 0, out="clash")
-    check("nothing is left", n("ps", "-a"), 0, absent="exited")
+    check("nothing is left", n("ps", "-a"), 0, absent="Exited")
     expect("no run directory is left", not any((n.home / "runs").iterdir()))
 
     check("--rm leaves no record", n("run", "-d", "--rm", "--name", "brief", wasm("hello")), 0)
@@ -1734,18 +1739,25 @@ def lifecycle_checks(n, wasm):
 
     expect("it answers", answers())
     check("ps -q prints only ids", n("ps", "-q"), 0, out=run_id, absent="NAME")
-    listed = [json.loads(line) for line in n("ps", "--json")[1].splitlines()]
-    expect("ps --json is one object to a line", [(r["id"], r["name"], r["status"]) for r in listed] == [(run_id, "svc", "running")], repr(listed))
-    expect("ps --format json is the same", n("ps", "--format", "json")[1] == n("ps", "--json")[1])
-    check("ps has no templates", n("ps", "--format", "{{.ID}}"), 125, err="--format takes only json")
+    listed = [json.loads(line) for line in n("ps", "--format", "json")[1].splitlines()]
+    expect("ps --format json is one object to a line, under Docker's names", [(r["ID"], r["Names"], r["State"]) for r in listed] == [(run_id, "svc", "running")], repr(listed))
+    check("ps --format reads a template", n("ps", "--format", "{{.Names}} {{.Ports}}"), 0, out=f"svc 127.0.0.1:{port}->80/tcp\n")
+    check("ps --format table puts a header over it", n("ps", "--format", "table {{.Names}}\\t{{.State}}"), 0, out="NAMES  STATE\nsvc    running")
+    check("a field a run does not have is named, with the ones it has", n("ps", "--format", "{{.Nmaes}}"), 125, err="--format has no .Nmaes here: there are .ID .Image")
+    check("more of the template language than fields is refused", n("ps", "--format", "{{if .Names}}x{{end}}"), 125, err="is more of the template language than that")
+    check("one-letter options go together", n("ps", "-aq"), 0, out=run_id)
+    check("ps --filter picks runs", n("ps", "-q", "--filter", "name=sv"), 0, out=run_id)
+    check("and leaves out the rest", n("ps", "-q", "-f", "name=other"), 0, absent=run_id)
+    check("a filter it does not have is named", n("ps", "-f", "colour=red"), 125, err="--filter has no 'colour' here")
     check("ps refuses what it does not know", n("ps", "--frob"), 125, err="ps has no option '--frob'")
-    check("inspect shows a run", n("inspect", "svc"), 0, out=f"port      127.0.0.1:{port}")
-    shown = json.loads(n("inspect", "--json", "svc")[1])
+    check("--json is gone, for --format json", n("ps", "--json"), 125, err="ps has no option '--json'")
+    check("inspect shows a run", n("inspect", "svc"), 0, out=f"port      127.0.0.1:{port}->80/tcp")
+    shown = json.loads(n("inspect", "--format", "json", "svc")[1])
     expect("inspect --json shows the line it was started with", shown["line"] == ["-p", f"{port}:80", str(wasm("web"))] and shown["status"] == "running", repr(shown))
 
     check("restart stops a run and starts it again", n("restart", "svc"), 0, out="svc")
     expect("it answers again", answers())
-    again = json.loads(n("inspect", "--json", "svc")[1])
+    again = json.loads(n("inspect", "-f", "json", "svc")[1])
     expect("it is the same run, as another process", again["id"] == run_id and again["pid"] != shown["pid"], repr(again))
     expect("the log is carried on", n("logs", "svc")[1].count(f"serving on http://127.0.0.1:{port}") == 2, n("logs", "svc")[1])
     check("logs -n shows the last lines only", n("logs", "-n", "1", "svc"), 0, out="serving on")
@@ -1776,11 +1788,16 @@ def lifecycle_checks(n, wasm):
     check("an older record cannot be started again", n("start", kept["name"]), 125, err="did not keep its line")
     record.write_text(json.dumps(kept))
 
-    would = n("prune")
-    check("prune says what would go", would, 0, out="would remove 2 ended runs (")
-    expect("and names each run", "svc" in would[1] and "once" in would[1], would[1])
-    check("and removes nothing yet", n("ps", "-a"), 0, out="once")
-    check("prune -f forgets ended runs", n("prune", "-f"), 0, out="removed 2 ended runs")
+    check("rename gives a run another name", n("rename", "once", "twice"), 0)
+    check("and it is found by it", n("ps", "-a", "--format", "{{.Names}}"), 0, out="twice", absent="once")
+    check("a name in use is not given twice", n("rename", "twice", "svc"), 125, err="already exists")
+
+    check("prune says what it would remove, and asks", n("system", "prune", stdin="n\n"), 0, err="all stopped containers: 2 ended runs")
+    check("and removes nothing unless the answer is yes", n("ps", "-a"), 0, out="twice")
+    check("the old word for it says where it went", n("prune", "-f"), 125, err="it is `nautra system prune`")
+    pruned = n("container", "prune", "-f")
+    check("container prune -f forgets ended runs", pruned, 0, out="Deleted Containers:")
+    expect("and names each one by its id", pruned[1].count("\n") >= 3 and "Total reclaimed space:" in pruned[1], pruned[1])
     expect("no run directory is left", not any((n.home / "runs").iterdir()))
 
 
@@ -1793,12 +1810,13 @@ def store_checks(n, wasm):
     builds = [subprocess.Popen([n.binary, "build", "-t", f"built-{name}:v1", str(wasm(name))], **quiet) for name in ("env", "dial", "files", "grow", "upper", "wait")]
     codes = [p.wait(timeout=60) for p in tags + builds]
     expect("every one of them succeeded", not any(codes), repr(codes))
-    names = n("images", "-q")[1].split()
+    stored = lambda: n("images", "--format", "{{.Repository}}:{{.Tag}}")[1].split()
+    names = stored()
     expect("16 names given at once are all stored", all(f"side:v{i}" in names for i in range(17)), repr(names))
     expect("6 images built at once are all stored", sum(name.startswith("built-") for name in names) == 6, repr(names))
     removals = [subprocess.Popen([n.binary, "rmi", name], **quiet) for name in names if name != "side:v0"]
     expect("every removal succeeded", not any(p.wait(timeout=60) for p in removals))
-    expect("names removed at once are all gone", n("images", "-q")[1].split() == ["side:v0"], n("images", "-q")[1])
+    expect("names removed at once are all gone", stored() == ["side:v0"], repr(stored()))
     check("what is left still runs", n("run", "side:v0", "still"), 0, out="hello, still")
     expect("no lock is left behind", sorted(p.name for p in (n.home / "store").iterdir()) == ["blobs", "index.json", "oci-layout"], repr(list((n.home / "store").iterdir())))
 
@@ -1809,7 +1827,7 @@ def store_checks(n, wasm):
     left = n.home / "store" / "lock"
     left.mkdir()
     (left / f"held-{gone.pid}").write_text("")
-    check("a lock whose holder is gone is taken over", n("tag", "side:v0", "side:v1"), 0, out="side:v1")
+    check("a lock whose holder is gone is taken over", n("tag", "side:v0", "side:v1"), 0)
     expect("and let go of", not left.exists())
 
     # Several find the same lock left at the same moment: one moves it away,
@@ -1818,7 +1836,7 @@ def store_checks(n, wasm):
     (left / f"held-{gone.pid}").write_text("")
     crowd = [subprocess.Popen([n.binary, "tag", "side:v0", f"crowd:v{i}"], **quiet) for i in range(12)]
     expect("a lock left behind does not stop a crowd", not any(p.wait(timeout=60) for p in crowd))
-    names = n("images", "-q")[1].split()
+    names = stored()
     expect("and every one of their names is stored", all(f"crowd:v{i}" in names for i in range(12)) and not left.exists(), repr(names))
     check("the crowd's names are removed", n("rmi", *[f"crowd:v{i}" for i in range(12)]), 0)
 
@@ -1834,16 +1852,28 @@ def store_checks(n, wasm):
         expect(f"and the wait ends when it is let go ({what})", waiting.wait(timeout=30) == 0)
         check(f"the name given after the wait is removed ({what})", n("rmi", "side:waited"), 0)
 
-    listed = [json.loads(line) for line in n("images", "--json")[1].splitlines()]
-    expect("images --json is one object to a line", [i["name"] for i in listed] == ["side:v0", "side:v1"] and all(i["digest"].startswith("sha256:") and i["kind"] == "module" for i in listed), repr(listed))
+    listed = [json.loads(line) for line in n("images", "--format", "json")[1].splitlines()]
+    expect("images --format json is one object to a line, under Docker's names", [(i["Repository"], i["Tag"]) for i in listed] == [("side", "v0"), ("side", "v1")] and all(i["Digest"].startswith("sha256:") and i["Digest"][7:19] == i["ID"] for i in listed), repr(listed))
+    image_id = listed[0]["ID"]
+    check("images lists as Docker does", n("images"), 0, out="REPOSITORY  TAG  IMAGE ID")
+    check("images -q prints one id for an image with two names", n("images", "-q"), 0, out=f"{image_id}\n")
+    check("images takes a repository", n("images", "--format", "{{.Tag}}", "side"), 0, out="v0\nv1")
+    check("or a name", n("images", "--format", "{{.Tag}}", "side:v1"), 0, out="v1\n")
+    check("--filter reference takes a pattern", n("images", "--format", "{{.Tag}}", "--filter", "reference=si*:v1"), 0, out="v1\n")
+    check("--digests shows them", n("images", "--digests"), 0, out="DIGEST")
     check("images refuses what it does not know", n("images", "--frob"), 125, err="images has no option")
-    check("images takes no name", n("images", "side:v0"), 125, err="takes no name")
-    check("the noun may come first", n("image", "ls", "-q"), 0, out="side:v0\nside:v1")
-    shown = json.loads(n("inspect", "--json", "side:v0")[1])
-    expect("inspect --json describes an image", shown["name"] == "side:v0" and shown["kind"] == "module" and shown["reach"] == [], repr(shown))
+    check("the noun may come first", n("image", "ls", "--format", "{{.Tag}}"), 0, out="v0\nv1")
+    check("an image runs by its id", n("run", image_id, "by-id"), 0, out="hello, by-id")
+    check("and is tagged by it", n("tag", image_id, "side:v2"), 0)
+    check("rmi of an id with several names asks for -f", n("rmi", image_id), 125, err="is the id of an image with 3 names (side:v0, side:v1, side:v2)")
+    check("rmi says what it untagged", n("rmi", "side:v2"), 0, out="Untagged: side:v2\n")
+    shown = json.loads(n("inspect", "--format", "json", "side:v0")[1])
+    expect("inspect --format json describes an image", shown["name"] == "side:v0" and shown["kind"] == "module" and shown["reach"] == [], repr(shown))
+    check("inspect takes an id", n("inspect", image_id), 0, out="name      side:")
     check("inspect names what it looked for", n("inspect", "nowhere"), 125, err="nothing to inspect named 'nowhere'")
-    check("rmi removes the rest", n("rmi", "side:v0", "side:v1"), 0)
-    check("prune finds nothing more to remove", n("prune"), 0, out="0 unused blobs")
+    removed = n("rmi", "-f", image_id)
+    check("rmi -f of an id removes every name", removed, 0, out="Untagged: side:v0\nUntagged: side:v1\nDeleted: sha256:")
+    check("image prune finds nothing more to remove", n("image", "prune", "-f"), 0, out="Total reclaimed space: 0B")
 
 
 def login_checks(n, work):
@@ -1861,10 +1891,10 @@ def login_checks(n, work):
         check(f"push without a login is refused ({how})", n("push", name), 125, err=f"nautra login {registry}")
         check(f"a wrong password is refused ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="wrong\n"), 125, err="rejected the login")
         expect(f"and is not stored ({how})", not auth.exists() or registry not in auth.read_text())
-        check(f"login ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out=f"logged in to {registry} as tide")
+        check(f"login ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out="Login Succeeded")
         expect("the logins are readable by their owner alone", auth.stat().st_mode & 0o777 == 0o600, oct(auth.stat().st_mode))
         expect("a login is kept under its registry", list(json.loads(auth.read_text())["auths"]) == [registry], auth.read_text())
-        check(f"push as the stored login ({how})", n("push", name), 0, out=name)
+        check(f"push as the stored login ({how})", n("push", name), 0, out="v1: digest: sha256:")
         check(f"another home has no login ({how})", n("pull", name, home=work / f"no-login-{bearer}"), 125, err="nautra login")
         check(f"the image is removed here ({how})", n("rmi", name), 0)
         check(f"run pulls it as the stored login ({how})", n("run", name, "login"), 0, out="hello, login", err="pulling")
@@ -1876,7 +1906,7 @@ def login_checks(n, work):
 
         # The environment's login is one command's own, and comes first.
         check(f"the environment's login is used in place of the stored one ({how})", n("pull", name, env={"NAUTRA_USERNAME": "tide", "NAUTRA_PASSWORD": "stale"}), 125, err="rejected the login" if bearer else "access denied")
-        check(f"logout ({how})", n("logout", registry), 0, out=f"logged out of {registry}")
+        check(f"logout ({how})", n("logout", registry), 0, out=f"Removing login credentials for {registry}")
         expect("the login is gone from the file", json.loads(auth.read_text())["auths"] == {}, auth.read_text())
         check(f"after logout the registry refuses again ({how})", n("pull", name), 125, err="nautra login")
         check(f"logout of nothing fails ({how})", n("logout", registry), 1, err="no login for")
@@ -1891,8 +1921,8 @@ def login_checks(n, work):
         registry, kept = scratch_registry(login=("tide", "p:ss word"), bearer=bearer, uploads_at=there)
         name = f"{registry}/team/hello:v1"
         n("build", "-t", name, source)
-        check(f"login to a registry that keeps uploads elsewhere ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out="logged in to")
-        check(f"a push whose uploads go to another host succeeds ({how})", n("push", name), 0, out=name)
+        check(f"login to a registry that keeps uploads elsewhere ({how})", n("login", "-u", "tide", "--password-stdin", registry, stdin="p:ss word\n"), 0, out="Login Succeeded")
+        check(f"a push whose uploads go to another host succeeds ({how})", n("push", name), 0, out="digest: sha256:")
         expect(f"the blobs arrived there, and the login did not ({how})", len(kept_there) == 2 and kept == {} and heard_there == [], f"{len(kept_there)} blobs there, heard {heard_there!r}")
         closed, _ = scratch_registry(login=("someone", "else"), seen=heard_there)
         registry, _ = scratch_registry(login=("tide", "p:ss word"), bearer=bearer, uploads_at=closed)
@@ -1910,12 +1940,12 @@ def login_checks(n, work):
 
     open_registry, _ = scratch_registry()
     check("a registry that asks nobody takes any login, and nautra says it was not checked", n("login", "-u", "anyone", open_registry, env={"NAUTRA_PASSWORD": "x"}), 0,
-        out=f"stored a login for {open_registry} as anyone; the registry asked for none, so this one was not checked")
+        out="Login Succeeded", err=f"{open_registry} asked for no login, so this one was stored without being checked")
     check("logout of it", n("logout", open_registry), 0)
     check("login needs a registry", n("login"), 125, err="login needs a registry")
     check("login takes a host, not a URL", n("login", "-u", "tide", "https://ghcr.io", stdin="x"), 125, err="is not a registry")
     check("login needs a user", n("login", "ghcr.io", stdin="x"), 125, err="login needs a user")
-    check("a password is not taken from the command line", n("login", "-u", "tide", "-p", "secret", "ghcr.io"), 125, err="login has no option '-p'")
+    check("a password is not taken from the command line", n("login", "-u", "tide", "-p", "secret", "ghcr.io"), 125, err="login takes no password on the command line")
     check("login needs a password", n("login", "-u", "tide", "ghcr.io"), 125, err="--password-stdin")
 
 
@@ -2342,7 +2372,7 @@ def listen_checks(n, work):
     check("listen: the example builds as an image", n("build", "-t", "examples/kv-server", examples / "kv-server"), 0, out="examples/kv-server:latest")
     check("listen: its image says what it asks for", n("inspect", "examples/kv-server"), 0, out="asks for  -v <dir>:/data, -p 6379:6379")
     check("listen: and a run that gives it nothing is told", n("run", "examples/kv-server"), 1, err="this image asks for grants this run does not give: -v <dir>:/data  -p 6379:6379")
-    shown = json.loads(n("inspect", "--json", "examples/kv-server")[1])
+    shown = json.loads(n("inspect", "--format", "json", "examples/kv-server")[1])
     expect("listen: inspect --json has what it asks for", shown["wants"]["ports"] == ["6379"], repr(shown.get("wants")))
 
 
@@ -2399,6 +2429,12 @@ def docker_line_checks(n, wasm, work):
     check("docker: and a file that is there is not written over", n("run", "-d", "--cidfile", cid, wasm("spin")), 125, err="is there already")
     check("docker: a foreground run has no id to write", n("run", "--cidfile", work / "other.cid", hello), 125, err="a foreground run has none: add -d")
     n("rm", "-f", "cid")
+    check("docker: -v prints the version", n("-v"), 0, out="nautra ")
+    check("docker: info says what there is", n("info"), 0, out="Containers: ")
+    check("docker: system df says what it takes", n("system", "df"), 0, out="TYPE           TOTAL  ACTIVE  SIZE")
+    check("docker: build takes Docker's options that change nothing", n("build", "-q", "--no-cache", "--pull", "--platform", "wasi/wasm", hello), 0, out="sha256:")
+    check("docker: and refuses another platform", n("build", "--platform", "linux/amd64", hello), 125, err="nautra runs WebAssembly")
+    check("docker: a log has no times to show yet", n("logs", "-t", "x"), 125, err="a run's log has no times in it yet")
 
 
 def run_checks(n, work):
@@ -2559,13 +2595,13 @@ def run_checks(n, work):
         print("FAIL  pinned builds are reproducible")
     else:
         print("ok    pinned builds are reproducible")
-    check("images lists it", n("images"), 0, out="upper:v1")
+    check("images lists it", n("images", "--format", "{{.Repository}}:{{.Tag}}", "upper"), 0, out="upper:v1")
     check("inspect shows what it asks for", n("inspect", "upper:v1"), 0, out="asks for  -v <dir>:/data, --allow-net api.example.com:443, -e API_TOKEN")
     check("an image's wants are named, not granted", n("run", "upper:v1"), 1, err="asks for grants this run does not give: -v <dir>:/data")
     check("an image runs with its own arguments", n("run", "-v", f"{data}:/data", "upper:v1"), 0, out="copied 5 characters from /data/in.txt")
     check("build straight from a .wasm file", n("build", "-t", "hello:v1", wasm("hello")), 0, out="hello:v1  sha256:")
-    check("tag adds a name", n("tag", "hello:v1", "hello:latest"), 0, out="hello:latest")
-    check("rmi removes a name", n("rmi", "hello:v1"), 0, out="removed hello:v1")
+    check("tag adds a name, and says nothing", n("tag", "hello:v1", "hello:latest"), 0, out="")
+    check("rmi removes a name", n("rmi", "hello:v1"), 0, out="Untagged: hello:v1\n")
     check("the other name still runs", n("run", "hello", "again"), 0, out="hello, again")
     check("rmi of nothing fails", n("rmi", "hello:v1"), 1, err="no image named hello:v1")
     (work / "Typo").write_text('wasm = "files.wasm"\n[want]\nmounts = []\n')
@@ -2705,7 +2741,7 @@ def binary_push_pull_checks(n, registry, work, received=None):
         digest = "sha256:" + hashlib.sha256(layer).hexdigest()
         name = f"{registry}/nautra-test/{label}:v1"
         check(f"build the {label} image", n("build", "-t", name, source), 0, out=name)
-        check(f"push the {label} image", n("push", name), 0, out=name)
+        check(f"push the {label} image", n("push", "-q", name), 0, out=f"{name}\n")
         if received is not None:
             got = received.get(digest, b"")
             expect(f"the registry got the {label} layer byte for byte", got == layer,
@@ -2718,11 +2754,13 @@ def binary_push_pull_checks(n, registry, work, received=None):
 def registry_checks(n, registry, work):
     name = f"{registry}/nautra-test/hello:v1"
     check("build for a registry", n("build", "-t", name, WASM / "hello.wasm"), 0, out=name)
-    check("push", n("push", name), 0, out=name)
-    check("push again uploads nothing", n("push", name), 0, out="(0 blobs uploaded)")
+    check("push says where, as Docker does", n("push", name), 0, out=f"The push refers to repository [{registry}/nautra-test/hello]\nv1: digest: sha256:")
+    check("push again", n("push", name), 0, out="v1: digest: sha256:")
     elsewhere = work / "elsewhere"
     check("run pulls what is not stored", n("run", name, "registry", home=elsewhere), 0, out="hello, registry", err="pulling")
-    check("pull lists it", n("images", home=elsewhere), 0, out=name)
+    check("pull lists it", n("images", home=elsewhere), 0, out=f"{registry}/nautra-test/hello  v1")
+    check("pull of what is stored says it is up to date", n("pull", name, home=elsewhere), 0, out=f"Status: Image is up to date for {name}\n{name}\n")
+    check("pull -q says the name alone", n("pull", "-q", name, home=elsewhere), 0, out=f"{name}\n", absent="Digest")
     check("a missing image is not found", n("pull", f"{registry}/nautra-test/absent:v1", home=elsewhere), 125, err="not found")
     binary_push_pull_checks(n, registry, work)
 
