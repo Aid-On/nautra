@@ -49,7 +49,7 @@ Each on the closed side:
 
 ## What is nautra's own
 
-Words Docker has no word for: `--allow-net`, `--secret`, `--auth`,
+Words Docker has no word for: `--allow-net`, `--secret`, `--auth`, `--only`,
 `--audit`, `--record`, `replay`, `--resume`, `--fuel`, `--timeout`,
 `--declared-only`, and `run -f nautra.toml`.
 

@@ -206,6 +206,17 @@ code, out, err, _ = run("--pull", "never", f"{made}:v2")
 expect("--pull never fetches nothing", code != 0 and "--pull never" in err, (code, err))
 code, out, err, _ = run(f"{made}:zstd")
 expect("a layer that cannot be unpacked is said, and leaves no disk", code != 0 and "zstd" in err and not [p for p in (home / "cache/linux").iterdir() if ".tmp-" in p.name], (code, err))
+use = """
+import http.client, os, ssl
+def ask(method, path, **headers):
+    c = http.client.HTTPSConnection(os.environ["API"]); c.putrequest(method, path, skip_accept_encoding=True)
+    for name, value in {"Authorization": "Bearer " + os.environ["API_KEY"], "Content-Length": "0", **headers}.items(): c.putheader(name.replace("_", "-"), value)
+    c.endheaders(); r = c.getresponse(); r.read(); return r.status
+print(ask("POST", "/only/m"), ask("GET", "/only/m"), ask("POST", "/only/m/../k"), ask("POST", "/only/%6d"), ask("POST", "/only/m", X_HTTP_Method_Override="DELETE"), ask("POST", "/only/k"), ask("POST", "/only/m"), ask("POST", "/only/m"))
+"""
+code, out, err, _ = run("--secret", f"API_KEY@api.test:{api}", "--allow-net", f"127.0.0.0/8:{api}", "-e", f"API=api.test:{api}", "--only", f"POST api.test:{api}/only/m max=2", image, "python3", "-c", use)
+expect("--only lets out the requests it names, as many as it says", out == "200 403 403 403 403 403 200 403\n", (code, out, err))
+expect("the server saw those and no others", [request.split("\n")[0] for request in api_seen if "/only/" in request.split("\n")[0]] == ["/only/m", "/only/m"], api_seen)
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
 expect("without --linux a stored Linux image says what to add", going.returncode != 0 and "--linux" in going.stderr, going.stderr)
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")

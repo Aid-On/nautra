@@ -53,6 +53,7 @@ These keys are the same in `[agent]`, in a tool and in a check that names an
 | `env` | list of `"NAME=VALUE"` or `"NAME"` | `-e` |
 | `secrets` | list of `"NAME@HOST"` | `--secret` |
 | `auth` | list of `"SCHEME@HOST[,KEY=VALUE]"` | `--auth` |
+| `only` | list of `"METHOD HOST/PATH [max=N]"` | `--only` |
 | `timeout` | string, such as `"30s"` | `--timeout` |
 | `memory` | string, such as `"64m"` | `-m` |
 | `fuel` | whole number above zero | `--fuel` |

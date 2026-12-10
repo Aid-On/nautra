@@ -76,6 +76,11 @@ type SecretGrant = { name: String, hosts: List[NetRule] }
 // file's.
 type AuthGrant = { scheme: String, host: NetRule, params: List[(String, String)] }
 
+// What the HTTP requests to one host may be (`--only`, ADR-0011). It opens
+// nothing: a host with such a rule gets no other request. `path` ends in `/*`
+// when it is everything under a path. `max` is how many, 0 for no bound.
+type OnlyRule = { methods: List[String], host: NetRule, path: String, max: Int }
+
 type Grants = {
   mounts: List[Mount],
   env: List[EnvGrant],
@@ -96,6 +101,7 @@ type Grants = {
   listen: List[String],
   secrets: List[SecretGrant],
   auths: List[AuthGrant],
+  only: List[OnlyRule],
   // A file every decision at the run's boundary is appended to, or "".
   audit: String,
   // A file the run's exchanges are written to, so it can be replayed, or "".
@@ -141,6 +147,7 @@ fn nothing() -> Grants = Grants {
   listen: [],
   secrets: [],
   auths: [],
+  only: [],
   audit: "",
   record: "",
   declared_only: false,
@@ -320,6 +327,43 @@ fn parse_auth(text: String) -> AuthGrant! = {
   AuthGrant { scheme: scheme, host: { ...rule, port: if rule.port == 0 then 443 else rule.port }, params: params }
 }
 
+// `METHOD[,METHOD…] HOST[:PORT]/PATH [max=N]`. `*` is every method, and a
+// path that ends in `/*` is everything under it. A path is compared as it is
+// written, so one no request could match is refused here.
+fn parse_only(text: String) -> OnlyRule! = {
+  let how = "write 'METHOD HOST/PATH', for example 'POST api.example.com/v1/messages' or 'GET,HEAD api.example.com/v1/files/* max=20'"
+  let (said, place, most) = match string.split(text, " ") |> list.filter((word) => word != "") {
+    [m, p] => (m, p, 0),
+    [m, p, n] => {
+      let count = string.strip_prefix(n, "max=") |> option.flat_map((digits) => if is_number(digits) then int.parse(digits)? else none) ?? 0
+      guard count > 0 else err("'${n}' in '${text}' is not how many requests: write max=N")
+      (m, p, count)
+    },
+    _ => err("'${text}' does not say which requests: ${how}")!,
+  }
+  let methods = string.split(said, ",")
+  for method in methods {
+    guard method == "*" or (method != "" and string.to_list(method) |> list.all((c) => string.contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c))) else err("'${method}' in '${text}' is not a method: ${how}")
+  }
+  let (where, rest) = string.split_once(place, "/") |> option.to_result("'${place}' names no path: write ${place}/* for every path")!
+  let rule = parse_net(where)!
+  guard rule.host != PUBLIC else err("--only is about one named host, not '${where}'")
+  let path = "/${rest}"
+  let written = string.strip_suffix(path, "/*") ?? path
+  let strange = ["*", "?", "#", "\\", ";", "//"] |> list.any((part) => string.contains(written, part))
+    or (string.split(written, "/") |> list.any((segment) => segment == "." or segment == ".."))
+  guard not strange else err("'${path}' is not a path requests are compared with: a * stands only at the end, after a /, and there is no ?, #, ;, // or ..")
+  OnlyRule { methods: methods, host: { ...rule, port: if rule.port == 0 then 443 else rule.port }, path: path, max: most }
+}
+
+local fn host_key(host: String) -> String = string.to_lower(string.strip_suffix(host, ".") ?? host)
+
+// A rule about a host the run does not name bounds nothing, so it is taken
+// for a host spelled wrong.
+local fn bounds_something(g: Grants, rule: OnlyRule) -> Bool =
+  (g.net + (g.secrets |> list.flat_map((s) => s.hosts)) + (g.auths |> list.map((a) => a.host)))
+    |> list.any((named) => host_key(named.host) == host_key(rule.host.host) and (named.port == 0 or named.port == rule.host.port))
+
 local fn scaled(text: String, units: List[(String, Int)], what: String) -> Int! = {
   let lower = string.to_lower(text)
   let (digits, factor) = units
@@ -352,6 +396,7 @@ local fn with_value(g: Grants, flag: String, text: String) -> Grants! = match fl
   },
   "--secret" => { ...g, secrets: g.secrets + [parse_secret(text)!] },
   "--auth" => { ...g, auths: g.auths + [parse_auth(text)!] },
+  "--only" => { ...g, only: g.only + [parse_only(text)!] },
   "--audit" => { ...g, audit: text },
   "--record" => { ...g, record: text },
   "-m" | "--memory" => { ...g, memory_bytes: parse_size(text)! },
@@ -406,7 +451,7 @@ fn option_groups(args: List[String]) -> List[List[String]] = {
 }
 
 local fn takes_value(flag: String) -> Bool =
-  list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "-p", "--publish", "--secret", "--auth", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
+  list.contains(["-v", "--volume", "-e", "--env", "--allow-net", "-p", "--publish", "--secret", "--auth", "--only", "--audit", "--record", "-m", "--memory", "--timeout", "--fuel"], flag)
 
 // Whether an option of a `run` line takes the word after it: a grant with a
 // value, or one of the options that are read before the grants are (`-f`,
@@ -520,6 +565,9 @@ fn parse_run(args: List[String]) -> RunLine! = {
     }
   }
   guard image != "" else err("run needs an image or a .wasm file")
+  for rule in grants.only {
+    guard bounds_something(grants, rule) else err("--only is about ${rule.host.host}:${rule.host.port}, which no --secret, --auth or --allow-net of this run names: it would bound nothing")
+  }
   guard grants.record == "" or list.is_empty(grants.ports) else err("--record is for a run whose exchanges it starts itself; one with a published port takes requests from outside, which a record cannot replay")
   guard not (detach and grants.stdin) else err("-d runs without a terminal, so -i has nothing to read from")
   // A foreground run leaves nothing behind for a name to find. With --rm
@@ -528,6 +576,24 @@ fn parse_run(args: List[String]) -> RunLine! = {
   guard name == "" or detach or remove else err("--name names a run that stays, and a foreground run leaves nothing behind: add -d to run it in the background, or --rm to say it is to leave nothing")
   guard cidfile == "" or detach else err("--cidfile is where a background run's id is written, and a foreground run has none: add -d")
   RunLine { grants: grants, image: image, args: list.drop(args, i), detach: detach, name: name, remove: remove, run_id: run_id, pull: pull, quiet: quiet, cidfile: cidfile }
+}
+
+test "--only says what the requests to a host may be" {
+  assert_eq(parse_only("POST api.example.com/v1/messages"), ok(OnlyRule { methods: ["POST"], host: NetRule { host: "api.example.com", port: 443 }, path: "/v1/messages", max: 0 }))
+  assert_eq(parse_only("GET,HEAD 127.0.0.1:8080/v1/files/* max=20"), ok(OnlyRule { methods: ["GET", "HEAD"], host: NetRule { host: "127.0.0.1", port: 8080 }, path: "/v1/files/*", max: 20 }))
+  assert_eq(parse_only("* [::1]:80/*")!.path, "/*")
+  for wrong in ["", "POST", "api.example.com/v1", "post a.com/", "POST a.com", "POST a.com/a*", "POST a.com/*/b", "POST a.com/a?b=1", "POST a.com/../a", "POST a.com//a", "POST a.com/a;b", "POST a.com/a max=0", "POST a.com/a max=x", "POST a.com/a 20", "POST */a", "POST public:443/a", ",POST a.com/a"] {
+    assert(result.is_err(parse_only(wrong)))
+  }
+}
+
+test "--only is about a host the run names" {
+  for named in [["--secret", "K@api.example.com"], ["--auth", "sigv4@api.example.com"], ["--allow-net", "API.example.com."], ["--allow-net", "api.example.com:443"]] {
+    assert(result.is_ok(parse_run(["--only", "POST api.example.com/v1"] + named + ["app"])))
+  }
+  for other in [[], ["--secret", "K@api.example.org"], ["--allow-net", "api.example.com:8443"], ["--allow-net", "*:443"]] {
+    assert(result.is_err(parse_run(other + ["--only", "POST api.example.com/v1", "app"])))
+  }
 }
 
 // What a run of a Linux image cannot be given yet, said before it starts.
