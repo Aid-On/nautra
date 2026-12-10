@@ -4,9 +4,11 @@
 
 import env
 import fs
+import hex
 import json
 import path
 import process
+import zstd
 import self.engine
 import self.image
 import self.oci
@@ -44,6 +46,48 @@ fn launch(doc: Value, said: List[String]) -> Launch! = {
 
 effect fn disks() -> String = path.join(path.join(store.home()!, "cache"), "linux")
 
+// A layer compressed with zstd, which the helper in the guest does not read.
+// It is decompressed here, a block at a time, by a decoder in Almide; what
+// comes out is still read as an archive only in the guest.
+let ZSTD_MAGIC = "28b52ffd"
+
+// The disk holds 4 GiB, so layers that come to more than that cannot fit.
+let MOST_UNPACKED = 4294967296
+
+var PACKED: Bytes = bytes.new()
+
+var PLAIN: Bytes = bytes.new()
+
+var PLAIN_PATH: String = ""
+
+var PLAIN_ROOM: Int = 0
+
+local fn keep(piece: Bytes, from: Int, to: Int) -> Unit = {
+  PLAIN = PLAIN + bytes.slice(piece, from, to)
+}
+
+local effect fn put_down() -> Unit = {
+  PLAIN_ROOM = PLAIN_ROOM - bytes.len(PLAIN)
+  guard PLAIN_ROOM >= 0 else err("its layers come to more than ${MOST_UNPACKED} bytes")!
+  fs.append_bytes(PLAIN_PATH, PLAIN)!
+  PLAIN = bytes.new()
+}
+
+local effect fn next(at: Int, want: Int) -> Bytes = {
+  put_down()!
+  bytes.slice(PACKED, at, int.min(at + want, bytes.len(PACKED)))
+}
+
+local effect fn plain_layer(data: Bytes, target: String) -> Unit = {
+  fs.write_bytes(target, bytes.new())!
+  PACKED = data
+  PLAIN = bytes.new()
+  PLAIN_PATH = target
+  let _ = zstd.decompress_from(bytes.len(data), next, (_) => (), keep)!
+  PACKED = bytes.new()
+  put_down()!
+}
+
 // The disk an image's layers make, unpacked the first time it is asked for
 // and kept under its manifest's digest. The layers are unpacked inside a
 // guest, by the program that starts a workload there: nothing of an image is
@@ -53,26 +97,44 @@ effect fn disk(store_dir: String, digest: String, m: oci.Manifest, said: String,
   let made = path.join(dir, "${string.strip_prefix(digest, "sha256:") ?? digest}.disk")
   if fs.is_file(made) then made else {
     let r = runner()!
-    for layer in m.layers {
-      let _ = store.read_blob(store_dir, layer.digest)!
-    }
     if not quiet then eprintln("unpacking ${said}, once")
-    fs.mkdir_p(dir)!
     let scratch = "${made}.tmp-${process.pid()}"
-    let made_of = value.object([
-      ("runner", value.string(r.program)),
-      ("helper", value.string(r.helper)),
-      ("blobs", value.string(path.dirname(store.blob_path(store_dir, digest)))),
-      ("unpack", value.array(m.layers |> list.map((layer) => value.string(string.strip_prefix(layer.digest, "sha256:") ?? "")))),
-    ])
-    let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
-    if outcome.exit_code != 0 then {
-      let _ = fs.remove(scratch)
-      err("cannot unpack ${said}: ${string.take(oci.printable(outcome.error), 300)}")!
+    let plain = "${scratch}.layers"
+    fs.mkdir_p(plain)!
+    let done: Result[Unit, String] = unpack(store_dir, m, r, scratch, plain)
+    let _ = fs.remove_all(plain)
+    match done {
+      ok(_) => fs.rename(scratch, made)!,
+      err(why) => {
+        let _ = fs.remove(scratch)
+        err("cannot unpack ${said}: ${string.take(oci.printable(why), 300)}")!
+      },
     }
-    fs.rename(scratch, made)!
     made
   }
+}
+
+local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: String, plain: String) -> Unit = {
+  PLAIN_ROOM = MOST_UNPACKED
+  var names: List[String] = []
+  for (at, layer) in list.enumerate(m.layers) {
+    let data = store.read_blob(store_dir, layer.digest)!
+    if hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data)))) == ZSTD_MAGIC then {
+      plain_layer(data, path.join(plain, "${at}"))!
+      names = names + ["plain/${at}"]
+    } else {
+      names = names + ["layers/${string.strip_prefix(layer.digest, "sha256:") ?? ""}"]
+    }
+  }
+  let made_of = value.object([
+    ("runner", value.string(r.program)),
+    ("helper", value.string(r.helper)),
+    ("blobs", value.string(path.dirname(store.blob_path(store_dir, m.config.digest)))),
+    ("plain", value.string(plain)),
+    ("unpack", value.array(names |> list.map(value.string))),
+  ])
+  let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
+  guard outcome.exit_code == 0 else err(outcome.error)!
 }
 
 local fn built(architecture: String, config: List[(String, Value)]) -> Value =

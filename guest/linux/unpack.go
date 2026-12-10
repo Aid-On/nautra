@@ -44,7 +44,7 @@ func layer(f io.Reader) error {
 	from := io.Reader(b)
 	head, _ := b.Peek(4)
 	if string(head) == "\x28\xb5\x2f\xfd" {
-		return errors.New("compressed with zstd, which nautra does not unpack yet")
+		return errors.New("compressed with zstd, and was to be decompressed before it got here")
 	}
 	if strings.HasPrefix(string(head), "\x1f\x8b") {
 		z, err := gzip.NewReader(b)

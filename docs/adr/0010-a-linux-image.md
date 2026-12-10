@@ -60,7 +60,9 @@ digest in `cache/linux`, and each run writes to a copy in memory
 The layers are checked against their digests and unpacked inside a guest, by
 `nautra-guest` in a chroot of the new disk. An archive made to write outside
 the place it is unpacked in has nowhere else to write, and nothing on this
-machine reads it as an archive. python:3.13-slim takes about 26 seconds, once.
+machine reads it as an archive. A layer compressed with zstd is decompressed
+first, on this machine, by [a decoder in Almide](https://github.com/almide/zstd)
+that holds one window of at most 128 MiB; gzip is read in the guest. python:3.13-slim takes about 26 seconds, once.
 
 `linux/arm64` is the only platform, since it is the guest's. A name stored as
 a WebAssembly image is pulled again with `--linux`, as Docker does for another
@@ -84,7 +86,6 @@ decides nothing, so it is not where the policy has to be read.
   found, so the request goes out without the key.
 - `-p`, `--record`, `--fuel`, tools and checks are refused.
 - A mounted directory is held to the 512 names of §3.
-- Layers compressed with zstd are refused.
 - `nautra inspect` has nothing to say of a Linux image. The grants are the
   only bound.
 - The guest's processor is emulated. It is for what exists only for Linux.
