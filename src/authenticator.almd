@@ -12,6 +12,11 @@
 // a scheme, so the question it is asked carries no key, and neither does the
 // request document of a run.
 //
+// The same copy checks a tool call's arguments against the tool's input
+// schema (ADR-0006 §3): a question with `schema` and `arguments` is answered
+// with `errors`, every place the arguments do not meet the schema, as
+// jsonschema.almd finds them.
+//
 // To add a scheme: write its file after auth_sigv4.almd, and add it to the
 // three matches below. Nothing else changes — not the option, not the
 // engine, not the audit.
@@ -21,6 +26,7 @@ import json
 import self.auth
 import self.auth_sigv4
 import self.grants
+import self.jsonschema
 
 let SCHEMES = ["sigv4"]
 
@@ -89,6 +95,24 @@ fn line(answered: Result[auth.Answer, String]) -> String = match answered {
   err(reason) => json.stringify(value.object([("error", value.string(reason))])),
 }
 
+// The errors of a tool call's arguments, as the engine words them:
+// `arguments<pointer>: <what is wrong>`.
+fn schema_line(q: Value) -> String = {
+  let schema = value.get(q, "schema") ?? value.object([])
+  let arguments = value.get(q, "arguments") ?? value.object([])
+  match jsonschema.errors(schema, arguments) {
+    ok(errs) => json.stringify(value.object([("errors", value.array(errs |> list.map((e) => value.string("arguments${e.path}: ${e.message}"))))])),
+    err(reason) => json.stringify(value.object([("error", value.string(reason))])),
+  }
+}
+
+// One line back for one line asked: a schema question or an authentication
+// question.
+effect fn answer_line(text: String) -> String = match json.parse(text) {
+  ok(q) if option.is_some(value.get(q, "schema")) => schema_line(q),
+  _ => line(answered(text)),
+}
+
 local effect fn answered(text: String) -> auth.Answer = {
   let q = question(text)!
   reply(q)!
@@ -100,7 +124,7 @@ effect fn run() -> Int = {
   var more = true
   while more {
     match io.read_line() {
-      some(text) => println(line(answered(text))),
+      some(text) => println(answer_line(text)!),
       none => { more = false },
     }
   }
@@ -126,4 +150,9 @@ test "a question is read, and one that is not a question is answered with the re
   assert(result.is_err(question("{\"scheme\":\"sigv4\"}")))
   assert_eq(line(err("no")), "{\"error\":\"no\"}")
   assert_eq(line(ok(auth.Answer { remove: ["authorization"], set: [("x", "y")] })), "{\"remove\":[\"authorization\"],\"set\":[[\"x\",\"y\"]]}")
+}
+
+test "a schema question is answered with every error, worded as the engine words them" {
+  let q = json.parse("{\"schema\": {\"type\": \"object\", \"properties\": {\"limit\": {\"type\": \"integer\", \"minimum\": 1}}, \"required\": [\"path\"]}, \"arguments\": {\"limit\": 0}}")!
+  assert_eq(schema_line(q), "{\"errors\":[\"arguments: \\\"path\\\" is a required property\",\"arguments/limit: 0 is less than the minimum of 1\"]}")
 }

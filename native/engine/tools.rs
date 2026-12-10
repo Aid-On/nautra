@@ -30,7 +30,6 @@ struct Tool {
     name: String,
     description: String,
     input: Value,
-    check: jsonschema::Validator,
     request: Value,
     /// The tool is itself an agent: its one argument, `task`, is handed to it
     /// as a command-line argument instead of JSON on stdin.
@@ -94,7 +93,6 @@ impl Tools {
         for entry in entries {
             let name = entry["name"].as_str().ok_or("a tool has no name")?.to_owned();
             let input = if entry["input"].is_object() { entry["input"].clone() } else { json!({ "type": "object" }) };
-            let check = jsonschema::validator_for(&input).map_err(|error| format!("tool {name}: its input schema is not valid: {error}"))?;
             tools.push(Tool {
                 description: entry["description"].as_str().unwrap_or("").to_owned(),
                 left: Mutex::new(entry["max_calls"].as_u64().filter(|max| *max > 0)),
@@ -102,7 +100,6 @@ impl Tools {
                 task: entry["task"].as_bool().unwrap_or(false),
                 name,
                 input,
-                check,
             });
         }
         let left = Mutex::new(request["max_tool_calls"].as_u64().filter(|max| *max > 0));
@@ -172,13 +169,18 @@ impl Tools {
         let arguments = if params["arguments"].is_null() { json!({}) } else { params["arguments"].clone() };
         // What is wrong with the arguments is said in full: the caller already
         // has the schema, and a refusal that only says "invalid" gets the same
-        // call sent again.
-        let violations: Vec<String> = tool
-            .check
-            .iter_errors(&arguments)
-            .take(8)
-            .map(|error| format!("arguments{}: {error}", error.instance_path()))
-            .collect();
+        // call sent again. The schema is checked in Almide, by the copy of
+        // nautra that answers for authentication (ADR-0006 §3); the input
+        // schema itself was checked when the run was made.
+        let question = json!({ "schema": tool.input, "arguments": arguments });
+        let violations: Vec<String> = match tokio::task::spawn_blocking(move || super::auth::ask_raw(&question)).await {
+            Ok(Ok(answer)) => match answer["errors"].as_array() {
+                Some(errors) => errors.iter().take(8).filter_map(|error| error.as_str().map(str::to_owned)).collect(),
+                None => vec![format!("arguments: cannot be checked: {}", answer["error"].as_str().unwrap_or("no answer"))],
+            },
+            Ok(Err(reason)) => vec![format!("arguments: cannot be checked: {reason}")],
+            Err(error) => vec![format!("arguments: cannot be checked: {error}")],
+        };
         if !violations.is_empty() {
             self.record(name, "deny", json!({ "reason": "invalid arguments" }));
             return Ok(failed(format!("invalid arguments for {name}:\n{}", violations.join("\n"))));

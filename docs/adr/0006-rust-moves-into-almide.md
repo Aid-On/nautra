@@ -27,7 +27,7 @@ had on 2026-12-09.
 | `nt_toml_to_json` (`engine.rs`, the `toml` crate) | reads the Nautrafile and `nautra.toml` | Almide has no TOML reader | `toml` module: TOML 1.0 text to a `Value` | no | S | none: read once per command |
 | `nt_inspect` (`inspect.rs`, 73, `wasmparser`) | whether a `.wasm` file is a module or a component, its outer imports and exports | Almide has no reader for the wasm binary format | `wasm` module: the header's kind, the outer import and export names of a core module and of a component, and memory types | no | M | none: once per `inspect`, `build`, `-p` |
 | `fits_the_pool` (`invoke.rs`, `wasmparser`) | keeps a guest with a 64-bit or shared memory off the pooling allocator | same | the `wasm` module's memory types | no | S | none: once when a service starts |
-| JSON Schema (`tools.rs`, the `jsonschema` crate) | checks a tool's input schema when a run starts, and each call's arguments, naming where each one is wrong | Almide has no validator, and the check happens inside the engine, which cannot call Almide | JSON Schema validation of a `Value` (draft 2020-12, every error with its instance path) | no | M | low: a tool call already starts an instance (§3) |
+| JSON Schema (`tools.rs`, the `jsonschema` crate) | checks a tool's input schema when a run starts, and each call's arguments, naming where each one is wrong | Almide has no validator, and the check happens inside the engine, which cannot call Almide | JSON Schema validation of a `Value` (draft 2020-12, every error with its instance path), as Nautra's own module (`src/jsonschema.almd`) rather than a standard library one: JSON Schema is a specification with versions of its own, and Nautra is the only program that needs it | in Nautra | M | low: a tool call already starts an instance (§3) |
 | `nt_spawn_self` (`spawn.rs`, 42) | `run -d`: this executable once more, detached, its output appended to a log, in a group of its own | `process.start` keeps the child's output in pipes this process owns, and nothing names the running executable | `process.current_exe()`, and a start that detaches the child with its output going to a file | no, no | S | none |
 | global allocator (`engine.rs`, `mimalloc`) | a static Linux build allocates with mimalloc and turns transparent huge pages off for the process | an Almide native build has no allocator setting | a static musl build that allocates with mimalloc, huge pages off unless `MIMALLOC_ALLOW_THP` is set | no | S | must keep: without it a 51 KB guest takes 48 ms to run where it takes 27 ms |
 | `NetRule`, `Range`, `Reach` (`engine.rs`, `resolve.rs`, about 220) | which address, on which port, a run may reach; the ranges a name, `*` and `public` do not lead into; what a refusal says | consulted inside wasmtime's socket check and the `wasi:http` hook | address ranges in `net` (a CIDR, whether it holds an address, an IPv4 address written as IPv6 read as itself), called from the hooks of the wasm host module | `net.parse_ip` and `net.lookup_host` yes, ranges no | S | low: once per connection or lookup |
@@ -58,8 +58,10 @@ it is merged only when its CI passes on that release.
 1. **Formats.** `toml`, the `wasm` reader, and JSON Schema validation. Nautra
    loses `nt_toml_to_json`, `nt_inspect` and `fits_the_pool` (the service
    is told whether the guest fits, decided in Almide when it starts), and
-   the `toml`, `wasmparser` and `jsonschema` crates. See §3 for where a
-   tool call's arguments are checked until stage 3.
+   the `toml`, `wasmparser` and `jsonschema` crates. JSON Schema is
+   validated by Nautra's own Almide module, so that part waits for no
+   Almide release. See §3 for where a tool call's arguments are checked
+   until stage 3.
 2. **Processes, the build, and what later stages stand on.**
    `process.current_exe()` and a detached start (Nautra loses
    `nt_spawn_self`); the mimalloc setting for static builds (Nautra loses

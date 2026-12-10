@@ -10,6 +10,7 @@ import fs
 import path
 import self.engine
 import self.grants
+import self.jsonschema
 import self.native
 
 // A tool: an image started fresh for each call, with its own options. When
@@ -162,6 +163,7 @@ local fn tool(name: String, table: Value, base: String) -> Tool! = {
   let max_calls = count(table, "max_calls", where)!
   let input = value.get(table, "input") ?? value.object([("type", value.string("object"))])
   guard result.is_ok(value.as_object(input)) else err("${where} input must be a JSON Schema object")
+  jsonschema.check(input) |> result.map_err((e) => "tool ${name}: its input schema is not valid: ${e}")!
   match (image, agent, command) {
     (some(i), none, false) => {
       only_keys(table, ["image", "description", "input", "max_calls"] + GRANT_KEYS, "${where}, which names an image,")!

@@ -34,6 +34,7 @@ word for it.
 | `src/authenticator.almd` | the schemes there are, a grant resolved by its scheme, and the hidden `__auth` entry that answers the engine |
 | `src/auth_sigv4.almd` | the `sigv4` scheme: its words, the host's credentials, what is signed (the signing is the `sigv4` library, a dependency). The only file that knows AWS |
 | `src/declaration.almd` | the permissions an Almide artifact declares (`almide.permissions`, ADR-0005): read, checked against the binary's imports, shown, and compared with a run's grants |
+| `src/jsonschema.almd` | JSON Schema (draft 2020-12): a tool's input schema checked, and a call's arguments, every error with its JSON Pointer. Nautra's own, not the standard library's |
 | `src/runs.almd` | background runs: the record (with the line a run is started again with), the log, signals, stop and remove |
 | `src/engine.almd` | every `@extern` into the native side |
 | `native/engine.rs` | one run applied to wasmtime; the guest's view of the host, built from the request |
