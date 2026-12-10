@@ -16,7 +16,7 @@
 //! runs.
 //!
 //! Whatever this cannot take is run the way every other run is
-//! (`run_captured`): a run with a record, a core module with tools (which it
+//! (`run_captured`): a Linux image, a run with a record, a core module with tools (which it
 //! cannot reach, and is told so there), a guest the pool cannot hold, a file
 //! that changed since the service started, or a request that arrives when
 //! every slot is in use.
@@ -88,7 +88,7 @@ impl Stamp {
 /// does not take.
 pub(super) fn prepare_invoke(request: &Value) -> Option<Prepared> {
     let named = |field: &str| request[field].as_array().is_some_and(|items| !items.is_empty());
-    if native::is_native(request) || request["journal"]["path"].as_str().is_some_and(|path| !path.is_empty()) {
+    if native::is_native(request) || request["linux"].is_object() || request["journal"]["path"].as_str().is_some_and(|path| !path.is_empty()) {
         return None;
     }
     let path = request["path"].as_str()?.to_owned();

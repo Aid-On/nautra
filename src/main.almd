@@ -361,8 +361,8 @@ let MAX_DEPTH = 4
 // An entry's own options as a run line, its decisions recorded in `audit`
 // with those of the workload it belongs to.
 // A workload run with --declared-only holds its entries to theirs too.
-local fn entry_line(options: List[String], image_text: String, parent: grants.Grants, what: String) -> grants.RunLine! = {
-  let parsed = grants.parse_run(options + [image_text]) |> result.map_err((e) => "${what}: ${e}")!
+local fn entry_line(options: List[String], image_text: String, args: List[String], parent: grants.Grants, what: String) -> grants.RunLine! = {
+  let parsed = grants.parse_run(options + [image_text] + args) |> result.map_err((e) => "${what}: ${e}")!
   { ...parsed, grants: { ...parsed.grants, audit: parent.audit, declared_only: parsed.grants.declared_only or parent.declared_only } }
 }
 
@@ -381,7 +381,7 @@ local effect fn tool_entry(t: compose.Tool, parent: grants.Grants, live: Bool, d
   let request = if not live then value.null() else if not list.is_empty(t.native) then {
     native_request(t.native)
   } else if t.agent == "" then {
-    prepare(entry_line(t.options, t.image, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
+    prepare(entry_line(t.options, t.image, t.args, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
   } else {
     guard depth < MAX_DEPTH else err("${what}: agents hand work on more than ${MAX_DEPTH} deep; ${t.agent} may be naming itself")!
     let (expanded, inner) = compose.expand(["-f", t.agent]) |> result.map_err((e) => "${what}: ${e}")!
@@ -403,7 +403,7 @@ local effect fn check_entry(c: compose.Check, parent: grants.Grants, live: Bool)
   let what = "check ${c.name}"
   let request = if not live then value.null()
     else if not list.is_empty(c.native) then native_request(c.native)
-    else prepare(entry_line(c.options, c.image, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
+    else prepare(entry_line(c.options, c.image, c.args, parent, what)!, "", []) |> result.map_err((e) => "${what}: ${e}")!
   value.object([
     ("name", value.string(c.name)),
     ("before", value.array(c.before |> list.map(value.string))),

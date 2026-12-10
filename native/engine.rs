@@ -328,6 +328,12 @@ fn run_captured(request: &Value, stdin: Vec<u8>) -> Captured {
     if native::is_native(request) {
         return native::run_native(request, stdin);
     }
+    if request["linux"].is_object() {
+        let streams = linux::Streams::of(stdin);
+        let report = run_linux(request, Some(&streams));
+        let (stdout, stderr) = streams.written();
+        return Captured { exit_code: report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED), error: report["error"].as_str().unwrap_or("").to_owned(), stdout, stderr };
+    }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
     let report = run_with(request, Some(&capture));
     captured(&report, &capture)
@@ -346,7 +352,7 @@ fn captured(report: &Value, capture: &Capture) -> Captured {
 fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let Some(path) = request["path"].as_str() else { return refused("run request has no path".into()) };
     if request["linux"].is_object() {
-        return run_linux(request, capture);
+        return run_linux(request, None);
     }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -388,8 +394,12 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
             return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}") });
         }
     }
-    // A guest saying it is done is a claim; the finish checks are what
-    // accept it.
+    accepted(report, tools)
+}
+
+/// A guest saying it is done is a claim; the finish checks are what accept
+/// it.
+fn accepted(report: Value, tools: Option<Arc<Tools>>) -> Value {
     if let Some(tools) = tools.filter(|tools| report["exit_code"] == json!(0) && tools.has_finish_checks()) {
         if let Err(objection) = tools.accept_finish() {
             return json!({ "exit_code": EXIT_NOT_ACCEPTED, "error": format!("the run ended, but its work is not accepted: {objection}") });
@@ -398,21 +408,17 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     report
 }
 
-fn run_linux(request: &Value, capture: Option<&Capture>) -> Value {
+fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
     if request["linux"]["unpack"].is_array() {
         return linux::unpack(request).unwrap_or_else(refused);
     }
-    if capture.is_some() {
-        return refused("a Linux image runs as a workload, not yet as a tool or a check".into());
-    }
-    if ["tools", "checks"].iter().any(|key| request[*key].as_array().is_some_and(|entries| !entries.is_empty())) {
-        return refused("a Linux image runs alone, not yet with tools or checks".into());
-    }
-    let audit = match Audit::of(request) {
-        Ok(audit) => audit,
+    let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
+    let (audit, tools) = match prepared {
+        Ok(prepared) => prepared,
         Err(reason) => return refused(reason),
     };
-    linux::run(request, &Limits::of(request), Outbound::of(request, audit, None, None)).unwrap_or_else(refused)
+    let report = linux::run(request, &Limits::of(request), Outbound::of(request, audit, tools.clone(), None), streams).unwrap_or_else(refused);
+    accepted(report, tools)
 }
 
 /// Fuel and epoch checks cost time in every loop, so each is compiled in only

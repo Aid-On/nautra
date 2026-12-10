@@ -25,6 +25,7 @@ type Tool = {
   agent: String,
   native: List[String],
   options: List[String],
+  args: List[String],
   description: String,
   input: Value,
   max_calls: Int,
@@ -37,6 +38,7 @@ type Check = {
   image: String,
   native: List[String],
   options: List[String],
+  args: List[String],
   before: List[String],
   finish: Bool,
 }
@@ -61,7 +63,7 @@ type Composition = {
   invoke_cgi: Bool,
 }
 
-local let GRANT_KEYS = ["mounts", "net", "env", "secrets", "auth", "only", "timeout", "memory", "fuel"]
+local let GRANT_KEYS = ["mounts", "net", "env", "secrets", "auth", "only", "timeout", "memory", "fuel", "linux"]
 
 local fn only_keys(table: Value, allowed: List[String], where: String) -> Unit! = {
   let keys = (value.as_object(table) |> result.map_err((_) => "${where} must be a table")!) |> list.map(((k, _)) => k)
@@ -77,6 +79,11 @@ local fn strings(table: Value, key: String, where: String) -> List[String]! = ma
     let items = value.as_array(v) |> result.map_err((_) => "${where} ${key} must be a list of strings")!
     items |> list.map((item) => value.as_string(item) |> result.map_err((_) => "${where} ${key} must be a list of strings")!)!
   },
+}
+
+local fn flag(table: Value, key: String, where: String) -> Bool! = match value.get(table, key) {
+  none => false,
+  some(v) => value.as_bool(v) |> result.map_err((_) => "${where} ${key} must be true or false")!,
 }
 
 local fn text(table: Value, key: String, where: String) -> String?! = match value.get(table, key) {
@@ -124,7 +131,8 @@ local fn grant_options(table: Value, base: String, where: String) -> List[String
   let fuel = count(table, "fuel", where)!
   let auths = strings(table, "auth", where)! |> list.flat_map((a) => ["--auth", a])
   let only = strings(table, "only", where)! |> list.flat_map((o) => ["--only", o])
-  mounts + net + env + secrets + auths + only + timeout + memory + (if fuel > 0 then ["--fuel", int.to_string(fuel)] else [])
+  let linux = if flag(table, "linux", where)! then ["--linux"] else []
+  linux + mounts + net + env + secrets + auths + only + timeout + memory + (if fuel > 0 then ["--fuel", int.to_string(fuel)] else [])
 }
 
 local fn is_tool_name(name: String) -> Bool =
@@ -156,7 +164,7 @@ local let TASK_INPUT = value.object([
 local fn tool(name: String, table: Value, base: String) -> Tool! = {
   let where = "[tools.${name}]"
   guard is_tool_name(name) else err("'${name}' is not a tool name: use letters, digits, '_' and '-'")
-  only_keys(table, ["image", "agent", "command", "description", "input", "max_calls", "reads", "porta"] + GRANT_KEYS, where)!
+  only_keys(table, ["image", "args", "agent", "command", "description", "input", "max_calls", "reads", "porta"] + GRANT_KEYS, where)!
   let image = text(table, "image", where)!
   let agent = text(table, "agent", where)!
   let command = option.is_some(value.get(table, "command"))
@@ -167,17 +175,17 @@ local fn tool(name: String, table: Value, base: String) -> Tool! = {
   jsonschema.check(input) |> result.map_err((e) => "tool ${name}: its input schema is not valid: ${e}")!
   match (image, agent, command) {
     (some(i), none, false) => {
-      only_keys(table, ["image", "description", "input", "max_calls"] + GRANT_KEYS, "${where}, which names an image,")!
-      Tool { name: name, image: image_at(base, i), agent: "", native: [], options: grant_options(table, base, where)!, description: description, input: input, max_calls: max_calls }
+      only_keys(table, ["image", "args", "description", "input", "max_calls"] + GRANT_KEYS, "${where}, which names an image,")!
+      Tool { name: name, image: image_at(base, i), agent: "", native: [], options: grant_options(table, base, where)!, args: strings(table, "args", where)!, description: description, input: input, max_calls: max_calls }
     },
     (none, some(file), false) => {
       // An agent's grants and input are its own file's business.
       only_keys(table, ["agent", "description", "max_calls"], "${where}, which names an agent,")!
-      Tool { name: name, image: "", agent: beside(base, file), native: [], options: [], description: description, input: TASK_INPUT, max_calls: max_calls }
+      Tool { name: name, image: "", agent: beside(base, file), native: [], options: [], args: [], description: description, input: TASK_INPUT, max_calls: max_calls }
     },
     (none, none, true) => {
       only_keys(table, ["description", "input", "max_calls"] + NATIVE_KEYS, "${where}, which names a native command,")!
-      Tool { name: name, image: "", agent: "", native: native_args(table, base, where)!, options: [], description: description, input: input, max_calls: max_calls }
+      Tool { name: name, image: "", agent: "", native: native_args(table, base, where)!, options: [], args: [], description: description, input: input, max_calls: max_calls }
     },
     _ => err("${where} needs exactly one of: image, agent, command"),
   }
@@ -185,7 +193,7 @@ local fn tool(name: String, table: Value, base: String) -> Tool! = {
 
 local fn check(name: String, table: Value, base: String) -> Check! = {
   let where = "[checks.${name}]"
-  only_keys(table, ["image", "command", "before", "finish", "reads", "porta"] + GRANT_KEYS, where)!
+  only_keys(table, ["image", "args", "command", "before", "finish", "reads", "porta"] + GRANT_KEYS, where)!
   let image = text(table, "image", where)!
   let command = option.is_some(value.get(table, "command"))
   guard option.is_some(image) != command else err("${where} needs exactly one of: image, command")
@@ -197,12 +205,12 @@ local fn check(name: String, table: Value, base: String) -> Check! = {
   guard finish or not list.is_empty(before) else err("${where} says neither `before = [tools]` nor `finish = true`, so it would never run")
   match image {
     some(i) => {
-      only_keys(table, ["image", "before", "finish"] + GRANT_KEYS, "${where}, which names an image,")!
-      Check { name: name, image: image_at(base, i), native: [], options: grant_options(table, base, where)!, before: before, finish: finish }
+      only_keys(table, ["image", "args", "before", "finish"] + GRANT_KEYS, "${where}, which names an image,")!
+      Check { name: name, image: image_at(base, i), native: [], options: grant_options(table, base, where)!, args: strings(table, "args", where)!, before: before, finish: finish }
     },
     none => {
       only_keys(table, ["before", "finish"] + NATIVE_KEYS, "${where}, which names a native command,")!
-      Check { name: name, image: "", native: native_args(table, base, where)!, options: [], before: before, finish: finish }
+      Check { name: name, image: "", native: native_args(table, base, where)!, options: [], args: [], before: before, finish: finish }
     },
   }
 }
@@ -466,6 +474,19 @@ test "a tool is an image or an agent, and a check has an occasion" {
   assert(result.is_err(with(value.object([("t", value.object([("agent", value.string("f")), ("mounts", value.array([]))]))]), none_yet)))
   assert(result.is_err(with(none_yet, value.object([("c", value.object([("image", value.string("i"))]))]))))
   assert(result.is_err(with(none_yet, value.object([("c", value.object([("image", value.string("i")), ("before", value.array([value.string("absent")]))]))]))))
+}
+
+test "a tool or a check may be a Linux image, with a command of its own" {
+  let doc = (entry: List[(String, Value)]) => value.object([
+    ("agent", value.object([("image", value.string("a.wasm"))])),
+    ("tools", value.object([("python", value.object([("image", value.string("docker.io/library/python:3.13-alpine"))] + entry))])),
+  ])
+  let args = ("args", value.array([value.string("python3"), value.string("-c"), value.string("pass")]))
+  let t = list.first(parse(doc([("linux", value.bool(true)), args]), "/proj")!.tools) |> option.to_result("no tool")!
+  assert_eq((t.options, t.args), (["--linux"], ["python3", "-c", "pass"]))
+  assert(grants.parse_run(t.options + [t.image] + t.args)!.grants.linux)
+  assert_eq(list.first(parse(doc([args]), "/proj")!.tools) |> option.map((t) => t.options), some([]))
+  assert(result.is_err(parse(doc([("linux", value.string("yes"))]), "/proj")))
 }
 
 test "a tool or a check may be a native command" {
