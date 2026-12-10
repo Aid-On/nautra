@@ -1177,7 +1177,7 @@ local effect fn cmd_build(args: List[String]) -> Int = {
   } else {
     let file = if line.file != "" then line.file else path.join(context, "Nautrafile")
     let text = fs.read_text(file) |> result.map_err((e) => "cannot read ${file}: ${e}")!
-    let parsed = image.recipe(engine.toml(text) |> result.map_err((e) => "${file}: ${e}")!) |> result.map_err((e) => "${file}: ${e}")!
+    let parsed = image.recipe(compose.read_toml(text) |> result.map_err((e) => "${file}: ${e}")!) |> result.map_err((e) => "${file}: ${e}")!
     (if path.is_absolute(parsed.wasm) then parsed.wasm else path.join(path.dirname(file), parsed.wasm), parsed)
   }
   let store_dir = store.open()!

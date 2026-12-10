@@ -32,8 +32,6 @@ use tools::Tools;
 mod auth;
 #[path = "engine/init.rs"]
 mod init;
-#[path = "engine/inspect.rs"]
-mod inspect;
 #[path = "engine/invoke.rs"]
 mod invoke;
 #[path = "engine/compiled.rs"]
@@ -62,7 +60,6 @@ mod spawn;
 mod tools;
 
 pub use init::nt_init;
-pub use inspect::nt_inspect;
 pub use serve::nt_serve;
 pub use spawn::nt_spawn_self;
 
@@ -125,8 +122,6 @@ pub fn nt_run(request_json: &str) -> String {
     outcome.to_string()
 }
 
-/// Parses TOML and returns it as JSON text, or `{"error": …}`. The Nautrafile
-/// is TOML; the rest of nautra reads JSON values.
 /// Appends `text` to a file of the user's alone, never through a link
 /// (`files.rs`). The empty string when it was written, else what went wrong.
 pub fn nt_append_private(path: &str, text: &str) -> String {
@@ -145,11 +140,11 @@ pub fn nt_write_private(path: &str, text: &str) -> String {
     }
 }
 
-pub fn nt_toml_to_json(text: &str) -> String {
-    match toml::from_str::<Value>(text) {
-        Ok(value) => json!({ "ok": value }).to_string(),
-        Err(error) => json!({ "error": error.to_string() }).to_string(),
-    }
+/// A component is a core module with one more layer; the header tells them
+/// apart. After the magic come a 16-bit version (0x000d for components) and a
+/// 16-bit layer (1 = component).
+fn is_component(bytes: &[u8]) -> bool {
+    bytes.len() >= 8 && bytes[..4] == *b"\0asm" && bytes[4..8] == [0x0d, 0x00, 0x01, 0x00]
 }
 
 fn refused(reason: String) -> Value {
@@ -341,7 +336,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Ok(prepared) => prepared,
         Err(reason) => return refused(reason),
     };
-    let component = inspect::is_component(&bytes);
+    let component = is_component(&bytes);
     if tools.is_some() && !component {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }

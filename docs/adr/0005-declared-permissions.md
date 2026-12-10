@@ -175,9 +175,9 @@ is opt-in, because an image built by anything but Almide has nothing to
 compare with. Given on the run line of a composition, it holds for the
 workload and for every tool and check the composition names.
 
-The comparison is Almide (`src/declaration.almd`). The engine only hands
-over the bytes of the section (`native/engine/inspect.rs`), as it hands
-over the imports.
+The comparison is Almide (`src/declaration.almd`). The reader only hands
+over the bytes of the section (`declarations` in `src/engine.almd`), as it
+hands over the imports.
 
 **Which table a guest declares** is the table of the manifest that governs
 its source. A guest kept inside another Almide project, with no
