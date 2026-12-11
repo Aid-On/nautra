@@ -1,0 +1,118 @@
+# ADR-0013: Nautra is the guest's kernel
+
+Status: proposed, 2026-12-12. Follows ADR-0010.
+
+ADR-0010 runs a Linux image on a Linux kernel compiled to Wasm, unkernel's.
+Every program of the guest then asks that kernel for what it does, and the
+kernel asks nautra only for bytes on a pipe. What nautra promises is decided
+at the far end of a long path whose middle is someone else's: a whole Linux
+kernel, a processor emulated inside it, and a helper in Go that carries each
+connection out over a pipe.
+
+Nautra will be the kernel instead. A program of the guest is an ordinary
+arm64 Linux program; each system call it makes is answered by nautra, in
+Almide. There is no Linux kernel, no unkernel and no helper. A `connect` is a
+request to `Outbound`; an `open` is a question to the run's files; a call
+nautra does not answer is refused and recorded.
+
+```text
+nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.13-alpine python3 script.py
+```
+
+The command does not change.
+
+## 1. The system call is the boundary
+
+A Linux program reaches nothing but through a system call. Answered by
+nautra, each one is a decision made where the grants are read, with the
+caller's own arguments: the path it opened, the name it looked up, the
+address it connected to. There is no second policy in a kernel to keep in
+agreement with the first, and nothing between the program and the decision
+that the program could take over.
+
+Calls are answered from the Linux manual pages and the arm64 ABI as they are
+documented. No code of Linux, of unkernel or of kwemu is read to write them
+or copied into them, so nothing in nautra is under the GPL.
+
+A call that is not answered yet returns `ENOSYS`, and the run's record says
+which call and how many times. Nothing is answered by pretending.
+
+## 2. The processor is translated, not emulated in a kernel
+
+A program's code is arm64. Nautra reads it a block at a time and writes each
+block as a Wasm function, which the engine that runs every Wasm workload
+compiles: wasmtime natively, the browser's own engine in a page. One
+translator, in Almide, serves both.
+
+An interpreter of the same instructions is written first. It is the
+reference the translator is held to, instruction by instruction, and what
+runs a block that has not been translated.
+
+Only what a program may run is translated: user mode (EL0), the base
+instruction set, the floating point and SIMD instructions, and the
+cryptographic extensions OpenSSL uses. A system register or an instruction
+of a higher level is an illegal instruction, as on hardware.
+
+## 3. A process is a memory of its own
+
+Each process has its own linear memory, and every address it uses is an
+offset into it. Nautra chooses every address a program is given: where a
+position-independent program is loaded, its stack, its heap and each
+`mmap`. They are all below 4 GiB, so an address is checked by the bound of
+the memory and nothing else. A program that must be loaded at a fixed
+address above that is refused.
+
+`fork` copies a memory; `execve` replaces it. Threads share one. Files,
+pipes, signals and waiting are nautra's own tables, per run, and nothing in
+them is a resource of this machine but what a grant names.
+
+## 4. Files are the image's layers
+
+The image's layers are read where they are kept, without unpacking them into
+a disk: a path is looked up through the layers from the top, and a run's
+writes go to a layer in memory that is dropped. A directory shared with `-v`
+is a mount of nautra's own, read under the rules every Wasm workload's are.
+`/proc`, `/dev` and `/etc/resolv.conf` are written by nautra, with only what
+a program needs to see.
+
+Owners and modes are what the image says; nothing has to be made with them
+on this machine.
+
+## 5. The network is `Outbound`
+
+A name is looked up by asking nautra's own resolver, at the address
+`/etc/resolv.conf` gives. A name a grant allows is given an address of its
+own; any other is not found. A `connect` to such an address is a connection
+to that name, and its bytes go to `Outbound`, with HTTP and HTTPS read as
+they are today. No guest program, no proxy and no pipe stands in between.
+
+## 6. Done a part at a time, held to the kernel it replaces
+
+Until it is done, ADR-0010's path stays, and it is the oracle: the same
+command on the same image, on both, must give the same output, exit code and
+files. A step is done when its suite agrees on every case, and that suite
+runs in CI from then on.
+
+1. A static busybox: `echo`, `cat`, `ls`, `env`, on the interpreter.
+2. `alpine`'s shell: `fork`, `execve`, `wait`, pipes, signals, a terminal.
+3. Dynamic musl: `python:3.13-alpine` runs `python3 -c`.
+4. The network: `wget` and `curl` reach a granted name, with a secret
+   replaced, and an ungranted one is not found.
+5. The translator: every benchmark of the current path runs at least as fast,
+   and against go-linux as it is measured today.
+6. glibc and threads: `python:3.13-slim` and `node`.
+7. The page: the playground boots no kernel and fetches nothing from
+   unkernel.
+
+When an image class passes, `--linux` runs it on nautra. When all of them
+pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
+
+## 7. What it costs
+
+- Linux's behaviour is what a program relies on, down to its edge cases, and
+  here every one is written again. A program that uses a call nautra does
+  not answer fails where it would have run.
+- Some images will not run for a long time: systemd, anything that mounts,
+  loads a module or makes a namespace.
+- The translator has to reach the speed of a kernel with a JIT before it
+  replaces it.
