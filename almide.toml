@@ -21,7 +21,7 @@ proc = ["ps", "kill"]
 # Porta's native sandbox, built in: what confines a tool or a check that is a
 # native command. Its native code is the kernel-facing half of nautra's
 # sister project. "." is nautra's own native code, the engine.
-native = ["porta_sandbox", "."]
+native = ["porta_sandbox", ".", "nautra_linux"]
 
 # Porta's sandbox says on stderr where its proxy listens, and reads from the
 # host's environment the credentials a native tool is handed, by the names
@@ -40,11 +40,12 @@ sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
 # Zstandard in pure Almide, for an image's layers compressed with it
 # (ADR-0010, src/linux.almd).
 zstd = { git = "https://github.com/almide/zstd", tag = "v0.1.0" }
+nautra_linux = { git = "https://github.com/Aid-On/nautra-linux", branch = "main" }
 
 # Almide builds a dependency from outside github.com/almide only when its
 # owner is named here.
 [trust]
-owners = ["github.com/o6lvl4"]
+owners = ["github.com/o6lvl4", "github.com/aid-on"]
 
 # The only native code is the engine: wasmtime, and the two parsers it needs
 # (the wasm binary format for `inspect`, TOML for the Nautrafile). mimalloc is the allocator of a

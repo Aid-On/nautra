@@ -9,8 +9,8 @@ nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)
 ```
 
 The image runs on a Linux kernel compiled to WebAssembly
-([unkernel](https://github.com/pithings/unkernel)), which
-[nautra-linux](https://github.com/Aid-On/nautra-linux) boots. It is for what
+([unkernel](https://github.com/pithings/unkernel)), which nautra boots in a
+process of its own. It is for what
 exists only for Linux: its processor is emulated, so work that computes is
 many times slower than in a Wasm workload. Where there is a Wasm build, run
 that.
@@ -22,9 +22,8 @@ is, byte for byte, the file nautra names:
 
 | What | From | Size |
 |---|---|---|
-| nautra-linux 0.14.0 | its release on GitHub | 4 to 6 MB, packed |
 | `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
-| the kernel | fetched and checked by nautra-linux itself | |
+| the kernel | its npm package, through jsDelivr, checked against the digest nautra names | |
 
 The image is then pulled and unpacked into a disk, and a guest is booted with
 it and kept, once: some seconds for `python:3.13-alpine`, and minutes for an
@@ -126,10 +125,9 @@ does not is run as it would be without `warm`, and nautra says so.
 
 ## Without access to GitHub
 
-`NAUTRA_LINUX_PARTS` names another place to fetch the two files from, by the
-same names; what they must be does not change. `NAUTRA_LINUX_RUNNER` (a
-program) and `NAUTRA_LINUX_HELPER` (a directory that holds `nautra-guest`)
-name your own, which are not checked.
+`NAUTRA_LINUX_PARTS` names another place to fetch `nautra-guest` from, by
+the same name; what it must be does not change. `NAUTRA_LINUX_HELPER` (a
+directory that holds `nautra-guest`) names your own, which is not checked.
 
 ## See also
 

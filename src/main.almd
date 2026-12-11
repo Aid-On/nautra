@@ -10,6 +10,7 @@ import path
 import process
 import random
 import secret
+import nautra_linux
 import self.authenticator
 import self.compose
 import self.credentials
@@ -294,7 +295,6 @@ local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   let (ready, why) = linux.ready(disk, runner, line.grants.memory_bytes, starts)!
   if why != "" and not line.quiet then eprintln("nautra: --warm: ${line.image} starts anew each time: ${why}")
   value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
-    ("runner", value.string(runner.program)),
     ("helper", value.string(runner.helper)),
     ("ready", value.string(ready)),
     ("warm", value.bool(line.grants.warm and why == "")),
@@ -1844,6 +1844,10 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
+    "__linux" => {
+      nautra_linux.serve()!
+      0
+    },
     "version" | "--version" | "-v" | "-V" => {
       println("nautra ${help.VERSION}")
       0

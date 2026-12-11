@@ -163,6 +163,10 @@ pub fn nt_tree(request_json: &str) -> String {
     trees::answer(&request).to_string()
 }
 
+pub fn nt_linux_id(_: &str) -> String {
+    linux::linux_id()
+}
+
 pub fn nt_machine(_: &str) -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }

@@ -125,11 +125,10 @@ jobs:
         run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
       - run: bash scripts/install-almide.sh
       - run: .tools/almide/almide build src/main.almd -o target/nautra
-      - run: bash scripts/install-linux-host.sh
       - run: bash scripts/build-linux-guest.sh
-      - run: python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux
+      - run: python3 scripts/linux_guest.py target/nautra
       - name: The same with the key put in the guest has to fail
-        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux"
+        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
 
   # The parts of the engine that ask macOS for something Linux has not.
   macos-engine:
