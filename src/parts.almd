@@ -45,10 +45,7 @@ fn runner_for(machine: String) -> Part! = match machine {
 
 effect fn kept() -> String = path.join(path.join(store.home()!, "cache"), "parts")
 
-local effect fn is_whole(at: String, p: Part) -> Bool = match fs.read_bytes(at) {
-  ok(data) => store.digest_of(data) == "sha256:${p.sha256}",
-  err(_) => false,
-}
+local effect fn is_whole(at: String, p: Part) -> Bool = engine.file_sha256(at)! == p.sha256
 
 local fn text_at(data: Bytes, from: Int, size: Int) -> String =
   string.take_while(bytes.to_string_lossy(bytes.slice(data, from, from + size)), (c) => c != "\u{0}")

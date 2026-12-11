@@ -50,7 +50,7 @@ Everything is under `NAUTRA_HOME`.
 │       ├── log                  its stdout and stderr
 │       └── exit                 its exit code, once it has ended by itself
 ├── cache/compiled/              guests' compiled code, yours alone (0700)
-├── cache/linux/                 the disk of each Linux image run with --linux
+├── cache/linux/                 the disk of each Linux image run with --linux, and a guest booted with it
 ├── cache/parts/                 nautra-linux and nautra-guest, checked at each run
 └── auth.json                    registry logins, readable by you alone
 ```

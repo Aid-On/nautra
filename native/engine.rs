@@ -176,6 +176,11 @@ pub fn nt_make_program(path: &str) -> String {
     format!("{path} cannot be made a program on this system")
 }
 
+/// A file's SHA-256 in hexadecimal, or nothing when it cannot be read.
+pub fn nt_file_sha256(path: &str) -> String {
+    std::fs::read(path).map_or_else(|_| String::new(), |data| ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),
