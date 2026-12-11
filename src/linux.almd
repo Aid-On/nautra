@@ -25,7 +25,7 @@ type Runner = { program: String, id: String, helper: String }
 // The two programs, each from where its variable says, or else fetched.
 effect fn runner(quiet: Bool) -> Runner = {
   let (program, id) = match env.get("NAUTRA_LINUX_RUNNER") {
-    some(at) if at != "" => (at, string.strip_prefix(store.digest_of(fs.read_bytes(at)!), "sha256:") ?? ""),
+    some(at) if at != "" => (at, engine.file_sha256(at)!),
     _ => {
       let part = parts.runner_for(engine.machine())!
       (parts.at_hand(part, quiet)!, part.sha256)
