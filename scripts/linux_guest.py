@@ -386,6 +386,11 @@ wanted = ["(False, '42')", "(False, 'None False 1')", "(False, 'False')", "(True
 expect("a Linux agent calls a Linux tool, which has nothing of the agent's", (code, out.splitlines()) == (0, wanted), (code, out[-700:], err))
 expect("the tool's request reached no server", len(api_seen) == before)
 expect("the audit names the tool's calls", sum('"tool"' in line and "python" in line for line in trail.read_text().splitlines()) >= 6, trail.read_text()[-700:])
+plain = composed.read_text()
+composed.write_text(plain.replace("[tools.python]\n", "[tools.python]\nwarm = true\n"))
+code, out, err = compose("finished")
+expect("a warm tool answers the same", (code, out.splitlines()) == (0, wanted), (code, out[-700:], err))
+composed.write_text(plain)
 code, out, err = compose("half")
 expect("a Linux check that does not agree ends the run with 4", code == 4 and "not finished" in err, (code, err))
 going = subprocess.run([nautra, "run", image, "true"], env=env, capture_output=True, text=True)
@@ -404,6 +409,24 @@ before = [p.read_bytes() for p in ready]
 drawn = [run(image, "sh", "-c", "cat /tmp/left; echo mine > /tmp/left; head -c 16 /dev/urandom | sha256sum; python3 -c 'import random; print(random.random())'")[:2] for _ in range(2)]
 expect("two of them share neither random numbers nor files", all(code == 0 for code, _ in drawn) and "mine" not in drawn[0][1] + drawn[1][1] and not set(drawn[0][1].split()[:1] + drawn[0][1].split()[2:]) & set(drawn[1][1].split()), drawn)
 expect("and leave it as it was", [p.read_bytes() for p in ready] == before and real.encode() not in b"".join(before))
+tool = ["python3", "-c", "import json, random, sys; exec(json.load(sys.stdin)['code'])"]
+say = lambda text: json.dumps({"code": text})
+code, out, err, first = run("--warm", "-i", image, *tool, stdin=say("print(6 * 7)"))
+expect("a warm program is started once before it is run", (code, out, err) == (0, "42\n", ""), (code, out, err))
+times = []
+for _ in range(5):
+    code, out, err, took = run("--warm", "-i", image, *tool, stdin=say("print(6 * 7)"))
+    times.append(took)
+    expect("and then goes on from where it waits for its input", (code, out, err) == (0, "42\n", ""), (code, out, err))
+print(f"     a program that had to be started {first:.2f} s, and waiting {sorted(times)[2]:.2f} s")
+drawn = [run("--warm", "-i", image, *tool, stdin=say("print(random.random())"))[1] for _ in range(3)]
+expect("what it draws at random is its run's own", len(set(drawn)) == 3 and "" not in drawn, drawn)
+code, out, err, _ = run("--warm", "-i", "-v", f"{work / 'in'}:/in:ro", image, *tool, stdin=say("print(open('/in/note').read()); sys.exit(5)"))
+expect("it has its run's directories, and an exit code", (code, out) == (5, "from the host\n"), (code, out, err))
+code, out, err, _ = run("--warm", "-i", image, "echo", "never reads")
+expect("one that does not wait for input is run all the same, and that is said", (code, out) == (0, "never reads\n") and "ended before it waited" in err, (code, out, err))
+code, out, err, _ = run("--warm", "--secret", f"API_KEY@api.test:{api}", image, *tool)
+expect("one that holds a secret is refused", code == 125 and "--warm" in err, (code, out, err))
 (work / "many").mkdir()
 for n in range(2000):
     (work / f"many/{n}").write_text(str(n))

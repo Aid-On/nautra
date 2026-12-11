@@ -20,9 +20,9 @@ type Part = { file: String, name: String, sha256: String, size: Int, from: Strin
 let GUEST = Part {
   file: "nautra-guest",
   name: "nautra-guest-linux-arm64",
-  sha256: "06daaedc8ab07a7b5232010ef555f8100e6b4ac598559c64cc668c5fab1b5920",
-  size: 3080354,
-  from: "https://github.com/Aid-On/nautra/releases/download/linux-guest-1",
+  sha256: "dcaeb38690008c540c469a82d71f9c21520f2ad7a18024d98cae64f411047d88",
+  size: 3145890,
+  from: "https://github.com/Aid-On/nautra/releases/download/linux-guest-2",
   archive: "",
 }
 

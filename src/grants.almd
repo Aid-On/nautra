@@ -112,6 +112,9 @@ type Grants = {
   // The target is a Linux image, or its disk, run on a Linux kernel in Wasm
   // (ADR-0010).
   linux: Bool,
+  // The program is started before there is a run, and each run goes on with it
+  // from where it waits for its input.
+  warm: Bool,
 }
 
 // A parsed `nautra run` line: the grants, the image, and the guest's arguments.
@@ -153,6 +156,7 @@ fn nothing() -> Grants = Grants {
   record: "",
   declared_only: false,
   linux: false,
+  warm: false,
 }
 
 // `HOST:GUEST[:ro|:rw|:staged]`. The guest path is where the workload sees the
@@ -462,7 +466,7 @@ fn wants_value(flag: String) -> Bool =
 
 // Whether an option of a `run` line stands alone, with no value.
 fn stands_alone(flag: String) -> Bool =
-  list.contains(["-i", "--interactive", "-d", "--detach", "--declared-only", "--linux", "--rm", "-q", "--quiet"], flag)
+  list.contains(["-i", "--interactive", "-d", "--detach", "--declared-only", "--linux", "--warm", "--rm", "-q", "--quiet"], flag)
 
 // The options with a value that are about how a run is started, not about
 // what it is given.
@@ -556,6 +560,7 @@ fn parse_run(args: List[String]) -> RunLine! = {
           "-d" | "--detach" => { detach = true },
           "--declared-only" => { grants = { ...grants, declared_only: true } },
           "--linux" => { grants = { ...grants, linux: true } },
+          "--warm" => { grants = { ...grants, warm: true } },
           // A foreground run leaves nothing behind; a background one leaves
           // its record and log until removed, unless this is given.
           "--rm" => { remove = true },
@@ -604,6 +609,7 @@ fn fits_linux(line: RunLine) -> Unit! = {
   guard g.fuel == 0 else err("--linux: --fuel counts a Wasm workload's work, and a Linux image has none to count; use --timeout")
   guard g.record == "" else err("--linux: a run of a Linux image cannot be recorded yet")
   guard not g.declared_only else err("--linux: a Linux image declares nothing to hold the run to")
+  guard not g.warm or list.is_empty(g.secrets) else err("--warm: the program is started before there is a run, so it cannot hold a run's secret")
   ok(())
 }
 

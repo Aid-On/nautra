@@ -85,6 +85,33 @@ placeholder. The image is pulled and unpacked before the agent starts. Each
 call takes the memory of a guest, 512 MiB at most unless `memory` says
 otherwise.
 
+## A program that is started beforehand
+
+A Python that a model calls twenty times starts twenty times, and starting is
+most of what such a call takes. `warm = true`, or `--warm` on a line, starts
+the program once, before there is a run, and keeps the guest as it is when the
+program waits for its standard input. Each run goes on from there:
+
+```toml
+[tools.python]
+image = "docker.io/library/python:3.13-alpine"
+linux = true
+warm = true
+args = ["python3", "-c", "import json, sys; exec(json.load(sys.stdin)['code'])"]
+```
+
+Nothing is kept from one run to the next: each goes on from the same guest.
+It is for any program that reads its input when it is ready for work. One that
+does not is run as it would be without `warm`, and nautra says so.
+
+- The program's arguments and the variables named by `env` are in the kept
+  guest, a file only you can read. A program that holds a secret is refused.
+- It is started before the run's directories are there, so it can open what is
+  in them only after it has read its input.
+- What it drew at random before it waited is the same in each run. Python's
+  `random`, and numpy's, are seeded again for each; another generator that is
+  made before the input is read is not. What is drawn afterwards is new.
+
 ## What it does not do
 
 - Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
