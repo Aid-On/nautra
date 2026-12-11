@@ -125,7 +125,7 @@ it belongs to the workload.
 
 | Option | Opens |
 |---|---|
-| `-v HOST:GUEST[:ro]` | one directory, where the guest sees it; `:ro` for reads only |
+| `-v HOST:GUEST[:ro\|:staged]` | one directory, where the guest sees it; `:ro` for reads only, `:staged` for a copy whose changes wait until you [apply them](docs/manuals/storage.md#a-directory-whose-changes-wait) |
 | `-e NAME=VALUE`, `-e NAME` | one variable; a bare name copies the host's value |
 | `--allow-net HOST:PORT` | one destination; also `HOST` (any port), an address, or a range of addresses such as `10.0.0.0/8:PORT` |
 | `--allow-net *:443` | any address on the public internet on that port, and no other: not this machine, not a private network. `*` alone is every port; `public` means the same as `*` |

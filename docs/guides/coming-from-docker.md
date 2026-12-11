@@ -75,7 +75,7 @@ These have nothing to stand for, and nautra says so when you type them:
 | `docker cp` | a workload has no filesystem of its own | the directories it was given with `-v` |
 | `docker network`, `volume` | there is nothing to create | `--allow-net`, `-v` |
 | `docker search` | there is no default registry | name the registry |
-| `docker commit`, `diff` | an image is one binary and never changes | `nautra build` |
+| `docker commit` | an image is one binary and never changes | `nautra build` |
 | `docker save`, `load` | an image moves through a registry | `nautra push`, `nautra pull`; the store at `~/.nautra/store` is a standard OCI image layout |
 | `docker stats`, `top` | | `nautra ps`, `nautra inspect RUN` |
 

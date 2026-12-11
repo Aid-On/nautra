@@ -7,7 +7,7 @@ exists for the workload only when a run gives it one.
 ## Mounting a directory
 
 ```text
--v HOST_DIR:GUEST_DIR[:ro]
+-v HOST_DIR:GUEST_DIR[:ro|:staged]
 ```
 
 `HOST_DIR` is a directory on this machine. `GUEST_DIR` is where the workload
@@ -36,7 +36,8 @@ nautra run -v ./config:/etc/app:ro -v ./state:/var/lib/app app.wasm
 - It is a **directory**. A single file is not mounted; put it in a
   directory and mount that. A host path that is not a directory is refused
   before the run starts.
-- It is the host directory itself, not a copy. What the workload writes is
+- It is the host directory itself, not a copy, unless it is
+  [staged](#a-directory-whose-changes-wait). What the workload writes is
   on the host when it has written it, and stays after the run.
 - It cannot be climbed out of. A path that leaves the mount with `..`, or
   through a symbolic link that points outside it, is refused.
@@ -52,6 +53,36 @@ fails.
 
 A directory that is not mounted is not read-only: it is not there. There is
 nothing to protect with a read-only root, because there is no root.
+
+## A directory whose changes wait
+
+An agent that edits a project is easier to trust when you see what it did
+before it is done. `:staged` gives the workload a copy of the directory. It
+reads and writes there as it would with the directory itself.
+
+```text
+$ nautra run -v ./project:/work:staged agent.wasm
+nautra: 3 changes waiting. See them: nautra diff 3f9a1c07be52   Keep: nautra apply 3f9a1c07be52   Drop: nautra discard 3f9a1c07be52
+```
+
+- The directory here does not change until `nautra apply`, however the run
+  ends, and nothing is asked in the middle of it. It works for a background
+  run and in CI.
+- A file you changed in the meantime is not written over. `apply` then says
+  which and applies nothing.
+- What goes back are files, directories and links, with their modes. A link
+  that leads out of the directory does not, and neither do the set-user-id
+  bits. Times and owners are those of a file written now.
+- Look at what it changed in `.git/hooks`, build files and scripts as you
+  would at any code you are about to run: those run as you.
+- Everything in the directory is copied, whatever `.gitignore` says. On macOS
+  a copy on the same disk shares its space with the original until one of the
+  two changes. On Linux that is so on Btrfs and XFS, and elsewhere the copy
+  takes the time and the room of the files.
+- Only the workload of a run has staged directories, and not its tools, its
+  checks or a native command.
+- A copy stays until it is applied or discarded, also after `nautra rm`.
+  `nautra diff` lists them.
 
 ## Files an image needs
 

@@ -34,6 +34,9 @@ fn nt_machine(request: String) -> String
 @extern(rs, "engine", "nt_make_program")
 fn nt_make_program(path: String) -> String
 
+@extern(rs, "engine", "nt_tree")
+fn nt_tree(request: String) -> String
+
 @extern(rs, "engine", "nt_write_private")
 fn nt_write_private(path: String, text: String) -> String
 
@@ -58,6 +61,54 @@ fn machine() -> String = nt_machine("")
 effect fn make_program(path: String) -> Unit = {
   let said = nt_make_program(path)
   guard said == "" else err(said)!
+}
+
+// What is at one path of a directory: "file", "directory" or "link". `mark`
+// is another one after anything wrote to a file.
+type Entry = { path: String, kind: String, mode: Int, mark: String, target: String }
+
+local effect fn tree(what: String, fields: List[(String, Value)]) -> Value = {
+  let doc = json.parse(nt_tree(json.stringify(value.object([("do", value.string(what))] + fields))))!
+  match value.get_string(doc, "error") {
+    some(said) => err(said)!,
+    none => value.get(doc, "ok") ?? value.null(),
+  }
+}
+
+fn entries_value(entries: List[Entry]) -> Value = value.array(entries |> list.map((e) =>
+  value.array([value.string(e.path), value.string(e.kind), value.int(e.mode), value.string(e.mark), value.string(e.target)])))
+
+fn entries_in(told: Value) -> List[Entry]! = {
+  let rows = value.as_array(told)!
+  rows |> list.map((row) => match value.as_array(row)! {
+    [at, kind, mode, mark, target] => Entry { path: value.as_string(at)!, kind: value.as_string(kind)!, mode: value.as_int(mode)!, mark: value.as_string(mark)!, target: value.as_string(target)! },
+    _ => err("not a list of what a directory holds")!,
+  })!
+}
+
+// A path with no link in it.
+effect fn real_path(text: String) -> String = value.as_string(tree("real", [("from", value.string(text))])!)!
+
+// Makes a directory of the user's alone, and the ones it is in.
+effect fn make_private_dir(dir: String) -> Unit = {
+  let _ = tree("make", [("from", value.string(dir))])!
+}
+
+// Copies a directory to where nothing is, links as links.
+effect fn tree_copy(from: String, to: String) -> Unit = {
+  let _ = tree("copy", [("from", value.string(from)), ("to", value.string(to))])!
+}
+
+// Everything in a directory, whatever is linked from it left out.
+effect fn tree_list(dir: String) -> List[Entry] = entries_in(tree("list", [("from", value.string(dir))])!)!
+
+// Whether two files hold the same bytes.
+effect fn tree_same(one: String, other: String) -> Bool =
+  value.as_bool(tree("same", [("from", value.string(one)), ("to", value.string(other))])!)!
+
+// Makes changes in `to`, each a step of staged.almd, with files from `from`.
+effect fn tree_apply(from: String, to: String, steps: List[List[Value]]) -> Unit = {
+  let _ = tree("apply", [("from", value.string(from)), ("to", value.string(to)), ("changes", value.array(steps |> list.map(value.array)))])!
 }
 
 // What a .wasm file is, which names it imports and exports, and the text of

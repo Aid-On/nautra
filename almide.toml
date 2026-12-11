@@ -76,3 +76,7 @@ rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"]
 # The flags a file is opened with that std does not name (O_NOFOLLOW), and
 # the user id a kept file must belong to (native/engine/files.rs).
 libc = "0.2"
+# Opening, making and renaming relative to a directory, with no link followed
+# (native/engine/trees.rs).
+cap-std = "4.0.3"
+cap-fs-ext = "=4.0.3"

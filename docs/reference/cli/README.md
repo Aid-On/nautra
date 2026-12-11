@@ -18,6 +18,9 @@ nautra <command> [options]
 | [`nautra restart`](restart.md) | Stop a background run and start it again. |
 | [`nautra wait`](wait.md) | Wait for background runs to end. |
 | [`nautra rm`](rm.md) | Forget background runs and their logs. |
+| [`nautra diff`](diff.md) | Show the changes to staged directories that wait. |
+| [`nautra apply`](apply.md) | Put a run's changes in the directories they are for. |
+| [`nautra discard`](discard.md) | Drop a run's changes. |
 | [`nautra build`](build.md) | Package a `.wasm` file as an image. |
 | [`nautra images`](images.md) | List stored images. |
 | [`nautra inspect`](inspect.md) | Say what an image, a `.wasm` file, a record or a background run is. |

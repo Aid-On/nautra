@@ -5,7 +5,9 @@ let VERSION = "0.5.0"
 
 // The grants of `run`, as the overview and `run`'s own usage both print them.
 let GRANTS = list.join([
-  "  -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it",
+  "  -v, --volume HOST:GUEST[:ro|:staged]",
+  "                                 a directory, where the guest sees it. ro: to read only;",
+  "                                 staged: a copy, whose changes wait for nautra apply",
   "  -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's",
   "      --env-file FILE            a variable for each line of FILE: NAME=VALUE or NAME",
   "      --allow-net HOST:PORT      one destination; HOST alone is any port. *:PORT",
@@ -71,6 +73,9 @@ fn usage() -> String = """
     restart [-t DURATION] RUN…              stop a background run and start it again
     wait RUN…                               wait for background runs to end; prints their exit codes
     rm [-f] RUN…                            forget a background run and its log
+    diff [RUN]                              the changes to staged directories that wait
+    apply RUN…                              put a run's changes in the directories here
+    discard RUN…                            drop a run's changes
     build [-t NAME] [-f Nautrafile] [PATH]  package a .wasm file as an image
     images [-q] [REPOSITORY[:TAG]]          list stored images
     inspect IMAGE|FILE.wasm|RECORD|RUN      what it is: an image's reach and wants, a record's run
@@ -286,6 +291,28 @@ fn of(command: String) -> String? = match command {
 
   Forgets the login stored for a registry. Exit code 1 if there was none.
   """),
+  "diff" => some("""
+  Usage: nautra diff [RUN]
+
+  Shows what a run changed in the directories it was given as staged
+  (`-v DIR:/work:staged`), and that is not in them yet: A is added, C is
+  changed, D is gone. A change that cannot go back as it is says why.
+  Without RUN, lists the runs whose changes wait.
+  """),
+  "apply" => some("""
+  Usage: nautra apply RUN…
+
+  Puts the changes a run made to its staged directories in the directories
+  themselves. When one of them cannot go back, because something changed here
+  since the run began or it is a link that leads out of the directory, none is
+  applied, and the reasons are shown.
+  """),
+  "discard" => some("""
+  Usage: nautra discard RUN…
+
+  Drops the changes a run made to its staged directories. The directories are
+  as they were.
+  """),
   "ps" => some("""
   Usage: nautra ps [-a] [-q] [-n N] [-l] [--no-trunc] [-f FILTER]… [--format FORMAT]
 
@@ -395,7 +422,7 @@ fn elsewhere(command: String) -> String? = match command {
   "network" | "volume" => some("there is nothing to create: a run is granted destinations with --allow-net and directories with -v"),
   "search" => some("nautra has no registry of its own to search; an image is named with its registry, REGISTRY/NAME"),
   "save" | "load" | "export" | "import" => some("an image moves through a registry (`nautra push`, `nautra pull`); the store at $NAUTRA_HOME/store is a standard OCI image layout"),
-  "commit" | "diff" => some("an image is one Wasm binary and never changes; `nautra build` makes a new one"),
+  "commit" => some("an image is one Wasm binary and never changes; `nautra build` makes a new one"),
   "prune" => some("it is `nautra system prune`, as in Docker; `nautra container prune` is the ended runs alone, and `nautra image prune` the blobs alone"),
   "ls" => some("stored images are listed by `nautra images`, or `nautra image ls`"),
   "top" | "stats" | "pause" | "unpause" => some("`nautra ps` lists background runs and `nautra inspect RUN` says which process one is"),

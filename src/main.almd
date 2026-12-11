@@ -25,6 +25,7 @@ import self.oci
 import self.reference
 import self.registry
 import self.runs
+import self.staged
 import self.store
 
 // A workload ready to run: the binary on disk, the name it sees itself run
@@ -363,7 +364,15 @@ let MAX_DEPTH = 4
 // A workload run with --declared-only holds its entries to theirs too.
 local fn entry_line(options: List[String], image_text: String, args: List[String], parent: grants.Grants, what: String) -> grants.RunLine! = {
   let parsed = grants.parse_run(options + [image_text] + args) |> result.map_err((e) => "${what}: ${e}")!
+  unstaged(parsed) |> result.map_err((e) => "${what}: ${e}")!
   { ...parsed, grants: { ...parsed.grants, audit: parent.audit, declared_only: parsed.grants.declared_only or parent.declared_only } }
+}
+
+// Only a run itself has staged directories: one it shares with its tools and
+// checks would have to be the same copy for all of them.
+local fn unstaged(line: grants.RunLine) -> Unit! = match list.find(line.grants.mounts, (m) => m.staged) {
+  some(m) => err("'${m.host}:${m.guest}:staged': only the workload of a run has staged directories; use ro"),
+  none => ok(()),
 }
 
 // The request of a native command: the arguments nautra is started with to
@@ -386,6 +395,7 @@ local effect fn tool_entry(t: compose.Tool, parent: grants.Grants, live: Bool, d
     guard depth < MAX_DEPTH else err("${what}: agents hand work on more than ${MAX_DEPTH} deep; ${t.agent} may be naming itself")!
     let (expanded, inner) = compose.expand(["-f", t.agent]) |> result.map_err((e) => "${what}: ${e}")!
     let parsed = grants.parse_run(expanded) |> result.map_err((e) => "${what}: ${e}")!
+    unstaged(parsed) |> result.map_err((e) => "${what}: ${e}")!
     let line = { ...parsed, grants: { ...parsed.grants, audit: parent.audit, declared_only: parsed.grants.declared_only or parent.declared_only } }
     whole_request(line, inner, "", [], depth + 1) |> result.map_err((e) => "${what}: ${e}")!
   }
@@ -454,7 +464,35 @@ local effect fn invoked(composed: compose.Composition?) -> Value? = match compos
 
 // One run on this process, to its end: what `run` does, and what the
 // process behind a background run does.
-local effect fn run_here(line: grants.RunLine, composed: compose.Composition?, mode: String, written: List[String]) -> Int = {
+local effect fn run_here(asked: grants.RunLine, composed: compose.Composition?, mode: String, written: List[String]) -> Int = {
+  guard list.any(asked.grants.mounts, (m) => m.staged) else run_given(asked, composed, mode, written)!
+  for mount in asked.grants.mounts {
+    guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
+  }
+  let id = if asked.run_id == "" then runs.new_id()! else asked.run_id
+  let line = staged.take(asked, id, datetime.to_iso(datetime.now()))!
+  let ended: Result[Int, String] = run_given(line, composed, mode, written)
+  tell_waiting(id)!
+  ended!
+}
+
+// What a run with staged directories leaves to look at.
+local effect fn tell_waiting(id: String) -> Unit = {
+  let stage = staged.load(id)!
+  match waiting(stage) {
+    ok(0) => staged.remove(stage)!,
+    ok(count) => eprintln("nautra: ${counted(count, "change")} waiting. See ${if count == 1 then "it" else "them"}: nautra diff ${id}   Keep: nautra apply ${id}   Drop: nautra discard ${id}"),
+    err(message) => eprintln("nautra: what the run changed is waiting in ${staged.dir(id)!}, and cannot be read: ${message}"),
+  }
+}
+
+local effect fn waiting(s: staged.Stage) -> Int = {
+  var count = 0
+  for at in 0..<list.len(s.given) { count = count + list.len(staged.changes(s, at)!) }
+  count
+}
+
+local effect fn run_given(line: grants.RunLine, composed: compose.Composition?, mode: String, written: List[String]) -> Int = {
   let whole = whole_request(line, composed, mode, written, 0)!
   let outcome = engine.run(match invoked(composed)! {
     some(door) => {
@@ -1214,6 +1252,63 @@ local effect fn cmd_rm(args: List[String]) -> Int = {
   0
 }
 
+// The changes that wait, or those of one run.
+local effect fn cmd_diff(args: List[String]) -> Int = {
+  let w = words(args, [], [], "diff")!
+  match w.names {
+    [] => {
+      var rows: List[List[String]] = [["ID", "IMAGE", "STARTED", "CHANGES"]]
+      for s in staged.all()! {
+        let count = if staged.is_running(s)! then "running" else match waiting(s) {
+          ok(n) => int.to_string(n),
+          err(_) => "unreadable",
+        }
+        rows = rows + [[s.id, image.printable(s.image), s.started, count]]
+      }
+      println(table(rows))
+    },
+    [text] => {
+      let s = staged.find(text)!
+      for (at, given) in list.enumerate(s.given) {
+        for c in staged.changes(s, at)! {
+          let leads = if c.entry.kind == "link" and c.kind != staged.Removed then " -> ${c.entry.target}" else ""
+          let clash = if c.clash == "" then "" else "   (${c.clash})"
+          println(image.printable("${staged.letter(c.kind)} ${path.join(given.written, c.path)}${leads}${clash}"))
+        }
+      }
+    },
+    _ => err("diff takes one run, or none")!,
+  }
+  0
+}
+
+local effect fn ended_stage(text: String, verb: String) -> staged.Stage = {
+  let s = staged.find(text)!
+  guard not staged.is_running(s)! else err("${s.id} is still running: ${verb} what it changed when it has ended")!
+  s
+}
+
+local effect fn cmd_apply(args: List[String]) -> Int = {
+  let w = words(args, [], [], "apply")!
+  guard not list.is_empty(w.names) else err("apply needs at least one run; see `nautra diff`")!
+  for text in w.names {
+    let s = ended_stage(text, "apply")!
+    println("${s.id}: ${counted(staged.apply(s)!, "change")} applied")
+  }
+  0
+}
+
+local effect fn cmd_discard(args: List[String]) -> Int = {
+  let w = words(args, [], [], "discard")!
+  guard not list.is_empty(w.names) else err("discard needs at least one run; see `nautra diff`")!
+  for text in w.names {
+    let s = ended_stage(text, "discard")!
+    staged.remove(s)!
+    println(s.id)
+  }
+  0
+}
+
 type BuildLine = { tags: List[String], file: String, context: String, quiet: Bool }
 
 // The options of Docker's `build` that mean something here, and the ones
@@ -1675,6 +1770,9 @@ local effect fn dispatch(args: List[String]) -> Int = {
   let (word, said) = if asked then ("help", [command] + (rest |> list.filter((a) => a != "--help" and a != "-h"))) else (command, rest)
   match word {
     "run" => cmd_run(said)!,
+    "diff" => cmd_diff(said)!,
+    "apply" => cmd_apply(said)!,
+    "discard" => cmd_discard(said)!,
     "build" => cmd_build(said)!,
     "images" => cmd_images(said)!,
     // The spellings with a noun in front, as Docker has them.
