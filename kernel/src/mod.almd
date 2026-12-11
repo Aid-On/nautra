@@ -1,0 +1,5 @@
+import self.kernel
+import self.vfs
+
+effect fn run(tree: vfs.Tree, program: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] =
+  kernel.run(tree, program, args, envs, memory)

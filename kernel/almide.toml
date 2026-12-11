@@ -1,0 +1,12 @@
+[package]
+name = "nautra_kernel"
+version = "0.1.0"
+almide = "0.71.1"
+description = "Answers the system calls of arm64 Linux programs, for nautra run --linux"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Aid-On/nautra"
+
+[permissions]
+allow = ["FS.read", "IO.stdin", "IO.stdout", "IO.stderr", "Env.read", "Time", "Rand"]
+fs = { read = ["/"] }
+env = []

@@ -1,0 +1,44 @@
+import self.kernel
+import self.vfs
+import env
+import fs
+import io
+import zlib
+
+effect fn layer(t: vfs.Tree, path: String) -> Result[vfs.Tree, String] = {
+  let raw = fs.read_bytes(path)!
+  let data = if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw
+  ok(vfs.add_layer(t, data))
+}
+
+effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match string.split_once(spec, "=") {
+  some((inside, outside)) => ok(vfs.add_file(t, inside, fs.read_bytes(outside)!, 493)),
+  none => err("--file wants INSIDE=OUTSIDE"),
+}
+
+effect fn setup(args: List[String], t: vfs.Tree) -> Result[(vfs.Tree, List[String]), String] = {
+  let flag = list.get(args, 0) ?? ""
+  let value = list.get(args, 1) ?? ""
+  let rest = list.drop(args, 2)
+  match flag {
+    "--layer" => setup(rest, layer(t, value)!),
+    "--file" => setup(rest, place(t, value)!),
+    "--" => ok((t, list.drop(args, 1))),
+    _ => ok((t, args)),
+  }
+}
+
+effect fn main() -> Unit = {
+  let (tree, command) = setup(env.args(), vfs.empty())!
+  match command {
+    [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] -- PROGRAM ARGS..."),
+    [program, ..] => {
+      let shown = [vfs.base(program)] + list.drop(command, 1)
+      let envs = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"]
+      match kernel.run(tree, program, shown, envs, 67108864) {
+        ok(code) => io.eprint("nautra_kernel: exit ${code}\n"),
+        err(e) => io.eprint("nautra_kernel: ${e}\n"),
+      }
+    },
+  }
+}

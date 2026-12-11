@@ -1,0 +1,217 @@
+type Node = { kind: Int, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, link: String, layer: Int, at: Int, ino: Int }
+
+type Tree = { nodes: Map[String, Node], children: Map[String, List[String]], layers: List[Bytes] }
+
+fn regular() -> Int = 32768
+fn directory() -> Int = 16384
+fn symlink() -> Int = 40960
+fn character() -> Int = 8192
+fn block() -> Int = 24576
+fn fifo() -> Int = 4096
+
+fn enoent() -> Int = 2
+fn enotdir() -> Int = 20
+fn eloop() -> Int = 40
+
+fn root_node() -> Node = { kind: directory(), mode: 493, uid: 0, gid: 0, size: 0, mtime: 0, link: "", layer: -1, at: 0, ino: 1 }
+
+fn empty() -> Tree = { nodes: map.set(map.new(), "/", root_node()), children: map.set(map.new(), "/", []), layers: [] }
+
+fn text(b: Bytes, at: Int, n: Int) -> String = {
+  let raw = bytes.slice(b, at, at + n)
+  let len = list.range(0, n) |> list.take_while((k) => (bytes.get_u8(raw, k) ?? 0) != 0) |> list.len
+  bytes.to_string_lossy(bytes.slice(raw, 0, len))
+}
+
+fn octal(b: Bytes, at: Int, n: Int) -> Int =
+  list.range(0, n)
+    |> list.map((k) => bytes.get_u8(b, at + k) ?? 0)
+    |> list.take_while((c) => c != 0)
+    |> list.filter((c) => c >= 48 and c <= 55)
+    |> list.fold(0, (acc, c) => acc * 8 + c - 48)
+
+fn clean(name: String) -> String = {
+  let parts = string.split(name, "/") |> list.filter((p) => p != "" and p != ".")
+  "/" + list.join(parts, "/")
+}
+
+fn parent(path: String) -> String = match string.last_index_of(path, "/") {
+  some(0) => "/",
+  some(k) => string.slice(path, 0, k),
+  none => "/",
+}
+
+fn base(path: String) -> String = match string.last_index_of(path, "/") {
+  some(k) => string.slice(path, k + 1, string.len(path)),
+  none => path,
+}
+
+fn join(dir: String, name: String) -> String = if dir == "/" then "/" + name else dir + "/" + name
+
+fn kind_of(flag: Int) -> Int = match flag {
+  50 => symlink(),
+  51 => character(),
+  52 => block(),
+  53 => directory(),
+  54 => fifo(),
+  _ => regular(),
+}
+
+fn place(t: Tree, path: String, node: Node) -> Tree =
+  if path == "/" then { ...t, nodes: map.set(t.nodes, "/", { ...node, ino: 1 }) }
+  else {
+    let up = parent(path)
+    let name = base(path)
+    let siblings = map.get(t.children, up) ?? []
+    let listed = if list.contains(siblings, name) then siblings else siblings + [name]
+    let kids = if node.kind == directory() and not map.contains(t.children, path) then map.set(t.children, path, []) else t.children
+    { ...t, nodes: map.set(t.nodes, path, node), children: map.set(kids, up, listed) }
+  }
+
+fn remove(t: Tree, path: String) -> Tree = {
+  let up = parent(path)
+  let name = base(path)
+  let siblings = (map.get(t.children, up) ?? []) |> list.filter((s) => s != name)
+  let gone = map.keys(t.nodes) |> list.filter((k) => k == path or string.starts_with(k, path + "/"))
+  let nodes = gone |> list.fold(t.nodes, (acc, k) => map.remove(acc, k))
+  let kids = gone |> list.fold(t.children, (acc, k) => map.remove(acc, k))
+  { ...t, nodes: nodes, children: map.set(kids, up, siblings) }
+}
+
+fn add_layer(t: Tree, data: Bytes) -> Tree = {
+  let layer = list.len(t.layers)
+  var tree = { ...t, layers: t.layers + [data] }
+  var at = 0
+  var long_name = ""
+  var long_link = ""
+  let total = bytes.len(data)
+  while at + 512 <= total and (bytes.get_u8(data, at) ?? 0) != 0 {
+    let size = octal(data, at + 124, 12)
+    let flag = bytes.get_u8(data, at + 156) ?? 48
+    let body = at + 512
+    let next = body + (size + 511) / 512 * 512
+    if flag == 76 then long_name = text(data, body, size)
+    else if flag == 75 then long_link = text(data, body, size)
+    else if flag == 120 then {
+      let fields = pax(text(data, body, size))
+      long_name = map.get(fields, "path") ?? long_name
+      long_link = map.get(fields, "linkpath") ?? long_link
+    }
+    else if flag == 103 then ()
+    else {
+      let prefix = if text(data, at + 257, 5) == "ustar" then text(data, at + 345, 155) else ""
+      let short = if prefix == "" then text(data, at, 100) else prefix + "/" + text(data, at, 100)
+      let path = clean(if long_name == "" then short else long_name)
+      let link = if long_link == "" then text(data, at + 157, 100) else long_link
+      long_name = ""
+      long_link = ""
+      let name = base(path)
+      if string.starts_with(name, ".wh.") then {
+        if name == ".wh..wh..opq" then {
+          let dir = parent(path)
+          tree = (map.get(tree.children, dir) ?? []) |> list.fold(tree, (acc, k) => remove(acc, join(dir, k)))
+        } else tree = remove(tree, join(parent(path), string.slice(name, 4, string.len(name))))
+      } else if flag == 49 then {
+        match map.get(tree.nodes, clean(link)) {
+          some(target) => {
+            tree = place(tree, path, target)
+          },
+          none => (),
+        }
+      } else {
+        let node = {
+          kind: kind_of(flag),
+          mode: int.band(octal(data, at + 100, 8), 4095),
+          uid: octal(data, at + 108, 8),
+          gid: octal(data, at + 116, 8),
+          size: if flag == 48 or flag == 0 or flag == 55 then size else 0,
+          mtime: octal(data, at + 136, 12),
+          link: link,
+          layer: layer,
+          at: body,
+          ino: map.len(tree.nodes) + 2,
+        }
+        tree = place(tree, path, node)
+      }
+    }
+    at = next
+  }
+  tree
+}
+
+fn pax(s: String) -> Map[String, String] =
+  string.split(s, "\n")
+    |> list.filter_map((line) => match string.split_once(line, " ") {
+      some((_, rest)) => string.split_once(rest, "="),
+      none => none,
+    })
+    |> list.fold(map.new(), (acc, kv) => {
+      let (k, v) = kv
+      map.set(acc, k, v)
+    })
+
+fn add_file(t: Tree, path: String, data: Bytes, mode: Int) -> Tree = {
+  let layer = list.len(t.layers)
+  let node = { kind: regular(), mode: mode, uid: 0, gid: 0, size: bytes.len(data), mtime: 0, link: "", layer: layer, at: 0, ino: map.len(t.nodes) + 2 }
+  place({ ...t, layers: t.layers + [data] }, clean(path), node)
+}
+
+fn node(t: Tree, path: String) -> Option[Node] = map.get(t.nodes, path)
+
+fn listing(t: Tree, path: String) -> List[String] = map.get(t.children, path) ?? []
+
+fn data(t: Tree, n: Node) -> Bytes = list.get(t.layers, n.layer) ?? bytes.new()
+
+fn resolve(t: Tree, cwd: String, path: String, follow: Bool) -> Result[String, Int] = {
+  let start = if string.starts_with(path, "/") then "/" else cwd
+  walk(t, start, string.split(path, "/") |> list.filter((p) => p != "" and p != "."), follow, 0)
+}
+
+fn walk(t: Tree, cur: String, parts: List[String], follow: Bool, hops: Int) -> Result[String, Int] =
+  match list.get(parts, 0) {
+    none => ok(cur),
+    some(name) => {
+      let rest = list.drop(parts, 1)
+      if name == ".." then walk(t, parent(cur), rest, follow, hops)
+      else {
+        let here = join(cur, name)
+        match map.get(t.nodes, here) {
+          none => err(enoent()),
+          some(n) => {
+            let last = list.len(rest) == 0
+            if n.kind == symlink() and (follow or not last) then {
+              if hops >= 40 then err(eloop())
+              else {
+                let from = if string.starts_with(n.link, "/") then "/" else cur
+                let more = string.split(n.link, "/") |> list.filter((p) => p != "" and p != ".")
+                walk(t, from, more + rest, follow, hops + 1)
+              }
+            }
+            else if not last and n.kind != directory() then err(enotdir())
+            else walk(t, here, rest, follow, hops)
+          },
+        }
+      }
+    },
+  }
+
+test "a tar layer is read into a tree" {
+  var tar = bytes.zeros(2048)
+  bytes.copy_from(tar, bytes.from_string("./etc/"), 0, 0, 6)
+  bytes.copy_from(tar, bytes.from_string("0000755"), 100, 0, 7)
+  bytes.put_u8(tar, 156, 53)
+  bytes.copy_from(tar, bytes.from_string("./etc/hostname"), 512, 0, 14)
+  bytes.copy_from(tar, bytes.from_string("0000644"), 612, 0, 7)
+  bytes.copy_from(tar, bytes.from_string("00000000004"), 636, 0, 11)
+  bytes.put_u8(tar, 668, 48)
+  bytes.copy_from(tar, bytes.from_string("box\n"), 1024, 0, 4)
+  let t = add_layer(empty(), tar)
+  assert_eq(listing(t, "/"), ["etc"])
+  assert_eq(listing(t, "/etc"), ["hostname"])
+  let n = node(t, "/etc/hostname") ?? root_node()
+  assert_eq(n.size, 4)
+  assert_eq(n.mode, 420)
+  assert_eq(bytes.slice(data(t, n), n.at, n.at + 4), bytes.from_string("box\n"))
+  assert_eq(resolve(t, "/", "etc/../etc/hostname", true), ok("/etc/hostname"))
+  assert_eq(resolve(t, "/", "/nope", true), err(2))
+}

@@ -130,6 +130,25 @@ jobs:
       - name: The same with the key put in the guest has to fail
         run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
 
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: cd kernel && ../.tools/almide/almide test
+      - run: cd kernel && ../.tools/almide/almide build src/main.almd -o ../target/nautra-kernel
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - run: bash scripts/build-linux-guest.sh
+      - name: The same commands on unkernel's kernel and on nautra's
+        run: python3 scripts/kernel_oracle.py target/nautra target/nautra-kernel
+
   # The parts of the engine that ask macOS for something Linux has not.
   macos-engine:
     runs-on: macos-latest
