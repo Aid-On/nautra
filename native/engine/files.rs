@@ -39,18 +39,6 @@ fn private(options: &mut OpenOptions) {
 #[cfg(not(unix))]
 fn private(_options: &mut OpenOptions) {}
 
-/// Writes `text` as the whole of `path`: into a file of the user's alone
-/// beside it, then renamed into place, so a reader sees the old file or the
-/// new one and never a link somebody left where it goes.
-pub(super) fn replace(path: &str, text: &str) -> io::Result<()> {
-    use std::io::Write;
-    let scratch = format!("{path}.{}.new", std::process::id());
-    let written = append(&scratch, true).and_then(|mut file| file.write_all(text.as_bytes()));
-    written.and_then(|()| std::fs::rename(&scratch, path)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&scratch);
-    })
-}
-
 /// The user nautra runs as.
 #[cfg(unix)]
 pub(super) fn user() -> u32 {
