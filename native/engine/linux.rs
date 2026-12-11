@@ -107,12 +107,13 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     let linux = &request["linux"];
     let disk = request["path"].as_str().unwrap_or("");
     let helper = linux["helper"].as_str().unwrap_or("");
-    let mut args = vec!["pipe".to_owned()];
+    let ready = linux["ready"].as_str().filter(|ready| !ready.is_empty());
+    let mut args = vec![if ready.is_some() { "join" } else { "pipe" }.to_owned()];
     args.extend(machine(disk, limits));
-    if let Some(ready) = linux["ready"].as_str().filter(|ready| !ready.is_empty()) {
-        args.extend(["--from".to_owned(), ready.to_owned()]);
+    match ready {
+        Some(ready) => args.extend(["--from", ready, "--port", HELPER_PORT].map(str::to_owned)),
+        None => args.extend(["-m".to_owned(), format!("{helper}:/nautra/bin:ro")]),
     }
-    args.extend(["-m".to_owned(), format!("{helper}:/nautra/bin:ro")]);
     let mut mounts = Vec::new();
     for (at, mount) in request["mounts"].as_array().into_iter().flatten().enumerate() {
         let (Some(host), Some(guest)) = (mount["host"].as_str(), mount["guest"].as_str()) else { continue };
@@ -122,7 +123,9 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
         args.extend(["-m".to_owned(), format!("{host}:/nautra/mounts/{at}:{mode}")]);
         mounts.push(json!({ "from": format!("/nautra/mounts/{at}"), "to": guest }));
     }
-    args.extend(["--".to_owned(), "/nautra/bin/nautra-guest".to_owned()]);
+    if ready.is_none() {
+        args.extend(["--".to_owned(), "/nautra/bin/nautra-guest".to_owned()]);
+    }
     Ok((args, mounts))
 }
 
@@ -151,18 +154,31 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     Err(said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("the guest ended without saying why").to_owned())
 }
 
-/// Boots a guest with a disk and writes it, as it then is, to a file. Nothing
-/// of a run is given to it: no directory, no name, no value.
+/// Where the helper waits in a guest that is ready (`guest/linux/wait.go`).
+const HELPER_PORT: &str = "900";
+
+/// Puts the helper in the guest's memory, and leaves it waiting there.
+const LEAVE_WAITING: &str = "umask 077 && cat > /run/nautra-guest && chmod 700 /run/nautra-guest && exec /run/nautra-guest wait \"$@\"";
+
+/// Boots a guest with a disk and leaves the helper waiting in it, with the
+/// program of the runs to come where `starts` says one, and writes the guest
+/// to a file. Nothing else of a run is given to it: no directory, no
+/// certificate and no secret.
 pub(super) fn make_ready(request: &Value, limits: &Limits) -> Result<Value, String> {
     let linux = &request["linux"];
-    let runner = linux["runner"].as_str().unwrap_or("");
+    let text = |key: &str| linux[key].as_str().unwrap_or("");
+    let runner = text("runner");
+    let helper = std::fs::File::open(Path::new(text("helper")).join("nautra-guest")).map_err(|error| format!("the Linux guest's helper, nautra-guest, cannot be read: {error}"))?;
     let mut command = std::process::Command::new(runner);
-    command.arg("checkpoint").args(machine(request["path"].as_str().unwrap_or(""), limits)).args(["--output", linux["make_ready"].as_str().unwrap_or("")]);
-    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
+    command.arg("checkpoint").args(machine(request["path"].as_str().unwrap_or(""), limits)).args(["--output", text("make_ready"), "--stdin", "--", "sh", "-c", LEAVE_WAITING, "sh"]);
+    command.args(Some(text("starts")).filter(|starts| !starts.is_empty()));
+    let ended = command.env_clear().envs(passed_on()).stdin(helper).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
     if ended.status.success() {
         return Ok(json!({ "exit_code": 0 }));
     }
-    Err(String::from_utf8_lossy(&ended.stderr).trim().to_owned())
+    let said = String::from_utf8_lossy(&ended.stderr);
+    let why = said.lines().find_map(|line| line.strip_prefix("nautra-guest: ")).or(said.lines().last()).unwrap_or("it did not say why");
+    Err(why.to_owned())
 }
 
 async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams: Option<&Streams>) -> Result<Value, String> {
@@ -182,6 +198,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
     tokio::spawn(keep_noise(stderr, noise.clone()));
     let frames = write_frames(super::pipes::opened(stdin));
 
+    let warm = linux["warm"] == json!(true);
     let authority = Arc::new(Authority::new()?);
     let config = json!({
         "ca": authority.pem,
@@ -191,7 +208,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
         "workdir": linux["workdir"],
         "mounts": mounts,
         "ports": linux["ports"],
-        "stdin": streams.is_some() || request["stdin"] == json!(true),
+        "stdin": streams.is_some() || warm || request["stdin"] == json!(true),
     });
     send(&frames, b'G', 0, config.to_string().as_bytes()).await;
     let typed = Arc::new(Room::new());
@@ -199,6 +216,8 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
         tokio::spawn(forward_bytes(frames.clone(), typed.clone(), streams.stdin.clone()));
     } else if request["stdin"].as_bool().unwrap_or(false) {
         forward_stdin(frames.clone(), typed.clone());
+    } else if warm {
+        send(&frames, b'E', 0, b"").await;
     }
 
     let gate = Arc::new(Gate { outbound: Mutex::new(outbound), authority, scrubs: request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty()) });

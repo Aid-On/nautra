@@ -32,7 +32,7 @@ type config struct {
 }
 
 var (
-	link  *Link
+	link  = newLink()
 	mu    sync.Mutex
 	conns = map[uint32]*Conn{}
 	next  uint32
@@ -41,46 +41,85 @@ var (
 )
 
 func main() {
-	if len(os.Args) > 2 && os.Args[1] == "unpack" {
-		if err := unpack(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "nautra-guest:", err)
-			os.Exit(1)
+	switch {
+	case len(os.Args) > 2 && os.Args[1] == "unpack":
+		end(1, unpack(os.Args[2:]))
+	case len(os.Args) > 1 && os.Args[1] == "wait":
+		end(1, leaveWaiting(os.Args[2:]))
+	case len(os.Args) > 1 && os.Args[1] == "waiting":
+		os.Exit(wait(os.Args[2:]))
+	default:
+		if err := prepare(); err != nil {
+			end(125, err)
 		}
-		return
-	}
-	if len(os.Args) == 3 && os.Args[1] == "start" {
-		os.Exit(start(os.Args[2]))
-	}
-	link = newLink(os.Stdin, os.Stdout)
-	f, err := link.Recv()
-	var c config
-	if err != nil || f.Kind != Config || json.Unmarshal(f.Body, &c) != nil {
-		fmt.Fprintln(os.Stderr, "nautra-guest: no configuration")
-		os.Exit(125)
-	}
-	if err := errors.Join(loopbackUp(), prepare(c), serveNames()); err != nil {
-		fmt.Fprintln(os.Stderr, "nautra-guest:", err)
-		os.Exit(125)
-	}
-	listening := map[int]bool{}
-	for _, p := range append([]int{80, 443}, c.Ports...) {
-		if listening[p] {
-			continue
-		}
-		listening[p] = true
-		l, err := net.Listen("tcp4", fmt.Sprintf(":%d", p))
+		link.Connect(os.Stdin, os.Stdout)
+		c, err := configured()
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "nautra-guest:", err)
-			os.Exit(125)
+			end(125, err)
 		}
-		go accept(l, p)
+		os.Exit(finish(begin(c.program, c.Env, c.Stdin)))
 	}
-	go receive()
-	os.Exit(run(c))
 }
 
-func run(c config) int {
-	bundle := "/etc/nautra-ca.pem"
+func end(code int, err error) {
+	if err == nil {
+		os.Exit(0)
+	}
+	fmt.Fprintln(os.Stderr, "nautra-guest:", err)
+	os.Exit(code)
+}
+
+// prepare does what is the same for every run of an image.
+func prepare() (err error) {
+	if rootDir, err = os.OpenRoot(root); err != nil {
+		return err
+	}
+	for _, dir := range []string{"proc", "dev", "etc"} {
+		rootDir.Mkdir(dir, 0o755)
+	}
+	if err := syscall.Mount("proc", root+"/proc", "proc", 0, ""); err != nil {
+		return err
+	}
+	if err := syscall.Mount("/dev", root+"/dev", "", syscall.MS_BIND, ""); err != nil {
+		return err
+	}
+	rootDir.Remove("etc/resolv.conf")
+	return errors.Join(rootDir.WriteFile("etc/resolv.conf", []byte("nameserver 127.0.0.1\n"), 0o644), loopbackUp(), serveNames(), listen(80), listen(443))
+}
+
+var listening = map[int]bool{}
+
+func listen(port int) error {
+	if listening[port] {
+		return nil
+	}
+	listening[port] = true
+	l, err := net.Listen("tcp4", fmt.Sprintf(":%d", port))
+	if err == nil {
+		go accept(l, port)
+	}
+	return err
+}
+
+// configured takes what the host says of this run, and does what is asked.
+func configured() (c config, err error) {
+	f, err := link.Recv()
+	if err != nil || f.Kind != Config || json.Unmarshal(f.Body, &c) != nil {
+		return c, errors.New("no configuration")
+	}
+	for _, m := range c.Mounts {
+		if err := rootDir.MkdirAll(strings.Trim(m.To, "/"), 0o755); err != nil {
+			return c, fmt.Errorf("mount %s: %w", m.To, err)
+		}
+		if err := syscall.Mount(m.From, root+"/"+strings.Trim(m.To, "/"), "", syscall.MS_BIND, ""); err != nil {
+			return c, fmt.Errorf("mount %s: %w", m.To, err)
+		}
+	}
+	for _, p := range c.Ports {
+		if err := listen(p); err != nil {
+			return c, err
+		}
+	}
 	os.WriteFile(root+bundle, []byte(c.CA), 0o644)
 	for _, p := range []string{"/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem", "/etc/pki/tls/certs/ca-bundle.crt"} {
 		f, err := rootDir.OpenFile(strings.TrimPrefix(p, "/"), os.O_APPEND|os.O_WRONLY, 0)
@@ -89,24 +128,56 @@ func run(c config) int {
 			f.Close()
 		}
 	}
-	what, _ := json.Marshal(c.program)
-	cmd := exec.Command("/proc/self/exe", "start", string(what))
+	go receive()
+	return c, nil
+}
+
+const bundle = "/etc/nautra-ca.pem"
+
+// running is a program that was started, or why none was.
+type running struct {
+	cmd   *exec.Cmd
+	stdin os.FileInfo
+	code  int
+	why   string
+}
+
+func begin(p program, env [][2]string, stdin bool) running {
+	cmd := &exec.Cmd{}
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, n := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"} {
 		cmd.Env = append(cmd.Env, n+"="+bundle)
 	}
-	for _, e := range c.Env {
+	for _, e := range env {
 		cmd.Env = append(cmd.Env, e[0]+"="+e[1])
 	}
 	cmd.Stdout, cmd.Stderr = stream(Stdout), stream(Stderr)
-	if c.Stdin {
-		to, err := cmd.StdinPipe()
-		if err == nil {
-			go feed(to)
+	r := running{cmd: cmd}
+	if stdin {
+		from, to, err := os.Pipe()
+		if err != nil {
+			return running{code: 125, why: err.Error()}
 		}
+		defer from.Close()
+		r.stdin, _ = from.Stat()
+		cmd.Stdin = from
+		go feed(to)
 	}
-	code := 0
-	if err := cmd.Run(); err != nil {
+	begun := make(chan bool)
+	go func() {
+		r.code, r.why = p.begin(cmd)
+		close(begun)
+	}()
+	<-begun
+	return r
+}
+
+// finish waits for a program's end and tells the host of it.
+func finish(r running) int {
+	code := r.code
+	if code != 0 {
+		link.Send(Stderr, 0, []byte("nautra: "+r.why+"\n"))
+	} else if err := r.cmd.Wait(); err != nil {
 		code = 127
 		var e *exec.ExitError
 		if errors.As(err, &e) {
@@ -123,31 +194,6 @@ func run(c config) int {
 }
 
 var rootDir *os.Root
-
-func prepare(c config) (err error) {
-	if rootDir, err = os.OpenRoot(root); err != nil {
-		return err
-	}
-	for _, dir := range []string{"proc", "dev", "etc"} {
-		rootDir.Mkdir(dir, 0o755)
-	}
-	if err := syscall.Mount("proc", root+"/proc", "proc", 0, ""); err != nil {
-		return err
-	}
-	if err := syscall.Mount("/dev", root+"/dev", "", syscall.MS_BIND, ""); err != nil {
-		return err
-	}
-	for _, m := range c.Mounts {
-		if err := rootDir.MkdirAll(strings.Trim(m.To, "/"), 0o755); err != nil {
-			return fmt.Errorf("mount %s: %w", m.To, err)
-		}
-		if err := syscall.Mount(m.From, root+"/"+strings.Trim(m.To, "/"), "", syscall.MS_BIND, ""); err != nil {
-			return fmt.Errorf("mount %s: %w", m.To, err)
-		}
-	}
-	rootDir.Remove("etc/resolv.conf")
-	return rootDir.WriteFile("etc/resolv.conf", []byte("nameserver 127.0.0.1\n"), 0o644)
-}
 
 var input = newConn(nil, 0)
 
@@ -328,9 +374,23 @@ type Link struct {
 	r  *bufio.Reader
 	w  io.Writer
 	mu sync.Mutex
+	// Once it is, frames are sent as they come.
+	connected *sync.Cond
 }
 
-func newLink(r io.Reader, w io.Writer) *Link { return &Link{r: bufio.NewReader(r), w: w} }
+func newLink() *Link {
+	l := &Link{}
+	l.connected = sync.NewCond(&l.mu)
+	return l
+}
+
+// Connect joins the link to the host. What is sent before waits for it.
+func (l *Link) Connect(r io.Reader, w io.Writer) {
+	l.mu.Lock()
+	l.r, l.w = bufio.NewReader(r), w
+	l.mu.Unlock()
+	l.connected.Broadcast()
+}
 
 func (l *Link) Send(kind byte, id uint32, body []byte) error {
 	for {
@@ -341,6 +401,9 @@ func (l *Link) Send(kind byte, id uint32, body []byte) error {
 		binary.BigEndian.PutUint32(b[5:], uint32(n))
 		copy(b[9:], body[:n])
 		l.mu.Lock()
+		for l.w == nil {
+			l.connected.Wait()
+		}
 		_, err := l.w.Write(b)
 		l.mu.Unlock()
 		if err != nil {
