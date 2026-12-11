@@ -98,7 +98,7 @@ details a{color:var(--sky)}
 
 <footer>
 <span>画面をクリックしてコマンドを打つ・↑ で前のコマンド・<code>help</code>・<code>clear</code>。本物の鍵は httpbin.org にだけ送られます。Linux のパソコンは、まだ出口につないでいません。</span>
-<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンは <a href="https://github.com/pithings/unkernel">unkernel</a> 0.3.0-261130-3ef745b（Linux 7.3 を Wasm にしたもの。カーネルは GPL-2.0、JavaScript の部分は MIT）を、公開されている npm の配布元から取ってきて動かしています。nautra-linux が使うのと同じ版です。出口へつなぐのは次の段階です。</div></details>
+<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンは <a href="https://github.com/pithings/unkernel">unkernel</a> 0.3.0-261130-3ef745b（Linux 7.3 を Wasm にしたもの。カーネルは GPL-2.0、JavaScript の部分は MIT）です。Nautra の中では、<a href="https://github.com/NJannasch/unkernel-rs">unkernel-rs</a> を改良した <a href="https://github.com/Aid-On/nautra-linux">nautra-linux</a> が、これと同じ版のカーネルを動かします。このページでは、ブラウザで動かすために unkernel 自身の JavaScript を使い、公開されている npm の配布元から取ってきています。出口へつなぐのは次の段階です。</div></details>
 </footer>
 </main>
 <script>{
