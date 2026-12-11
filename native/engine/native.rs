@@ -36,7 +36,7 @@ pub(super) fn run_native(request: &Value, stdin: Vec<u8>) -> Captured {
     // before reading its input would otherwise stop both sides.
     let input = child.stdin.take().map(|mut pipe| {
         std::thread::spawn(move || {
-            let _ = pipe.write_all(&stdin);
+            let _ = super::pipes::may_fail(|| pipe.write_all(&stdin));
         })
     });
     let err_pipe = child.stderr.take();

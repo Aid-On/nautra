@@ -52,9 +52,11 @@ fn start() -> Result<Copy, String> {
 }
 
 fn exchange(copy: &mut Copy, question: &str) -> std::io::Result<String> {
-    copy.input.write_all(question.as_bytes())?;
-    copy.input.write_all(b"\n")?;
-    copy.input.flush()?;
+    super::pipes::may_fail(|| {
+        copy.input.write_all(question.as_bytes())?;
+        copy.input.write_all(b"\n")?;
+        copy.input.flush()
+    })?;
     let mut answer = String::new();
     if copy.output.read_line(&mut answer)? == 0 {
         return Err(std::io::ErrorKind::UnexpectedEof.into());

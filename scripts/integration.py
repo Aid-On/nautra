@@ -879,6 +879,8 @@ mounts = ["{repo}:ro"]
     # No porta on PATH: the sandbox is nautra's own.
     env = {"PATH": "/usr/bin:/bin"}
     check("a native tool gets its arguments on stdin", call("count_words", '{"text": "one two"}', env=env), 0, out="2")
+    unread = json.dumps({"text": "x" * 100_000})
+    check("one that ends without reading more than a pipe holds is no trouble", call("named", unread, env=env), 0, out="GREETING=hello")
     check("a native tool reads its mount", call("show", env=env), 0, out="the tide is in")
     check("a native tool cannot write a read-only mount", call("scribble", env=env), 0, out="tool error")
     expect("nothing was written", not (repo / "new.txt").exists())
