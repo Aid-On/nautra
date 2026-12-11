@@ -73,6 +73,20 @@ machine reads it as an archive. A layer compressed with zstd is decompressed
 first, on this machine, by [a decoder in Almide](https://github.com/almide/zstd)
 that holds one window of at most 128 MiB; gzip is read in the guest. python:3.13-slim takes about 26 seconds, once.
 
+### A run goes on from a guest that has booted
+
+The first run of an image also boots a guest with its disk attached and
+writes that guest, as it then is, to a file beside the disk, about 30 MB. Each
+run goes on from it instead of booting. There is one for each size of memory,
+and one that another release of nautra-linux made is replaced.
+
+Nothing of a run is in the file, since it is made before there is one: no
+directory, no name, no placeholder, no certificate. The helper starts in
+the guest after it goes on, so it and the workload draw their own random
+numbers, and the kernel takes new ones from the host at that moment. A run
+changes neither the file nor the disk. A disk given as a file of the user's
+own may change, so a run of one boots.
+
 `linux/arm64` is the only platform, since it is the guest's. A name stored as
 a WebAssembly image is pulled again with `--linux`, as Docker does for another
 `--platform`.

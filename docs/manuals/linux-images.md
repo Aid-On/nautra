@@ -22,14 +22,14 @@ is, byte for byte, the file nautra names:
 
 | What | From | Size |
 |---|---|---|
-| nautra-linux 0.12.1 | its release on GitHub | 4 to 6 MB, packed |
+| nautra-linux 0.13.0 | its release on GitHub | 4 to 6 MB, packed |
 | `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
 | the kernel | fetched and checked by nautra-linux itself | |
 
-The image is then pulled and unpacked into a disk, once: about 8 seconds for
-`python:3.13-alpine` and 26 for `python:3.13-slim` on an Apple M4 Pro. Later
-runs start in about a third of a second. `nautra builder prune` removes the
-disks.
+The image is then pulled and unpacked into a disk, and a guest is booted with
+it and kept, once: some seconds for `python:3.13-alpine`, and minutes for an
+image of 400 MB. Later runs go on from that guest, and start in about a tenth
+of a second on an Apple M4 Pro. `nautra builder prune` removes both.
 
 Nautra runs the `linux/arm64` image on every machine. The machine itself is
 Linux on x86-64 or arm64, or a Mac with Apple silicon.

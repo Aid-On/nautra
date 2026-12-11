@@ -178,6 +178,11 @@ pub fn nt_make_program(path: &str) -> String {
     format!("{path} cannot be made a program on this system")
 }
 
+/// A file's SHA-256 in hexadecimal, or nothing when it cannot be read.
+pub fn nt_file_sha256(path: &str) -> String {
+    std::fs::read(path).map_or_else(|_| String::new(), |data| ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 pub fn nt_toml_to_json(text: &str) -> String {
     match toml::from_str::<Value>(text) {
         Ok(value) => json!({ "ok": value }).to_string(),
@@ -421,6 +426,9 @@ fn accepted(report: Value, tools: Option<Arc<Tools>>) -> Value {
 fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
     if request["linux"]["unpack"].is_array() {
         return linux::unpack(request).unwrap_or_else(refused);
+    }
+    if request["linux"]["make_ready"].is_string() {
+        return linux::make_ready(request, &Limits::of(request)).unwrap_or_else(refused);
     }
     let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
     let (audit, tools) = match prepared {
