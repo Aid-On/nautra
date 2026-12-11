@@ -54,14 +54,11 @@ mod outbound;
 mod resolve;
 #[path = "engine/serve.rs"]
 mod serve;
-#[path = "engine/spawn.rs"]
-mod spawn;
 #[path = "engine/tools.rs"]
 mod tools;
 
 pub use init::nt_init;
 pub use serve::nt_serve;
-pub use spawn::nt_spawn_self;
 
 /// A statically linked build (the Linux releases, against musl) allocates
 /// with mimalloc. Compiling a guest is many small allocations from several
@@ -120,24 +117,6 @@ pub fn nt_run(request_json: &str) -> String {
         Err(error) => refused(format!("malformed run request: {error}")),
     };
     outcome.to_string()
-}
-
-/// Appends `text` to a file of the user's alone, never through a link
-/// (`files.rs`). The empty string when it was written, else what went wrong.
-pub fn nt_append_private(path: &str, text: &str) -> String {
-    use std::io::Write;
-    match files::append(path, false).and_then(|mut file| file.write_all(text.as_bytes())) {
-        Ok(()) => String::new(),
-        Err(error) => error.to_string(),
-    }
-}
-
-/// Writes `text` as the whole of a file of the user's alone (`files.rs`).
-pub fn nt_write_private(path: &str, text: &str) -> String {
-    match files::replace(path, text) {
-        Ok(()) => String::new(),
-        Err(error) => error.to_string(),
-    }
 }
 
 /// A component is a core module with one more layer; the header tells them
