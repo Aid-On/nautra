@@ -80,11 +80,22 @@ writes that guest, as it then is, to a file beside the disk, about 30 MB. Each
 run goes on from it instead of booting. There is one for each size of memory,
 and one that another release of nautra-linux made is replaced.
 
+The helper is in the guest's memory and waits there for the host, on a port
+that is no network's. It takes one connection, the host's, and no other.
+
 Nothing of a run is in the file, since it is made before there is one: no
-directory, no name, no placeholder, no certificate. The helper starts in
-the guest after it goes on, so it and the workload draw their own random
-numbers, and the kernel takes new ones from the host at that moment. A run
-changes neither the file nor the disk. A disk given as a file of the user's
+directory, no name, no placeholder, no certificate. The workload starts after
+the guest goes on, and the kernel takes new random numbers from the host at
+that moment. The helper draws none that matter. A run changes neither the file
+nor the disk.
+
+With `--warm` the workload is started before there is a run as well, and the
+file is made when the kernel says it waits in a read of its standard input.
+It is asked for and never assumed, because the file then holds the program's
+arguments and variables, and what it drew at random. So a run with a secret is
+refused, since its placeholder would be in the file, and Python's generators
+are seeded again: the helper gives it a handler for a signal that nothing else
+uses, and sends that before any input. A disk given as a file of the user's
 own may change, so a run of one boots.
 
 `linux/arm64` is the only platform, since it is the guest's. A name stored as

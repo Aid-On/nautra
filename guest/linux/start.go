@@ -2,12 +2,12 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,44 +19,61 @@ type program struct {
 	Workdir string   `json:"workdir"`
 }
 
-func start(text string) int {
-	var p program
-	if err := json.Unmarshal([]byte(text), &p); err != nil || len(p.Args) == 0 {
-		return refuse(125, "no program to start")
+// begin starts a program in the image, as the user and in the directory it
+// names. Nothing is started when it gives a code, and then says why.
+//
+// It is for a goroutine of its own. The thread it runs on gets a root of its
+// own, the image's, which the program it starts has too and no other thread;
+// since the thread stays locked to it, it ends with the goroutine.
+func (p program) begin(cmd *exec.Cmd) (int, string) {
+	runtime.LockOSThread()
+	if len(p.Args) == 0 {
+		return 125, "no program to start"
 	}
-	if err := syscall.Chroot(root); err != nil {
-		return refuse(125, "%v", err)
+	if err := errors.Join(syscall.Unshare(syscall.CLONE_FS), syscall.Chroot(root), os.Chdir("/")); err != nil {
+		return 125, err.Error()
 	}
 	dir := p.Workdir
 	if dir == "" {
 		dir = "/"
 	}
 	if err := errors.Join(os.MkdirAll(dir, 0o755), os.Chdir(dir)); err != nil {
-		return refuse(125, "its directory %s: %v", dir, err)
+		return 125, fmt.Sprintf("its directory %s: %v", dir, err)
 	}
 	who, err := lookUp(p.User)
 	if err != nil {
-		return refuse(125, "%v", err)
+		return 125, err.Error()
 	}
-	if os.Getenv("HOME") == "" {
-		os.Setenv("HOME", who.home)
+	search, home := "", ""
+	for _, e := range cmd.Env {
+		if at, ok := strings.CutPrefix(e, "PATH="); ok {
+			search = at
+		}
+		if at, ok := strings.CutPrefix(e, "HOME="); ok {
+			home = at
+		}
 	}
-	if err := errors.Join(syscall.Setgroups(who.groups), syscall.Setgid(who.gid), syscall.Setuid(who.uid)); err != nil {
-		return refuse(125, "becoming %s: %v", p.User, err)
+	if home == "" {
+		cmd.Env = append(cmd.Env, "HOME="+who.home)
 	}
+	groups := []uint32{}
+	for _, g := range who.groups {
+		groups = append(groups, uint32(g))
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(who.uid), Gid: uint32(who.gid), Groups: groups}}
+	os.Setenv("PATH", search)
 	at, err := exec.LookPath(p.Args[0])
 	if err == nil || errors.Is(err, exec.ErrDot) {
-		err = syscall.Exec(at, p.Args, os.Environ())
+		cmd.Path, cmd.Args = at, p.Args
+		err = cmd.Start()
 	}
 	if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-		return refuse(127, "%s: not found in the image", p.Args[0])
+		return 127, p.Args[0] + ": not found in the image"
 	}
-	return refuse(126, "%s: %v", p.Args[0], err)
-}
-
-func refuse(code int, format string, args ...any) int {
-	fmt.Fprintf(os.Stderr, "nautra: "+format+"\n", args...)
-	return code
+	if err != nil {
+		return 126, fmt.Sprintf("%s: %v", p.Args[0], err)
+	}
+	return 0, ""
 }
 
 type identity struct {

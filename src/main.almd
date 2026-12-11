@@ -289,12 +289,15 @@ local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   let (secrets, auths) = credentials(line, true)!
   let runner = linux.runner(line.quiet)!
   let (disk, launch) = locate_linux(line, runner)!
-  let ready = linux.ready(disk, runner, line.grants.memory_bytes)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
+  let starts = if line.grants.warm then linux.started(launch, env_pairs) else ""
+  let (ready, why) = linux.ready(disk, runner, line.grants.memory_bytes, starts)!
+  if why != "" and not line.quiet then eprintln("nautra: --warm: ${line.image} starts anew each time: ${why}")
   value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
     ("runner", value.string(runner.program)),
     ("helper", value.string(runner.helper)),
     ("ready", value.string(ready)),
+    ("warm", value.bool(line.grants.warm and why == "")),
     ("user", value.string(launch.user)),
     ("workdir", value.string(launch.workdir)),
     ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
@@ -326,6 +329,7 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
   guard not written_as.grants.linux else prepare_linux(written_as)!
+  guard not written_as.grants.warm else err("--warm is for a Linux image: write --linux with it")!
   let target = locate(written_as)!
   let argv = [target.name] + (if list.is_empty(written_as.args) then target.config.args else written_as.args)
   let surface = engine.inspect(target.path)!
