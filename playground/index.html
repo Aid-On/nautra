@@ -158,23 +158,21 @@ cmd.addEventListener("keydown",(e)=>{
   if(e.key==="ArrowUp"&&at>0){at--;cmd.value=history[at];e.preventDefault()}
   if(e.key==="ArrowDown"){at=Math.min(at+1,history.length);cmd.value=history[at]??""}
 });
-const UK="https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261130-3ef745b/dist/web.mjs";
 let linux=null;
 $("power").addEventListener("click",async()=>{
   const btn=$("power");
-  if(linux){linux.vm.stop?.();linux.term.dispose();linux=null;$("xt").innerHTML='<div class="off" id="off">電源を切りました。</div>';$("lamp2").classList.remove("on");btn.textContent="電源を入れる";return}
+  if(linux){linux.vm.stop();linux.term.dispose();linux=null;$("xt").innerHTML='<div class="off" id="off">電源を切りました。</div>';$("lamp2").classList.remove("on");btn.textContent="電源を入れる";return}
   btn.disabled=true;$("off").textContent="カーネルを取ってきて起動しています…";
   try{
-    const [{createKernel}]=await Promise.all([import(UK),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)}),new Promise((ok,no)=>{if(window.FitAddon)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)})]);
+    const [{createLinux}]=await Promise.all([import("./linux.mjs"),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)}),new Promise((ok,no)=>{if(window.FitAddon)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)})]);
     const box=$("xt");box.innerHTML="";
     const term=new Terminal({fontFamily:'"DotGothic16", ui-monospace, monospace',fontSize:15,cursorBlink:true,theme:{background:"#0a0c0f",foreground:"#eef0f2",cursor:"#ffcc4d"}});
     const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
     term.write("\x1b[33mLinux を起動しています…\x1b[0m\r\n");
-    const vm=await createKernel({});
+    const vm=await createLinux({write:(b)=>term.write(b)});
     linux={vm,term};$("lamp2").classList.add("on");btn.textContent="電源を切る";
-    vm.output.pipeTo(new WritableStream({write:(b)=>term.write(b)}));
     term.onData((d)=>vm.write(d));
-    const size=()=>{fit.fit();vm.resize?.(term.cols,term.rows)};
+    const size=()=>{fit.fit();vm.resize(term.cols,term.rows)};
     new ResizeObserver(size).observe(box);size();term.focus();
   }catch(e){$("xt").innerHTML='<div class="off">起動できませんでした: '+esc(e?.message??e)+'</div>'}
   btn.disabled=false;
