@@ -245,3 +245,4 @@ jobs:
           shasum -a 256 -c nautra-checksums.sha256
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --prerelease --generate-notes \
             --title "nautra ${GITHUB_REF_NAME#v}" nautra-*.tar.gz nautra-checksums.sha256
+
