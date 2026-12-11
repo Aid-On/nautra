@@ -16,12 +16,12 @@ nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.1
 ## 1. Linux is booted in a process of its own
 
 nautra boots it, but never in the process that holds a run's secrets: it
-starts itself again as `nautra __linux`, whose code is `native/host.rs` and
-`src/linux_host/`. That code began as
-[unkernel-rs](https://github.com/NJannasch/unkernel-rs) 0.11.3, by Nils
-Jannasch and its contributors, and was a project of its own,
-[nautra-linux](https://github.com/Aid-On/nautra-linux), until it came into
-nautra's binary: one file to install, one release, and one wasmtime. What is
+starts itself again as `nautra __linux`, which runs
+[nautra-linux](https://github.com/Aid-On/nautra-linux). That is a project of
+its own and an Almide package that nautra depends on, so it is built into
+nautra's binary: one file to install, one release, and one wasmtime. It began
+as [unkernel-rs](https://github.com/NJannasch/unkernel-rs) 0.11.3, by Nils
+Jannasch and its contributors. What is
 needed here is a small part of a general tool, held to what Nautra promises,
 and it is becoming Almide a part at a time (ADR-0006). No policy is in it.
 The process starts with an empty environment but for `PATH`, `HOME`, `TMPDIR`

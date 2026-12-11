@@ -10,6 +10,7 @@ import path
 import process
 import random
 import secret
+import nautra_linux
 import self.authenticator
 import self.compose
 import self.credentials
@@ -20,7 +21,6 @@ import self.grants
 import self.help
 import self.image
 import self.linux
-import self.linux_host.serve
 import self.native
 import self.oci
 import self.reference
@@ -1845,7 +1845,7 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
     "__linux" => {
-      serve.serve()!
+      nautra_linux.serve()!
       0
     },
     "version" | "--version" | "-v" | "-V" => {
