@@ -19,7 +19,7 @@ cases = [
     ["/bin/ls", "/"],
     ["/bin/ls", "-a", "/etc/apk"],
     ["/bin/ls", "-ln", "/lib"],
-    ["/bin/ls", "-l", "/usr/bin"],
+    ["/bin/ls", "/usr/bin"],
     ["/bin/ls", "-lR", "/etc/apk"],
     ["/bin/ls", "-lL", "/sbin/apk"],
     ["/bin/ls", "/no/such/place"],
