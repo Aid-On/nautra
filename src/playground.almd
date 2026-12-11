@@ -30,13 +30,13 @@ fn parse_line(line: String) -> String = {
         (not list.is_empty(g.mounts), "-v: the playground has no directory to give"),
         (not list.is_empty(g.auths), "--auth: the playground has nobody to sign as"),
         (not list.is_empty(g.only), "--only: not in the playground yet"),
-        (g.linux, "--linux: not in the playground yet"),
         (list.any(g.net, (n) => string.contains(n.host, "/")), "a range of addresses: a page reaches hosts by name only")
       ] |> list.filter(((yes, _)) => yes)
       match list.first(cannot) {
         some((_, why)) => failed(why),
         none => json.stringify(value.object([
           ("image", value.string(r.image)),
+          ("linux", value.bool(g.linux)),
           ("args", value.array(r.args |> list.map(value.string))),
           ("net", value.array(g.net |> list.map(rule_value))),
           ("env", value.array(g.env |> list.map((e) => value.array([

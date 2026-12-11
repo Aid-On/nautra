@@ -54,6 +54,7 @@ code{font:14px ui-monospace,Menlo,monospace}
 .cable:after{content:"";position:absolute;left:0;right:0;height:2px;top:calc(50% - 1px);background:#ffcc4d55}
 .cable.cut:before{left:-6px;right:50%}
 .cable.cut:after{display:none}
+.cable:not(.cut) i{display:none}
 .cable.cut i{position:absolute;right:2px;font:12px/1.2 inherit;font-style:normal;color:var(--sub);writing-mode:vertical-rl}
 .pkt{position:absolute;width:12px;height:12px;border-radius:50%;top:calc(50% - 6px);left:0;background:var(--amber);box-shadow:0 0 12px var(--amber);z-index:2}
 .pkt.no{background:var(--no);box-shadow:0 0 12px var(--no)}
@@ -84,7 +85,7 @@ details a{color:var(--sky)}
     <div class="glass xt" id="xt"><div class="off" id="off">電源を入れると、このブラウザの中で Linux が起動します。<br>カーネルを一度だけ取ってきます（約 12 MB）。</div></div>
   </section>
   </div>
-  <div class="cables"><div class="cable" id="cable" aria-hidden="true"></div><div class="cable cut" aria-hidden="true"><i>未接続</i></div></div>
+  <div class="cables"><div class="cable" id="cable" aria-hidden="true"></div><div class="cable cut" id="cable2" aria-hidden="true"><i>未接続</i></div></div>
   <section class="dev exit" aria-label="出口（箱の外）">
     <div class="bar"><span class="led on"></span>出口（箱の外）<span class="model">Nautra</span></div>
     <div class="glass mon" id="mon" role="log" aria-live="polite">リクエストが通ると、ここに出ます。</div>
@@ -97,8 +98,8 @@ details a{color:var(--sky)}
 </div>
 
 <footer>
-<span>画面をクリックしてコマンドを打つ・↑ で前のコマンド・<code>help</code>・<code>clear</code>。本物の鍵は httpbin.org にだけ送られます。Linux のパソコンは、まだ出口につないでいません。</span>
-<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンは <a href="https://github.com/pithings/unkernel">unkernel</a> 0.3.0-261130-3ef745b（Linux 7.3 を Wasm にしたもの。カーネルは GPL-2.0、JavaScript の部分は MIT）です。Nautra の中では、<a href="https://github.com/NJannasch/unkernel-rs">unkernel-rs</a> を改良した <a href="https://github.com/Aid-On/nautra-linux">nautra-linux</a> が、これと同じ版のカーネルを動かします。このページでは、ブラウザで動かすために unkernel 自身の JavaScript を使い、公開されている npm の配布元から取ってきています。出口へつなぐのは次の段階です。</div></details>
+<span>画面をクリックしてコマンドを打つ・↑ で前のコマンド・<code>help</code>・<code>clear</code>。本物の鍵は httpbin.org にだけ送られます。Linux のパソコンは電源を入れると、同じ出口だけを通って外へ出ます。</span>
+<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンのカーネルは <a href="https://github.com/pithings/unkernel">unkernel</a> 0.3.0-261130-3ef745b（Linux 7.3 を Wasm にしたもの、GPL-2.0）で、公開されている npm の配布元から取ってきます。それを動かす土台（<code>playground/linux.mjs</code>）は Nautra のもので、<a href="https://github.com/NJannasch/unkernel-rs">unkernel-rs</a> を改良した <a href="https://github.com/Aid-On/nautra-linux">nautra-linux</a> と同じ作りです。ネットワークは持たず、外へ出る道は vsock の 1 本（<code>playground/vsock.mjs</code>）だけで、その先が出口です。箱の中は HTTP のプロキシ、外へは必ず HTTPS で出ます。</div></details>
 </footer>
 </main>
 <script>{
@@ -115,27 +116,28 @@ const quiet=matchMedia("(prefers-reduced-motion: reduce)");
 function help(){
   line("使えるコマンド:","c-y");
   line("  nautra run [許可] agent.wasm    プログラムを動かす","c-w");
+  line("  nautra run --linux [許可] linux  Linux のパソコンを起動する（電源ボタンと同じ）","c-w");
   line("    --secret NAME@HOST    NAME を HOST にだけ付く鍵にする","c-d");
   line("    --allow-net HOST      HOST へのリクエストを許す","c-d");
   line("    -e NAME=VALUE         環境変数を渡す","c-d");
   line("  clear    画面を消す","c-w");
   line("  help     これを出す","c-w");
 }
-function fly(refused){
+function fly(refused,wire=cable){
   if(quiet.matches)return;
-  const p=document.createElement("b");p.className="pkt"+(refused?" no":"");cable.appendChild(p);
-  const wide=cable.clientWidth>=cable.clientHeight,len=(wide?cable.clientWidth:cable.clientHeight)-16;
+  const p=document.createElement("b");p.className="pkt"+(refused?" no":"");wire.appendChild(p);
+  const wide=wire.clientWidth>=wire.clientHeight,len=(wide?wire.clientWidth:wire.clientHeight)-16;
   const at=(d)=>({transform:wide?`translateX(${d}px)`:`translateY(${d}px)`});
   const path=refused?[at(0),at(len*0.8),at(0)]:[at(0),at(len)];
   p.animate(path,{duration:refused?900:650,easing:"steps(12)"}).onfinish=()=>p.remove();
 }
-function logExit(m){
+function logExit(m,wire=cable){
   if(monEmpty){mon.textContent="";monEmpty=false}
   const bad=!!(m.refusal||m.failed);
   const head=m.refusal?`[断った] ${m.refusal}`:m.failed?`[届かなかった] ${m.failed}`:`[送った ${m.status}]${m.used.length?" 本物の "+m.used.join(", ")+" に替えて":""}`;
   const sent=(m.sent??[]).filter(([n])=>!/^accept-encoding$/i.test(n)).map(([n,v])=>`  ${n}: ${v}`).join("\n");
   mon.insertAdjacentHTML("beforeend",`<div class="${bad?"c-r":"c-g"}">${esc(head)}</div><div>${esc(m.url)}${sent?"\n"+esc(sent):""}</div>\n`);
-  mon.scrollTop=mon.scrollHeight;fly(bad);
+  mon.scrollTop=mon.scrollHeight;fly(bad,wire);
 }
 function run(text){
   const words=text.trim().split(/\s+/);
@@ -143,6 +145,7 @@ function run(text){
   if(words[0]==="clear"){term.innerHTML="";return}
   if(words[0]==="help"){help();return}
   if(words[0]!=="nautra"||words[1]!=="run"){line(`${words[0]}: そのコマンドはありません（help で一覧）`,"c-r");return}
+  if(words.includes("--linux")){bootLinux(text);return}
   lamp.classList.add("on");cmd.disabled=true;
   worker?.terminate();worker=new Worker("worker.js",{type:"module"});
   worker.onmessage=({data:m})=>{
@@ -158,27 +161,52 @@ cmd.addEventListener("keydown",(e)=>{
   if(e.key==="ArrowUp"&&at>0){at--;cmd.value=history[at];e.preventDefault()}
   if(e.key==="ArrowDown"){at=Math.min(at+1,history.length);cmd.value=history[at]??""}
 });
-const UK="https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261130-3ef745b/dist/web.mjs";
 let linux=null;
-$("power").addEventListener("click",async()=>{
+const linuxLine="nautra run --linux --secret API_TOKEN@httpbin.org --allow-net postman-echo.com linux";
+const placeholder=()=>"nautra-secret-"+[...crypto.getRandomValues(new Uint8Array(16))].map((b)=>b.toString(16).padStart(2,"0")).join("");
+const shq=(t)=>"'"+String(t).replace(/'/g,"'\\''")+"'";
+function powerOff(){
+  if(!linux)return;
+  linux.vm.stop();linux.vsock.shutdown();linux.term.dispose();linux=null;
+  $("xt").innerHTML='<div class="off" id="off">電源を切りました。</div>';$("lamp2").classList.remove("on");$("cable2").classList.add("cut");$("power").textContent="電源を入れる";
+}
+async function bootLinux(text){
   const btn=$("power");
-  if(linux){linux.vm.stop?.();linux.term.dispose();linux=null;$("xt").innerHTML='<div class="off" id="off">電源を切りました。</div>';$("lamp2").classList.remove("on");btn.textContent="電源を入れる";return}
-  btn.disabled=true;$("off").textContent="カーネルを取ってきて起動しています…";
+  if(linux){line("nautra: Linux のパソコンはもう動いています。電源を切ってから、もう一度どうぞ","c-r");return}
+  btn.disabled=true;
+  const off=$("off");if(off)off.textContent="カーネルを取ってきて起動しています…";
   try{
-    const [{createKernel}]=await Promise.all([import(UK),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)}),new Promise((ok,no)=>{if(window.FitAddon)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js";s.onload=ok;s.onerror=no;document.head.appendChild(s)})]);
+    const [{createLinux},{createVsock},{exitProxy},policy]=await Promise.all([import("./linux.mjs"),import("./vsock.mjs"),import("./proxy.mjs"),import("./policy.js"),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s);const c=document.createElement("link");c.rel="stylesheet";c.href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css";document.head.appendChild(c)})]);
+    await policy.init();
+    const parsed=JSON.parse(policy.parse_line(text.trim().split(/\s+/).slice(2).join(" ")));
+    if(parsed.error)throw new Error(parsed.error);
+    if(!parsed.linux||parsed.image!=="linux")throw new Error("the playground has one Linux image, linux: write --linux and linux");
+    const run={...parsed,secrets:parsed.secrets.map((s)=>({...s,placeholder:placeholder(),value:s.name==="API_TOKEN"?value.value:""}))};
+    const missing=run.secrets.find((s)=>s.value==="");
+    if(missing)throw new Error(`${missing.name} has no value: the playground holds API_TOKEN only`);
+    const runText=JSON.stringify(run);
+    run.secrets.forEach((s)=>line(`(${s.name} は ${s.placeholder} として Linux の中に置いた)`,"c-b"));
+    const vsock=createVsock({1080:exitProxy({
+      decide:(method,url,headers)=>JSON.parse(policy.decide(runText,JSON.stringify({method,url,headers}))),
+      scrub:(t)=>policy.scrub(runText,t),
+      log:(m)=>logExit(m,$("cable2")),
+    })});
     const box=$("xt");box.innerHTML="";
     const term=new Terminal({fontFamily:'"DotGothic16", ui-monospace, monospace',fontSize:15,cursorBlink:true,theme:{background:"#0a0c0f",foreground:"#eef0f2",cursor:"#ffcc4d"}});
     const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
     term.write("\x1b[33mLinux を起動しています…\x1b[0m\r\n");
-    const vm=await createKernel({});
-    linux={vm,term};$("lamp2").classList.add("on");btn.textContent="電源を切る";
-    vm.output.pipeTo(new WritableStream({write:(b)=>term.write(b)}));
+    let seen="",ready=false;
+    const env=[...run.env,...run.secrets.map((s)=>[s.name,s.placeholder])].map(([n,v])=>`${n}=${shq(v)}`).join(" ");
+    const setup=`ip link set lo up; (nc -lk -s 127.0.0.1 -p 3128 -e kwbox vsock connect 1080 &); export http_proxy=http://127.0.0.1:3128 ${env}; clear; echo 'このパソコンにネットワークはありません。外へ出る道は Nautra の出口への 1 本だけです。'; echo 'API_TOKEN='"$API_TOKEN"; echo '試す: wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'\n`;
+    const vm=await createLinux({vsock,write:(b)=>{term.write(b);if(!ready){seen=(seen+new TextDecoder().decode(b)).slice(-200);if(/~ # /.test(seen)){ready=true;vm.write(setup)}}}});
+    linux={vm,vsock,term};$("lamp2").classList.add("on");$("cable2").classList.remove("cut");btn.textContent="電源を切る";
     term.onData((d)=>vm.write(d));
-    const size=()=>{fit.fit();vm.resize?.(term.cols,term.rows)};
+    const size=()=>{fit.fit();vm.resize(term.cols,term.rows)};
     new ResizeObserver(size).observe(box);size();term.focus();
-  }catch(e){$("xt").innerHTML='<div class="off">起動できませんでした: '+esc(e?.message??e)+'</div>'}
+  }catch(e){line(`nautra: ${e?.message??e}`,"c-r");$("xt").innerHTML='<div class="off" id="off">起動できませんでした: '+esc(e?.message??e)+'</div>'}
   btn.disabled=false;
-});
+}
+$("power").addEventListener("click",()=>{if(linux)return powerOff();line("> "+linuxLine,"c-y");bootLinux(linuxLine)});
 screen.addEventListener("click",()=>{if(!getSelection().toString())cmd.focus()});
 line("Nautra OS 試作版","c-y");
 line("help で使えるコマンドを出します。下の行はそのまま Enter で動きます。","c-d");
