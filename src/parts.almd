@@ -28,18 +28,18 @@ let GUEST = Part {
 
 local fn host(machine: String, archive: String, sha256: String, size: Int) -> Part = Part {
   file: "nautra-linux",
-  name: "nautra-linux-v0.12.0-${machine}.tar.gz",
+  name: "nautra-linux-v0.12.1-${machine}.tar.gz",
   sha256: sha256,
   size: size,
-  from: "https://github.com/Aid-On/nautra-linux/releases/download/v0.12.0",
+  from: "https://github.com/Aid-On/nautra-linux/releases/download/v0.12.1",
   archive: archive,
 }
 
 // The nautra-linux of a machine, as `engine.machine` names it.
 fn runner_for(machine: String) -> Part! = match machine {
-  "macos-aarch64" => host("macos-aarch64", "d66ad7b9cc5292d5817130d93114be5f2757a1e99ded3c1bc2d902f220ce3378", "2cf60c98375a6daee151d1d34bf79fd7bc6ae8107c4a3a45c7b2009e9178f5dd", 9858272),
-  "linux-x86_64" => host("linux-x86_64", "fd6c725b8467c9abf821ba6d6cc7c34888e6572e4d1fa45e85c6d3c6dd73a14f", "59e7a5930e61ded7e683341c8a2ed351c2781867155ba6eecc957f58e64536ce", 14337840),
-  "linux-aarch64" => host("linux-aarch64", "cea5728de48202c3dceed44063478b33941fa454ab070634d2374f5ecf17b5ed", "a21d90f981bf0e67c37a1ac503614c0f9d745c505ba5f7eb6464a6f062183def", 9966856),
+  "macos-aarch64" => host("macos-aarch64", "b20b997bcd577b064147dc8cba31516198402fed2227f74e1510e79c54ef685b", "dc05144472e3350770994cf503725012eb17c9f82d549afecb0aae857f840cb2", 9858272),
+  "linux-x86_64" => host("linux-x86_64", "7206800f2f83bb3251a133dbc9d565a921c3eb484a64404d06c939d2188ef394", "df5a5d8d388348cd1967752816e0ba80fb1dede3756d81d84d4cde4da59b3db3", 14337840),
+  "linux-aarch64" => host("linux-aarch64", "0ee55b82e5b0fe45897b5422f96647cad25ddd924e827d788d562529c68297ed", "f4b58480d0fce5d0e2fbb6580927ae447a84013f71748782320c0312e8d7a276", 9966856),
   _ => err("a Linux image cannot be run on ${machine}: nautra-linux is released for Linux on x86-64 and arm64, and for macOS on Apple silicon"),
 }
 

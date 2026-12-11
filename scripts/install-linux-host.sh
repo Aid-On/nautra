@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
-version=v0.12.0
+version=v0.12.1
 case "$(uname -s)-$(uname -m)" in
-  Darwin-arm64) target=macos-aarch64 sum=d66ad7b9cc5292d5817130d93114be5f2757a1e99ded3c1bc2d902f220ce3378 ;;
-  Linux-x86_64) target=linux-x86_64 sum=fd6c725b8467c9abf821ba6d6cc7c34888e6572e4d1fa45e85c6d3c6dd73a14f ;;
-  Linux-aarch64) target=linux-aarch64 sum=cea5728de48202c3dceed44063478b33941fa454ab070634d2374f5ecf17b5ed ;;
+  Darwin-arm64) target=macos-aarch64 sum=b20b997bcd577b064147dc8cba31516198402fed2227f74e1510e79c54ef685b ;;
+  Linux-x86_64) target=linux-x86_64 sum=7206800f2f83bb3251a133dbc9d565a921c3eb484a64404d06c939d2188ef394 ;;
+  Linux-aarch64) target=linux-aarch64 sum=0ee55b82e5b0fe45897b5422f96647cad25ddd924e827d788d562529c68297ed ;;
   *) echo "no nautra-linux binary for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 dir=${1:-.tools/nautra-linux}; mkdir -p "$dir"

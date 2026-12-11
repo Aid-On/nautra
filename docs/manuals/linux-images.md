@@ -22,7 +22,7 @@ is, byte for byte, the file nautra names:
 
 | What | From | Size |
 |---|---|---|
-| nautra-linux 0.12.0 | its release on GitHub | 4 to 6 MB, packed |
+| nautra-linux 0.12.1 | its release on GitHub | 4 to 6 MB, packed |
 | `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
 | the kernel | fetched and checked by nautra-linux itself | |
 
