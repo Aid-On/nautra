@@ -221,9 +221,9 @@ threading.Thread(target=mirror.serve_forever, daemon=True).start()
 told = {name: env.pop(name) for name in ("NAUTRA_LINUX_RUNNER", "NAUTRA_LINUX_HELPER")}
 env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
 code, out, err, _ = run(image, "true")
-expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.12.1" in err and "404" in err, (code, err))
-archive = re.search(r"nautra-linux-v0.12.1-[a-z0-9_-]+.tar.gz", err)[0]
-released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.12.1/{archive}", timeout=120).read()
+expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.13.0" in err and "404" in err, (code, err))
+archive = re.search(r"nautra-linux-v0.13.0-[a-z0-9_-]+.tar.gz", err)[0]
+released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.13.0/{archive}", timeout=120).read()
 (parts / archive).write_bytes(released[:-1] + bytes([released[-1] ^ 1]))
 code, out, err, _ = run(image, "true")
 expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-linux")), (code, err))
@@ -398,6 +398,12 @@ stage = (re.findall(r"nautra apply ([0-9a-f]{12})", err) or [""])[0]
 expect("a Linux image changes a staged directory's copy", (code, out) == (0, "after\n") and "3 changes waiting" in err and (work / "project/edit.txt").read_text() == "before", (code, out, err))
 applied = subprocess.run([nautra, "apply", stage], env=env, capture_output=True, text=True)
 expect("and the changes are applied", applied.returncode == 0 and sorted(p.name for p in (work / "project").iterdir()) == ["edit.txt", "new.txt"] and (work / "project/edit.txt").read_text() == "after\n", applied.stderr)
+ready = sorted((home / "cache/linux").glob("*.ready"))
+expect("runs go on from a guest that is ready, which its owner alone may read", len(ready) >= 1 and all(p.stat().st_mode & 0o777 == 0o600 for p in ready), ready)
+before = [p.read_bytes() for p in ready]
+drawn = [run(image, "sh", "-c", "cat /tmp/left; echo mine > /tmp/left; head -c 16 /dev/urandom | sha256sum; python3 -c 'import random; print(random.random())'")[:2] for _ in range(2)]
+expect("two of them share neither random numbers nor files", all(code == 0 for code, _ in drawn) and "mine" not in drawn[0][1] + drawn[1][1] and not set(drawn[0][1].split()[:1] + drawn[0][1].split()[2:]) & set(drawn[1][1].split()), drawn)
+expect("and leave it as it was", [p.read_bytes() for p in ready] == before and real.encode() not in b"".join(before))
 (work / "many").mkdir()
 for n in range(2000):
     (work / f"many/{n}").write_text(str(n))

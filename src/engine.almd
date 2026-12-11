@@ -34,6 +34,9 @@ fn nt_machine(request: String) -> String
 @extern(rs, "engine", "nt_make_program")
 fn nt_make_program(path: String) -> String
 
+@extern(rs, "engine", "nt_file_sha256")
+fn nt_file_sha256(path: String) -> String
+
 @extern(rs, "engine", "nt_tree")
 fn nt_tree(request: String) -> String
 
@@ -56,6 +59,10 @@ effect fn append_private(path: String, text: String) -> Unit = {
 
 // The system and processor nautra was built for, such as `linux-x86_64`.
 fn machine() -> String = nt_machine("")
+
+// The SHA-256 of a file that may be large and is hashed at each run, in
+// hexadecimal. Nothing when it cannot be read.
+effect fn file_sha256(path: String) -> String = nt_file_sha256(path)
 
 // Lets a file be started as a program, by the user alone.
 effect fn make_program(path: String) -> Unit = {
