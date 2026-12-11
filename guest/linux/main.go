@@ -48,9 +48,6 @@ func main() {
 		}
 		return
 	}
-	if len(os.Args) == 3 && os.Args[1] == "start" {
-		os.Exit(start(os.Args[2]))
-	}
 	link = newLink(os.Stdin, os.Stdout)
 	f, err := link.Recv()
 	var c config
@@ -89,8 +86,7 @@ func run(c config) int {
 			f.Close()
 		}
 	}
-	what, _ := json.Marshal(c.program)
-	cmd := exec.Command("/proc/self/exe", "start", string(what))
+	cmd := &exec.Cmd{}
 	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	for _, n := range []string{"SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"} {
 		cmd.Env = append(cmd.Env, n+"="+bundle)
@@ -105,8 +101,20 @@ func run(c config) int {
 			go feed(to)
 		}
 	}
-	code := 0
-	if err := cmd.Run(); err != nil {
+	type refusal struct {
+		code int
+		why  string
+	}
+	begun := make(chan refusal)
+	go func() {
+		code, why := c.program.begin(cmd)
+		begun <- refusal{code, why}
+	}()
+	refused := <-begun
+	code := refused.code
+	if code != 0 {
+		link.Send(Stderr, 0, []byte("nautra: "+refused.why+"\n"))
+	} else if err := cmd.Wait(); err != nil {
 		code = 127
 		var e *exec.ExitError
 		if errors.As(err, &e) {
