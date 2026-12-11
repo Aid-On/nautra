@@ -158,7 +158,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
     };
     let noise = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(keep_noise(stderr, noise.clone()));
-    let frames = write_frames(stdin);
+    let frames = write_frames(super::pipes::opened(stdin));
 
     let authority = Arc::new(Authority::new()?);
     let config = json!({

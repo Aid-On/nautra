@@ -45,7 +45,7 @@ fn start() -> Result<Copy, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
-    match (child.stdin.take(), child.stdout.take()) {
+    match (child.stdin.take().map(super::pipes::opened), child.stdout.take()) {
         (Some(input), Some(output)) => Ok(Copy { child, input, output: BufReader::new(output) }),
         _ => Err("cannot talk to nautra's answering copy".into()),
     }

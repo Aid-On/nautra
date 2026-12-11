@@ -34,7 +34,7 @@ pub(super) fn run_native(request: &Value, stdin: Vec<u8>) -> Captured {
     };
     // Written from a thread of its own: a command that fills its output
     // before reading its input would otherwise stop both sides.
-    let input = child.stdin.take().map(|mut pipe| {
+    let input = child.stdin.take().map(super::pipes::opened).map(|mut pipe| {
         std::thread::spawn(move || {
             let _ = super::pipes::may_fail(|| pipe.write_all(&stdin));
         })
