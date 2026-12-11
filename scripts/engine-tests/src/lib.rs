@@ -6,5 +6,7 @@ mod basic;
 mod window;
 #[path = "../../../native/engine/only.rs"]
 mod only;
+#[path = "../../../native/engine/pipes.rs"]
+mod pipes;
 #[path = "../../../native/engine/trees.rs"]
 mod trees;

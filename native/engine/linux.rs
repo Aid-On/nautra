@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::future::Future;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
@@ -179,7 +180,7 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
     };
     let noise = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(keep_noise(stderr, noise.clone()));
-    let frames = write_frames(stdin);
+    let frames = write_frames(super::pipes::opened(stdin));
 
     let authority = Arc::new(Authority::new()?);
     let config = json!({
@@ -298,7 +299,12 @@ fn write_frames(mut to: impl AsyncWrite + Unpin + Send + 'static) -> Frames {
     let (frames, mut written) = mpsc::channel::<Vec<u8>>(16);
     tokio::spawn(async move {
         while let Some(frame) = written.recv().await {
-            if to.write_all(&frame).await.is_err() || to.flush().await.is_err() {
+            let mut write = std::pin::pin!(async {
+                to.write_all(&frame).await?;
+                to.flush().await
+            });
+            let written: std::io::Result<()> = std::future::poll_fn(|context| super::pipes::may_fail(|| write.as_mut().poll(context))).await;
+            if written.is_err() {
                 return;
             }
         }

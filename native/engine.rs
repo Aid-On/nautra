@@ -52,6 +52,8 @@ mod linux;
 mod lookup;
 #[path = "engine/native.rs"]
 mod native;
+#[path = "engine/pipes.rs"]
+mod pipes;
 #[path = "engine/ports.rs"]
 mod ports;
 #[path = "engine/only.rs"]
