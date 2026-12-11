@@ -13,5 +13,5 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 "$almide" build src/playground.almd --target wasm --host js -o "$out/policy.wasm"
 (cd playground/agent && "$almide" build agent.almd --target wasm --host js -o "$out/agent.wasm")
-cp playground/index.html playground/worker.js playground/linux.mjs "$out/"
+cp playground/index.html playground/worker.js playground/linux.mjs playground/vsock.mjs playground/proxy.mjs "$out/"
 rm -f "$out"/*.d.ts
