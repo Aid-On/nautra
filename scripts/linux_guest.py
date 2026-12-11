@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A Linux image under nautra's grants, attacked from inside (ADR-0010).
 
-    python3 scripts/linux_guest.py target/nautra .tools/unkernel-rs/unkernel-rs
+    python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux
 
 Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
 Docker Hub, for python:3.13-alpine. The servers are local and the key is
@@ -221,12 +221,12 @@ threading.Thread(target=mirror.serve_forever, daemon=True).start()
 told = {name: env.pop(name) for name in ("NAUTRA_LINUX_RUNNER", "NAUTRA_LINUX_HELPER")}
 env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
 code, out, err, _ = run(image, "true")
-expect("a part that cannot be fetched is said", code != 0 and "unkernel-rs-v0.11.3" in err and "404" in err, (code, err))
-archive = re.search(r"unkernel-rs-v0.11.3-[a-z0-9_-]+.tar.gz", err)[0]
-released = urllib.request.urlopen(f"https://github.com/NJannasch/unkernel-rs/releases/download/v0.11.3/{archive}", timeout=120).read()
+expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.12.1" in err and "404" in err, (code, err))
+archive = re.search(r"nautra-linux-v0.12.1-[a-z0-9_-]+.tar.gz", err)[0]
+released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.12.1/{archive}", timeout=120).read()
 (parts / archive).write_bytes(released[:-1] + bytes([released[-1] ^ 1]))
 code, out, err, _ = run(image, "true")
-expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("unkernel-rs")), (code, err))
+expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-linux")), (code, err))
 (parts / archive).write_bytes(released)
 code, out, err, took = run(image, "python3", "-c", "print(6 * 7)")
 expect("an image is pulled, unpacked and run by its name", (code, out) == (0, "42\n") and "pulling" in err and "unpacking" in err, (code, out, err))
@@ -398,6 +398,11 @@ stage = (re.findall(r"nautra apply ([0-9a-f]{12})", err) or [""])[0]
 expect("a Linux image changes a staged directory's copy", (code, out) == (0, "after\n") and "3 changes waiting" in err and (work / "project/edit.txt").read_text() == "before", (code, out, err))
 applied = subprocess.run([nautra, "apply", stage], env=env, capture_output=True, text=True)
 expect("and the changes are applied", applied.returncode == 0 and sorted(p.name for p in (work / "project").iterdir()) == ["edit.txt", "new.txt"] and (work / "project/edit.txt").read_text() == "after\n", applied.stderr)
+(work / "many").mkdir()
+for n in range(2000):
+    (work / f"many/{n}").write_text(str(n))
+code, out, err, _ = run("-v", f"{work / 'many'}:/many:ro", image, "python3", "-c", "import os; print(sum(int(open('/many/' + name).read()) for name in os.listdir('/many')))")
+expect("every file of a large directory is read", (code, out) == (0, f"{sum(range(2000))}\n"), (code, out, err))
 code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")
 expect("a program ended by a signal is 128 and the signal", code == 137, (code, out, err))
 
