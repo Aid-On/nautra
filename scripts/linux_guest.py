@@ -221,9 +221,9 @@ threading.Thread(target=mirror.serve_forever, daemon=True).start()
 told = {name: env.pop(name) for name in ("NAUTRA_LINUX_RUNNER", "NAUTRA_LINUX_HELPER")}
 env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
 code, out, err, _ = run(image, "true")
-expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.13.0" in err and "404" in err, (code, err))
-archive = re.search(r"nautra-linux-v0.13.0-[a-z0-9_-]+.tar.gz", err)[0]
-released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.13.0/{archive}", timeout=120).read()
+expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.14.0" in err and "404" in err, (code, err))
+archive = re.search(r"nautra-linux-v0.14.0-[a-z0-9_-]+.tar.gz", err)[0]
+released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.14.0/{archive}", timeout=120).read()
 (parts / archive).write_bytes(released[:-1] + bytes([released[-1] ^ 1]))
 code, out, err, _ = run(image, "true")
 expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-linux")), (code, err))
