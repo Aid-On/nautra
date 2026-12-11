@@ -156,8 +156,8 @@ fn change(from: &Dir, to: &Dir, asked: &Value) -> io::Result<()> {
             if !directory.symlink_metadata(&name).is_ok_and(|facts| facts.is_dir()) {
                 directory.create_dir(&name)?;
             }
-            let made = directory.open_dir_nofollow(&name)?.into_std_file();
-            made.set_permissions(fs::Permissions::from_mode(mode))
+            let mode = cap_std::fs::Permissions::from_std(fs::Permissions::from_mode(mode));
+            directory.open_dir_nofollow(&name)?.set_permissions(".", mode)
         }
         "link" => directory.symlink_contents(part(2), name),
         "file" => {
