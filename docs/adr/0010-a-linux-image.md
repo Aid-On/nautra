@@ -13,25 +13,28 @@ are used without being held.
 nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.13-alpine python3 script.py
 ```
 
-## 1. Nautra does not boot Linux
+## 1. Linux is booted in a process of its own
 
-[nautra-linux](https://github.com/Aid-On/nautra-linux) does, as a process of
-its own. It began as [unkernel-rs](https://github.com/NJannasch/unkernel-rs)
-0.11.3, by Nils Jannasch and its contributors, which was used as released at
-first. That is a general tool; what is needed here is a small part of it, held
-to what Nautra promises, and it is becoming Almide a part at a time (ADR-0006).
-It stays a project of its own: it can be replaced by another that boots the
-same kernel, and no policy is in it. The process starts with an empty environment but for `PATH`,
-`HOME`, `TMPDIR` and `XDG_CACHE_HOME`, so it never holds a secret's value.
+nautra boots it, but never in the process that holds a run's secrets: it
+starts itself again as `nautra __linux`, whose code is `native/host.rs` and
+`src/linux_host/`. That code began as
+[unkernel-rs](https://github.com/NJannasch/unkernel-rs) 0.11.3, by Nils
+Jannasch and its contributors, and was a project of its own,
+[nautra-linux](https://github.com/Aid-On/nautra-linux), until it came into
+nautra's binary: one file to install, one release, and one wasmtime. What is
+needed here is a small part of a general tool, held to what Nautra promises,
+and it is becoming Almide a part at a time (ADR-0006). No policy is in it.
+The process starts with an empty environment but for `PATH`, `HOME`, `TMPDIR`
+and `XDG_CACHE_HOME`, so it never holds a secret's value.
 
 ## 2. The guest has no network device
 
 A host of the kernel could give the guest a network with a list of allowed
-hosts. nautra-linux has none: two policies that must agree are one too many,
+hosts. `nautra __linux` has none: two policies that must agree are one too many,
 and a request to another process of the host could not be told from any other.
 
 The guest has `lo` and nothing else. One pipe, the standard input and output
-of `nautra-linux pipe`, leads out of it. `nautra-guest` (`guest/linux`),
+of `nautra __linux pipe`, leads out of it. `nautra-guest` (`guest/linux`),
 the first program in the guest, answers every name with an address of its
 own in 127.64.0.0/16, accepts connections to them on 80, 443 and the ports
 the grants name, and passes each on as a name, a port and bytes. The
@@ -78,7 +81,7 @@ that holds one window of at most 128 MiB; gzip is read in the guest. python:3.13
 The first run of an image also boots a guest with its disk attached and
 writes that guest, as it then is, to a file beside the disk, about 30 MB. Each
 run goes on from it instead of booting. There is one for each size of memory,
-and one that another release of nautra-linux made is replaced.
+and one that another build of nautra made is replaced.
 
 The helper is in the guest's memory and waits there for the host, on a port
 that is no network's. It takes one connection, the host's, and no other.
@@ -111,12 +114,11 @@ shared between threads that outlive a `fan` are not in the language, and
 every machine that builds nautra; Go builds it anywhere with one command. It
 decides nothing, so it is not where the policy has to be read.
 
-Its release is a file named by its SHA-256 in `src/parts.almd`, as
-nautra-linux's is. The build is the same on every machine (one Go version, no
+Its release is a file named by its SHA-256 in `src/parts.almd`. The build is the same on every machine (one Go version, no
 paths, no cgo), and CI builds it and holds the result to that digest, so the
 file that is fetched is the source that is read.
 
-Both are fetched by the first run that needs them and hashed again at every
+It is fetched by the first run that needs it and hashed again at every
 run. `nautra-guest` is not inside nautra's own binary: it would add 3 MB for
 everyone, and make Go necessary to build nautra.
 
@@ -137,6 +139,6 @@ everyone, and make Go necessary to build nautra.
 
 ## 6. Before this is more than a trial
 
-- The kernel is GPL-2.0-only and is never in nautra's own files: nautra-linux
-  fetches it from where it is published. Someone qualified checks that
+- The kernel is GPL-2.0-only and is never in nautra's own files: `nautra __linux`
+  fetches it from where it is published, pinned by its digest. Someone qualified checks that
   reading before a release.

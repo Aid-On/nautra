@@ -125,11 +125,42 @@ jobs:
         run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
       - run: bash scripts/install-almide.sh
       - run: .tools/almide/almide build src/main.almd -o target/nautra
-      - run: bash scripts/install-linux-host.sh
       - run: bash scripts/build-linux-guest.sh
-      - run: python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux
+      - run: python3 scripts/linux_guest.py target/nautra
       - name: The same with the key put in the guest has to fail
-        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux"
+        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
+
+  # The host of a Linux guest by itself, `nautra __linux` (native/host.rs).
+  linux-host:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      NAUTRA: ${{ github.workspace }}/target/nautra
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/linux-host-tests
+          key: linux-host-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/linux-host-tests/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: linux-host-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/linux-host-tests/Cargo.lock') }}-
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/unkernel-rs
+          key: kernel-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/cache.rs') }}
+      - run: bash scripts/install-almide.sh
+      - run: .tools/almide/almide build src/main.almd --release -o target/nautra
+      - run: target/nautra __linux fetch
+      - run: python3 scripts/linux_host_speed.py target/nautra
+      - run: cargo test --release --locked --manifest-path scripts/linux-host-tests/Cargo.toml --target-dir target/linux-host-tests
 
   # The parts of the engine that ask macOS for something Linux has not.
   macos-engine:

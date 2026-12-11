@@ -10,4 +10,17 @@ A nautra binary is built with the native sandbox of Porta
 (https://github.com/almide/porta, the `sandbox/` package), which is licensed
 under the Apache License, Version 2.0. Its source is not in this repository.
 
+The host of a Linux guest (native/host.rs and native/host/, native/share_files.rs)
+is made from unkernel-rs 0.11.3 (https://github.com/NJannasch/unkernel-rs,
+commit 3ddd527f687739c8170e5ec096730550f3907ba7).
+Copyright 2026 Nils Jannasch, and its contributors, Matias Hiltunen among them.
+unkernel-rs is licensed under MIT or Apache-2.0, at your option; its MIT
+licence is LICENSES/unkernel-rs-MIT.txt, unchanged. The files taken from it
+have been changed since; https://github.com/Aid-On/nautra-linux holds their
+history from the files as they were.
+
+The Linux kernel a guest boots (unkernel, GPL-2.0-only) is not in this
+repository and not in a nautra binary: it is fetched, pinned by its digest,
+the first time a Linux image runs.
+
 "Nautra" and the Nautra logo are trademarks of Aid-On (see TRADEMARKS.md).

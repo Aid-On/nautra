@@ -31,6 +31,9 @@ fn nt_append_private(path: String, text: String) -> String
 @extern(rs, "engine", "nt_machine")
 fn nt_machine(request: String) -> String
 
+@extern(rs, "engine", "nt_linux_id")
+fn nt_linux_id(request: String) -> String
+
 @extern(rs, "engine", "nt_make_program")
 fn nt_make_program(path: String) -> String
 
@@ -59,6 +62,8 @@ effect fn append_private(path: String, text: String) -> Unit = {
 
 // The system and processor nautra was built for, such as `linux-x86_64`.
 fn machine() -> String = nt_machine("")
+
+effect fn linux_id() -> String = nt_linux_id("")
 
 // The SHA-256 of a file that may be large and is hashed at each run, in
 // hexadecimal. Nothing when it cannot be read.

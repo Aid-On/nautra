@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A Linux guest (ADR-0010): an image's programs on a Linux kernel compiled
-//! to Wasm, which nautra-linux boots in a process of its own.
+//! to Wasm, which nautra boots in a process of its own, as `nautra __linux`.
 //!
 //! The guest is given no network device. One pipe, that process's standard
 //! input and output, carries everything: the workload's own output, and each
@@ -129,6 +129,17 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     Ok((args, mounts))
 }
 
+fn own_program() -> Result<std::path::PathBuf, String> {
+    std::env::current_exe().map_err(|error| format!("cannot find nautra's own binary to run a Linux guest: {error}"))
+}
+
+pub fn linux_id() -> String {
+    let Ok(program) = own_program() else { return String::new() };
+    let Ok(about) = std::fs::metadata(&program) else { return String::new() };
+    let changed = about.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_nanos());
+    format!("{}\n{}\n{changed}", program.display(), about.len())
+}
+
 const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME"];
 
 fn passed_on() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
@@ -140,13 +151,12 @@ fn passed_on() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
 pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     let linux = &request["linux"];
     let text = |key: &str| linux[key].as_str().unwrap_or("").to_owned();
-    let runner = text("runner");
-    let mut command = std::process::Command::new(&runner);
-    command.args(["exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
+    let mut command = std::process::Command::new(own_program()?);
+    command.args(["__linux", "exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
     command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/plain:ro", text("plain")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
     command.args(["--", "/nautra/bin/nautra-guest", "unpack"]);
     command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/{layer}")));
-    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
+    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start the Linux guest: {error}"))?;
     if ended.status.success() {
         return Ok(json!({ "exit_code": 0 }));
     }
@@ -167,12 +177,11 @@ const LEAVE_WAITING: &str = "umask 077 && cat > /run/nautra-guest && chmod 700 /
 pub(super) fn make_ready(request: &Value, limits: &Limits) -> Result<Value, String> {
     let linux = &request["linux"];
     let text = |key: &str| linux[key].as_str().unwrap_or("");
-    let runner = text("runner");
     let helper = std::fs::File::open(Path::new(text("helper")).join("nautra-guest")).map_err(|error| format!("the Linux guest's helper, nautra-guest, cannot be read: {error}"))?;
-    let mut command = std::process::Command::new(runner);
-    command.arg("checkpoint").args(machine(request["path"].as_str().unwrap_or(""), limits)).args(["--output", text("make_ready"), "--stdin", "--", "sh", "-c", LEAVE_WAITING, "sh"]);
+    let mut command = std::process::Command::new(own_program()?);
+    command.args(["__linux", "checkpoint"]).args(machine(request["path"].as_str().unwrap_or(""), limits)).args(["--output", text("make_ready"), "--stdin", "--", "sh", "-c", LEAVE_WAITING, "sh"]);
     command.args(Some(text("starts")).filter(|starts| !starts.is_empty()));
-    let ended = command.env_clear().envs(passed_on()).stdin(helper).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
+    let ended = command.env_clear().envs(passed_on()).stdin(helper).output().map_err(|error| format!("cannot start the Linux guest: {error}"))?;
     if ended.status.success() {
         return Ok(json!({ "exit_code": 0 }));
     }
@@ -183,16 +192,15 @@ pub(super) fn make_ready(request: &Value, limits: &Limits) -> Result<Value, Stri
 
 async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams: Option<&Streams>) -> Result<Value, String> {
     let linux = &request["linux"];
-    let runner = linux["runner"].as_str().unwrap_or("");
     if !Path::new(linux["helper"].as_str().unwrap_or("")).join("nautra-guest").is_file() {
         return Err("the Linux guest's helper, nautra-guest, is not there".into());
     }
     let (args, mounts) = arguments(request, limits)?;
-    let mut command = tokio::process::Command::new(runner);
-    command.args(args).env_clear().envs(passed_on()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
+    let mut command = tokio::process::Command::new(own_program()?);
+    command.arg("__linux").args(args).env_clear().envs(passed_on()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let mut child = command.spawn().map_err(|error| format!("cannot start the Linux guest: {error}"))?;
     let (Some(stdin), Some(mut stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-        return Err("nautra-linux was started without its pipes".into());
+        return Err("the Linux guest was started without its pipes".into());
     };
     let noise = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(keep_noise(stderr, noise.clone()));

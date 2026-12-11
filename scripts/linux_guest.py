@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """A Linux image under nautra's grants, attacked from inside (ADR-0010).
 
-    python3 scripts/linux_guest.py target/nautra .tools/nautra-linux/nautra-linux
+    python3 scripts/linux_guest.py target/nautra
 
 Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
 Docker Hub, for python:3.13-alpine. The servers are local and the key is
@@ -10,7 +10,7 @@ random."""
 import base64, gzip, hashlib, http.server, io, json, os, pathlib, re, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
-nautra, runner = (pathlib.Path(p).resolve() for p in sys.argv[1:3])
+nautra = pathlib.Path(sys.argv[1]).resolve()
 helper = HERE.parent / "target/linux"
 work = pathlib.Path(tempfile.mkdtemp())
 kept = pathlib.Path(os.environ.get("LINUX_GUEST_CACHE", work)); kept.mkdir(parents=True, exist_ok=True)
@@ -173,7 +173,7 @@ certificates(["api.test", "evil.test"])
 real = "zq" + secrets.token_hex(16)
 api, api_seen = server("api.test", real)
 evil, evil_seen = server("evil.test", real)
-env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_RUNNER": str(runner), "NAUTRA_LINUX_HELPER": str(helper), "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_HELPER": str(helper), "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
 (work / "in").mkdir()
 (work / "in/note").write_text("from the host")
 
@@ -200,7 +200,6 @@ pinned = (HERE.parent / "src/parts.almd").read_text()
 expect("the helper built here is the one nautra names", hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest() in pinned, hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest())
 parts = work / "parts"
 parts.mkdir()
-(parts / "nautra-guest-linux-arm64").write_bytes((helper / "nautra-guest").read_bytes())
 asked = []
 
 
@@ -218,16 +217,15 @@ class Parts(http.server.SimpleHTTPRequestHandler):
 
 mirror = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Parts)
 threading.Thread(target=mirror.serve_forever, daemon=True).start()
-told = {name: env.pop(name) for name in ("NAUTRA_LINUX_RUNNER", "NAUTRA_LINUX_HELPER")}
+told = {"NAUTRA_LINUX_HELPER": env.pop("NAUTRA_LINUX_HELPER")}
 env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
 code, out, err, _ = run(image, "true")
-expect("a part that cannot be fetched is said", code != 0 and "nautra-linux-v0.14.0" in err and "404" in err, (code, err))
-archive = re.search(r"nautra-linux-v0.14.0-[a-z0-9_-]+.tar.gz", err)[0]
-released = urllib.request.urlopen(f"https://github.com/Aid-On/nautra-linux/releases/download/v0.14.0/{archive}", timeout=120).read()
-(parts / archive).write_bytes(released[:-1] + bytes([released[-1] ^ 1]))
+expect("a part that cannot be fetched is said", code != 0 and "nautra-guest-linux-arm64" in err and "404" in err, (code, err))
+built = (helper / "nautra-guest").read_bytes()
+(parts / "nautra-guest-linux-arm64").write_bytes(built[:-1] + bytes([built[-1] ^ 1]))
 code, out, err, _ = run(image, "true")
-expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-linux")), (code, err))
-(parts / archive).write_bytes(released)
+expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-guest")), (code, err))
+(parts / "nautra-guest-linux-arm64").write_bytes(built)
 code, out, err, took = run(image, "python3", "-c", "print(6 * 7)")
 expect("an image is pulled, unpacked and run by its name", (code, out) == (0, "42\n") and "pulling" in err and "unpacking" in err, (code, out, err))
 print(f"     the first time {took:.1f} s")

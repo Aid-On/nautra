@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// The two programs a Linux image runs with (ADR-0010): nautra-linux,
-// which boots the kernel, and nautra-guest, which is the first program in it.
+// The program a Linux image runs with besides nautra itself (ADR-0010):
+// nautra-guest, which is the first program in the guest.
 //
-// Each is fetched the first time it is wanted, from the one release named
+// It is fetched the first time it is wanted, from the one release named
 // here, and is used only while it is, byte for byte, the file named here: it
 // is hashed when it comes and again each time a run starts.
 
@@ -10,12 +10,11 @@ import env
 import fs
 import path
 import process
-import zlib
 import self.engine
 import self.registry
 import self.store
 
-type Part = { file: String, name: String, sha256: String, size: Int, from: String, archive: String }
+type Part = { file: String, name: String, sha256: String, size: Int, from: String }
 
 let GUEST = Part {
   file: "nautra-guest",
@@ -23,73 +22,18 @@ let GUEST = Part {
   sha256: "1e863be0be8e9b93928debcc58bb0e7d60e95c829d9bc2d66f3502c69c52535e",
   size: 3145890,
   from: "https://github.com/Aid-On/nautra/releases/download/linux-guest-2",
-  archive: "",
-}
-
-local fn host(machine: String, archive: String, sha256: String, size: Int) -> Part = Part {
-  file: "nautra-linux",
-  name: "nautra-linux-v0.14.0-${machine}.tar.gz",
-  sha256: sha256,
-  size: size,
-  from: "https://github.com/Aid-On/nautra-linux/releases/download/v0.14.0",
-  archive: archive,
-}
-
-// The nautra-linux of a machine, as `engine.machine` names it.
-fn runner_for(machine: String) -> Part! = match machine {
-  "macos-aarch64" => host("macos-aarch64", "092292adfe40beee0111b44f53541b2d2078dfb2432ba033bdfbe123816c125a", "3ae71a7bdc054091264093b3884257e24c5517816ae4d770b30d5d91348f713d", 9825104),
-  "linux-x86_64" => host("linux-x86_64", "c4674ab8151dc8b846b016c90f2630f34d217e09aca28be62d9c73541c10523a", "be972ed152cfe6e88bf4536d9893dbea6be6543f08db22c7eadb27438a1b24e3", 14317200),
-  "linux-aarch64" => host("linux-aarch64", "32853d7651047b1f8653b6ab345ad606f1820594b146dd709d325f279aab52d4", "232184706d477203e9707cca6ba99a6a92c4fd8c428d2ca23a0cd4131851a542", 9966680),
-  _ => err("a Linux image cannot be run on ${machine}: nautra-linux is released for Linux on x86-64 and arm64, and for macOS on Apple silicon"),
 }
 
 effect fn kept() -> String = path.join(path.join(store.home()!, "cache"), "parts")
 
 local effect fn is_whole(at: String, p: Part) -> Bool = engine.file_sha256(at)! == p.sha256
 
-local fn text_at(data: Bytes, from: Int, size: Int) -> String =
-  string.take_while(bytes.to_string_lossy(bytes.slice(data, from, from + size)), (c) => c != "\u{0}")
-
-local fn octal(text: String) -> Int? = {
-  let digits = string.trim(text)
-  if digits != "" and (string.to_list(digits) |> list.all((c) => string.contains("01234567", c)))
-    then some(string.to_list(digits) |> list.fold(0, (sum, c) => sum * 8 + (int.parse(c) ?? 0)))
-    else none
-}
-
-// The file called `name` in a tar archive, whatever directory it is in. The
-// archive has been checked against its digest, so this reads the plain
-// entries that one has and no more of the format.
-fn member(tar: Bytes, name: String) -> Bytes? = {
-  var at = 0
-  var found: Bytes? = none
-  while option.is_none(found) and at + 512 <= bytes.len(tar) {
-    let entry = text_at(tar, at, 100)
-    let size = octal(text_at(tar, at + 124, 12)) ?? -1
-    if entry == "" or size < 0 or at + 512 + size > bytes.len(tar) then {
-      at = bytes.len(tar)
-    } else if list.last(string.split(entry, "/")) == some(name) then {
-      found = some(bytes.slice(tar, at + 512, at + 512 + size))
-    } else {
-      at = at + 512 + (size + 511) / 512 * 512
-    }
-  }
-  found
-}
-
-let MOST_UNPACKED = 67108864
-
 local effect fn fetched(p: Part) -> Bytes = {
   let from = match env.get("NAUTRA_LINUX_PARTS") {
     some(mirror) if mirror != "" => string.strip_suffix(mirror, "/") ?? mirror,
     _ => p.from,
   }
-  let data = registry.download("${from}/${p.name}")!
-  if p.archive == "" then data else {
-    guard store.digest_of(data) == "sha256:${p.archive}" else err("${p.name} arrived with different contents; refusing it")!
-    let tar = zlib.gunzip_max(data, MOST_UNPACKED)!
-    member(tar, p.file) |> option.to_result("${p.name} holds no ${p.file}")!
-  }
+  registry.download("${from}/${p.name}")!
 }
 
 // Where a part is on this machine, fetched when it is not there or is no
@@ -108,25 +52,4 @@ effect fn at_hand(p: Part, quiet: Bool) -> String = {
     fs.rename(scratch, at)!
     at
   }
-}
-
-test "each machine has its own nautra-linux, and others are told so" {
-  for machine in ["macos-aarch64", "linux-x86_64", "linux-aarch64"] {
-    let p = runner_for(machine)!
-    assert_eq((string.len(p.sha256), string.len(p.archive), p.file), (64, 64, "nautra-linux"))
-  }
-  assert(string.contains(result.to_err_option(runner_for("macos-x86_64")) ?? "", "cannot be run on macos-x86_64"))
-}
-
-test "a file is found in an archive by its name" {
-  let entry = (name: String, body: String) => {
-    let head = bytes.from_string(name) + bytes.zeros(124 - string.byte_len(name)) + bytes.from_string(string.pad_start(int.to_string_radix(string.byte_len(body), 8), 11, "0")) + bytes.zeros(512 - 135)
-    head + bytes.from_string(body) + bytes.zeros((512 - string.byte_len(body) % 512) % 512)
-  }
-  let tar = entry("a-1/", "") + entry("a-1/README", string.repeat("r", 700)) + entry("a-1/tool", "the tool") + bytes.zeros(1024)
-  assert_eq(member(tar, "tool"), some(bytes.from_string("the tool")))
-  assert_eq(member(tar, "README") |> option.map((b) => bytes.len(b)), some(700))
-  assert_eq(member(tar, "other"), none)
-  assert_eq(member(bytes.slice(tar, 0, 1000), "README"), none)
-  assert_eq(member(bytes.new(), "tool"), none)
 }

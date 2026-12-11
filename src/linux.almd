@@ -20,23 +20,17 @@ let ARCHITECTURE = "arm64"
 
 type Launch = { args: List[String], env: List[image.EnvVar], user: String, workdir: String }
 
-// `id` tells these two programs from others.
-type Runner = { program: String, id: String, helper: String }
+// `id` tells this nautra and its helper from others.
+type Runner = { id: String, helper: String }
 
-// The two programs, each from where its variable says, or else fetched.
+// The helper in the guest, from where its variable says, or else fetched.
 effect fn runner(quiet: Bool) -> Runner = {
-  let (program, program_id) = match env.get("NAUTRA_LINUX_RUNNER") {
-    some(at) if at != "" => (at, engine.file_sha256(at)!),
-    _ => {
-      let part = parts.runner_for(engine.machine())!
-      (parts.at_hand(part, quiet)!, part.sha256)
-    },
-  }
+  let program_id = engine.linux_id()!
   let (helper, helper_id) = match env.get("NAUTRA_LINUX_HELPER") {
     some(dir) if dir != "" => (dir, engine.file_sha256(path.join(dir, parts.GUEST.file))!),
     _ => (path.dirname(parts.at_hand(parts.GUEST, quiet)!), parts.GUEST.sha256),
   }
-  Runner { program: program, id: string.take(hash.sha256_hex(bytes.from_string(program_id + helper_id)), 16), helper: helper }
+  Runner { id: string.take(hash.sha256_hex(bytes.from_string(program_id + helper_id)), 16), helper: helper }
 }
 
 local fn texts(config: Value, key: String) -> List[String] =
@@ -140,7 +134,6 @@ local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: S
     }
   }
   let made_of = value.object([
-    ("runner", value.string(r.program)),
     ("helper", value.string(r.helper)),
     ("blobs", value.string(path.dirname(store.blob_path(store_dir, m.config.digest)))),
     ("plain", value.string(plain)),
@@ -190,7 +183,7 @@ effect fn ready(disk: String, r: Runner, memory_bytes: Int, starts: String) -> (
   }
 
 local effect fn make(disk: String, r: Runner, memory_bytes: Int, starts: String, kept: String) -> Unit = {
-  let asked = value.object([("runner", value.string(r.program)), ("helper", value.string(r.helper)), ("make_ready", value.string(kept)), ("starts", value.string(starts))])
+  let asked = value.object([("helper", value.string(r.helper)), ("make_ready", value.string(kept)), ("starts", value.string(starts))])
   let outcome = engine.run(value.object([("path", value.string(disk)), ("memory_bytes", value.int(memory_bytes)), ("linux", asked)]))!
   guard outcome.exit_code == 0 else err(outcome.error)!
   let dir = disks()!
@@ -212,7 +205,7 @@ local fn outdated(names: List[String], disk: String, r: Runner) -> List[String] 
   names |> list.filter((name) => string.starts_with(name, "${disk}.") and string.ends_with(name, READY) and not string.starts_with(name, "${disk}.${r.id}-"))
 
 test "a ready guest is for one disk, one program and one size of memory" {
-  let now = Runner { program: "/p", id: "b1", helper: "/h" }
+  let now = Runner { id: "b1", helper: "/h" }
   assert_eq(ready_name("/c/a.disk", now, 0, ""), "/c/a.disk.b1-0.ready")
   let starts = started(Launch { args: ["python3"], env: [], user: "app", workdir: "/srv" }, [("A", "1")])
   assert_eq(starts, "{\"args\":[\"python3\"],\"user\":\"app\",\"workdir\":\"/srv\",\"env\":[[\"A\",\"1\"]]}")
