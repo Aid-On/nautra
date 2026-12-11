@@ -6,7 +6,7 @@ dir=${1:-.tools/nautra-linux}; mkdir -p "$dir"; dir=$(cd "$dir" && pwd)
 scratch=$(mktemp -d)
 git clone -q https://github.com/Aid-On/nautra-linux "$scratch/host"
 cd "$scratch/host"
-git checkout -q 33fc5be817d9c3ff1864d3e39c17642890394bd6
+git checkout -q 7ea96462c9c4530397cab36200b76929563a01cc
 bash scripts/install-almide.sh
 .tools/almide/almide build src/main.almd --release -o "$dir/nautra-linux"
 "$dir/nautra-linux" --version
