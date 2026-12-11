@@ -1,0 +1,10 @@
+[package]
+name = "playground_agent"
+version = "0.1.0"
+almide = "0.71.1"
+
+# It prints, and reaches the page through two functions the page gives it
+# (worker.js): that is the native code named here.
+[permissions]
+allow = ["IO.stdout"]
+native = ["."]

@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the playground (playground/) asks of nautra's own code: the line read
+// as `run` reads it, and the exit's decision on each request. Text goes in
+// and out, as JSON, since that is what a page can hand a module.
+import json
+import self.exit
+import self.grants
+
+local fn rule_value(r: grants.NetRule) -> Value = value.object([
+  ("host", value.string(r.host)),
+  ("port", value.int(r.port))
+])
+
+local fn rule_of(v: Value) -> grants.NetRule = grants.NetRule {
+  host: value.get_string(v, "host") ?? "",
+  port: value.get_int(v, "port") ?? 0,
+}
+
+local fn failed(why: String) -> String = json.stringify(value.object([("error", value.string(why))]))
+
+// The grants and the program of a line that follows `nautra run`. What the
+// playground cannot do is refused here, as the line's own mistakes are.
+fn parse_line(line: String) -> String = {
+  let words = string.split(line, " ") |> list.filter((w) => w != "")
+  match grants.parse_run(words) {
+    err(e) => failed(e),
+    ok(r) => {
+      let g = r.grants
+      let cannot = [
+        (not list.is_empty(g.mounts), "-v: the playground has no directory to give"),
+        (not list.is_empty(g.auths), "--auth: the playground has nobody to sign as"),
+        (not list.is_empty(g.only), "--only: not in the playground yet"),
+        (g.linux, "--linux: not in the playground yet"),
+        (list.any(g.net, (n) => string.contains(n.host, "/")), "a range of addresses: a page reaches hosts by name only")
+      ] |> list.filter(((yes, _)) => yes)
+      match list.first(cannot) {
+        some((_, why)) => failed(why),
+        none => json.stringify(value.object([
+          ("image", value.string(r.image)),
+          ("args", value.array(r.args |> list.map(value.string))),
+          ("net", value.array(g.net |> list.map(rule_value))),
+          ("env", value.array(g.env |> list.map((e) => value.array([
+            value.string(e.name),
+            value.string(e.value ?? "")
+          ])))),
+          ("secrets", value.array(g.secrets |> list.map((s) => value.object([
+            ("name", value.string(s.name)),
+            ("hosts", value.array(s.hosts |> list.map(rule_value)))
+          ]))))
+        ])),
+      }
+    },
+  }
+}
+
+local fn texts(v: Value, key: String) -> List[(String, String)] = (value.get_array(v, key) ?? []) |> list.map((pair) => (value.as_string(list.get(value.as_array(pair) ?? [], 0) ?? value.null()) ?? "", value.as_string(list.get(value.as_array(pair) ?? [], 1) ?? value.null()) ?? ""))
+
+local fn secrets_of(v: Value) -> List[exit.Secret] = (value.get_array(v, "secrets") ?? []) |> list.map((s) => exit.Secret {
+  name: value.get_string(s, "name") ?? "",
+  placeholder: value.get_string(s, "placeholder") ?? "",
+  value: value.get_string(s, "value") ?? "",
+  hosts: (value.get_array(s, "hosts") ?? []) |> list.map(rule_of),
+})
+
+// `run` is what parse_line gave, with each secret's placeholder and value;
+// `request` is a method, a URL and headers.
+fn decide(run: String, request: String) -> String = match (json.parse(run), json.parse(request)) {
+  (ok(r), ok(q)) => {
+    let v = exit.decide(
+      (value.get_array(r, "net") ?? []) |> list.map(rule_of),
+      secrets_of(r),
+      exit.Request {
+        method: value.get_string(q, "method") ?? "GET",
+        url: value.get_string(q, "url") ?? "",
+        headers: texts(q, "headers"),
+      },
+    )
+    json.stringify(value.object([
+      ("refusal", value.string(v.refusal)),
+      ("headers", value.array(v.headers |> list.map(((n, t)) => value.array([value.string(n), value.string(t)])))),
+      ("used", value.array(v.used |> list.map(value.string)))
+    ]))
+  },
+  _ => failed("not JSON"),
+}
+
+fn scrub(run: String, text: String) -> String = match json.parse(run) {
+  ok(r) => exit.scrub(text, secrets_of(r)),
+  err(_) => text,
+}
+
+effect fn main() -> Unit = ()

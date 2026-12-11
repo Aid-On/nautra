@@ -11,11 +11,19 @@ on:
     paths:
       - docs/**
       - site/**
+      - playground/**
+      - src/playground.almd
+      - src/exit.almd
+      - src/grants.almd
       - .github/workflows/docs.yml
   pull_request:
     paths:
       - docs/**
       - site/**
+      - playground/**
+      - src/playground.almd
+      - src/exit.almd
+      - src/grants.almd
       - .github/workflows/docs.yml
   workflow_dispatch:
 
@@ -41,6 +49,9 @@ jobs:
       - name: Dependencies, as the lock file names them
         working-directory: site
         run: npm ci
+      # The playground, nautra's own code as Wasm, at /playground/.
+      - run: bash scripts/install-almide.sh
+      - run: bash scripts/build-playground.sh
       # Copies the pages from docs/ (site/scripts/sync-docs.mjs), which stops
       # at a link to something that is not there, then builds the site.
       - name: Build

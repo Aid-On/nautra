@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nautra をブラウザで</title>
+<style>
+:root{--bg:#fff;--ink:#111;--sub:#333;--line:#bbb;--key:#c00;--ok:#05612b}
+@media(prefers-color-scheme:dark){:root{--bg:#111;--ink:#f2f2f2;--sub:#ddd;--line:#666;--key:#ff6b6b;--ok:#6fdc8c}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.7 "Hiragino Sans","Noto Sans JP",system-ui,sans-serif}
+main{max-width:1100px;margin:0 auto;padding:28px max(4vw,16px)}
+h1{font-size:clamp(26px,4vw,36px);line-height:1.3;margin:0 0 .4em}
+h2{font-size:20px;margin:0 0 .4em}
+p{margin:.4em 0 1em;max-width:46em}
+label{display:block;font-weight:700;margin:14px 0 4px}
+input{width:100%;font:16px/1.5 ui-monospace,Menlo,monospace;padding:10px 12px;border:2px solid var(--ink);background:var(--bg);color:var(--ink)}
+input:focus,button:focus{outline:3px solid var(--key);outline-offset:2px}
+button{margin-top:14px;font:700 17px/1 inherit;padding:12px 28px;border:2px solid var(--ink);background:var(--ink);color:var(--bg);cursor:pointer}
+.panes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:24px;margin-top:26px}
+.pane{border:2px solid var(--ink);padding:14px}
+.pane.exit{border-color:var(--key)}
+pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.6 ui-monospace,Menlo,monospace}
+.req{border-top:1px solid var(--line);padding:10px 0}
+.req:first-child{border-top:0;padding-top:0}
+.no{color:var(--key);font-weight:700}
+.yes{color:var(--ok);font-weight:700}
+.note{color:var(--sub);font-size:16px}
+code{font:15px ui-monospace,Menlo,monospace}
+</style>
+</head>
+<body>
+<main>
+<h1>Nautra をブラウザで（試作）</h1>
+<p>Wasm のプログラムに API キーを使わせます。ただし、本物のキーは渡しません。プログラムが持つのは代わりの文字列だけで、本物は出口が、許可した宛先へのリクエストにだけ付けます。</p>
+
+<label for="line">nautra run</label>
+<input id="line" value="--secret API_TOKEN@httpbin.org --allow-net postman-echo.com agent.wasm" spellcheck="false" autocomplete="off">
+<label for="value">API_TOKEN の本物の値（このページの外には出ません。httpbin.org にだけ送られます）</label>
+<input id="value" spellcheck="false" autocomplete="off">
+<button id="go" type="button">実行</button>
+
+<div class="panes">
+<section class="pane"><h2>箱の中：プログラムの出力</h2><pre id="out">（実行するとここに出ます）</pre></section>
+<section class="pane exit"><h2>箱の外：出口の記録</h2><div id="log" class="note">プログラムが送ろうとしたリクエストと、出口が実際に送ったものが出ます。</div></section>
+</div>
+
+<h2 style="margin-top:32px">何が Nautra 本体のコードか</h2>
+<p class="note">許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。プログラム（<code>playground/agent</code>）がリクエストを出す口は、この試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。</p>
+</main>
+<script>{
+const $=(id)=>document.getElementById(id);
+const esc=(s)=>String(s).replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const value=$("value");
+value.value="sk-demo-"+[...crypto.getRandomValues(new Uint8Array(6))].map((b)=>b.toString(16).padStart(2,"0")).join("");
+let worker=null;
+$("go").addEventListener("click",()=>{
+  worker?.terminate();
+  worker=new Worker("worker.js",{type:"module"});
+  $("out").textContent="";$("log").innerHTML="";
+  worker.onmessage=({data:m})=>{
+    if(m.kind==="out")$("out").textContent+=m.text;
+    if(m.kind==="start")$("log").innerHTML=m.secrets.map((s)=>`<p class="note">${esc(s.name)} はプログラムに <code>${esc(s.placeholder)}</code> として渡しました。</p>`).join("");
+    if(m.kind==="exit"){
+      const head=m.refusal?`<span class="no">断った</span>：${esc(m.refusal)}`:m.failed?`<span class="no">届かなかった</span>：${esc(m.failed)}`:`<span class="yes">送った</span>（${esc(m.status)}）${m.used.length?"・本物の "+esc(m.used.join(", "))+" に替えて":""}`;
+      const sent=(m.sent??[]).map(([n,v])=>`${n}: ${v}`).join("\n");
+      $("log").insertAdjacentHTML("beforeend",`<div class="req"><div>${head}</div><pre>${esc(m.url)}${sent?"\n"+esc(sent):""}</pre></div>`);
+    }
+    if(m.kind==="done"&&m.error)$("out").textContent+=`\nnautra: ${m.error}\n`;
+  };
+  worker.postMessage({line:$("line").value,values:{API_TOKEN:value.value}});
+});
+}</script>
+</body>
+</html>

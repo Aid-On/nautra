@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// The decision a request is given on its way out, for a host that has no
+// engine of its own: the playground (playground/), where the browser sends
+// what is let out. It is what `Outbound::decide` does (native/engine/
+// outbound.rs) for a request named by its host, and the two are held to the
+// same answers by the tests below. Ranges of addresses, --only and --auth are
+// not here: the playground refuses a line that has them.
+import self.grants
+
+type Secret = { name: String, placeholder: String, value: String, hosts: List[grants.NetRule] }
+
+type Request = { method: String, url: String, headers: List[(String, String)] }
+
+type Target = { secure: Bool, host: String, port: Int }
+
+// What becomes of one request: `refusal` is empty when it goes, as
+// `headers` say, carrying the secrets `used` names.
+type Verdict = { refusal: String, headers: List[(String, String)], used: List[String] }
+
+local fn same_host(a: String, b: String) -> Bool = {
+  let bare = (h: String) => string.to_lower(string.strip_suffix(h, ".") ?? h)
+  bare(a) == bare(b)
+}
+
+local fn is_loopback(host: String) -> Bool = string.to_lower(host) == "localhost" or string.starts_with(
+  host,
+  "127.",
+) or host == "::1" or host == "[::1]"
+
+// The scheme, host and port of an absolute URL.
+fn target(url: String) -> Target! = {
+  let (scheme, rest) = string.split_once(url, "://") |> option.to_result("'${url}' is not an absolute URL")!
+  let secure = match string.to_lower(scheme) {
+    "https" => true,
+    "http" => false,
+    _ => err("'${scheme}' is not a scheme a request is sent with")!,
+  }
+  let authority = list.first(string.split(list.first(string.split(rest, "/")) ?? "", "?")) ?? ""
+  guard not string.contains(authority, "@") else err("a URL that names a user is not sent")
+  let (host, port) = match string.split_once(authority, ":") {
+    some((h, p)) => (h, int.parse(p) ?? -1),
+    none => (authority, if secure then 443 else 80),
+  }
+  guard host != "" and port > 0 and port < 65536 else err("'${url}' names no host and port")
+  Target { secure: secure, host: host, port: port }
+}
+
+local fn names(rules: List[grants.NetRule], host: String, port: Int) -> Bool = rules |> list.any((r) => (r.host == grants.PUBLIC or same_host(r.host, host)) and (r.port == 0 or r.port == port))
+
+local fn bound_to(s: Secret, host: String, port: Int) -> Bool = s.hosts |> list.any((r) => same_host(r.host, host) and r.port == port)
+
+local fn refused(why: String) -> Verdict = Verdict { refusal: why, headers: [], used: [] }
+
+// Decides one request. A secret's placeholder may travel only in a header,
+// only to a destination the secret is bound to, and only encrypted; there
+// the real value is put in its place. Binding a secret to a host is also the
+// grant to reach it.
+fn decide(net: List[grants.NetRule], secrets: List[Secret], r: Request) -> Verdict = match target(r.url) {
+  err(why) => refused(why),
+  ok(t) => {
+    let rules = net + (secrets |> list.flat_map((s) => s.hosts))
+    if not names(rules, t.host, t.port) then refused("the destination is not granted")
+    else {
+      let carried = (s: Secret) => r.headers |> list.any(((_, v)) => string.contains(v, s.placeholder))
+      let wrong = secrets |> list.filter_map((s) => if string.contains(r.url, s.placeholder) then some("secret ${s.name} may travel only in a header")
+      else if carried(s) and not bound_to(s, t.host, t.port) then some("secret ${s.name} is not bound to this destination")
+      else if carried(s) and not t.secure and not is_loopback(t.host) then some("secret ${s.name} is not sent over an unencrypted connection")
+      else none)
+      match list.first(wrong) {
+        some(why) => refused(why),
+        none => {
+          let used = secrets |> list.filter((s) => carried(s))
+          let put = (v: String) => used |> list.fold(
+            v,
+            (text, s) => string.replace(text, s.placeholder, s.value),
+          )
+          let headers = r.headers |> list.map(((n, v)) => (n, put(v)))
+          let asked = if list.is_empty(used) then headers
+          else (headers |> list.filter(((n, _)) => string.to_lower(n) != "accept-encoding")) + [("Accept-Encoding", "identity")]
+          Verdict { refusal: "", headers: asked, used: used |> list.map((s) => s.name) }
+        },
+      }
+    }
+  },
+}
+
+// An answer as the guest is given it: each secret's value is its placeholder
+// again.
+fn scrub(text: String, secrets: List[Secret]) -> String = secrets |> list.fold(
+  text,
+  (t, s) => if s.value == "" then t
+  else string.replace(t, s.value, s.placeholder),
+)
+
+local fn key(host: String) -> List[grants.NetRule] = [
+  grants.NetRule { host: host, port: 443 }
+]
+
+test "a secret is put on a request only for its host, in a header, encrypted" {
+  let s = Secret {
+    name: "API_TOKEN",
+    placeholder: "nautra-secret-ab",
+    value: "real",
+    hosts: key("api.example.com"),
+  }
+  let ask = (url: String, value: String) => decide(
+    [],
+    [s],
+    Request { method: "GET", url: url, headers: [("Authorization", "Bearer ${value}")] },
+  )
+  let went = ask("https://API.example.com./v1", "nautra-secret-ab")
+  assert_eq((went.refusal, went.used), ("", ["API_TOKEN"]))
+  assert(list.contains(went.headers, ("Authorization", "Bearer real")))
+  assert(list.contains(went.headers, ("Accept-Encoding", "identity")))
+  assert_eq(ask("https://other.example.com/", "x").refusal, "the destination is not granted")
+  assert_eq(
+    ask("http://api.example.com:443/", "nautra-secret-ab").refusal,
+    "secret API_TOKEN is not sent over an unencrypted connection",
+  )
+  assert_eq(
+    ask("https://api.example.com/?k=nautra-secret-ab", "x").refusal,
+    "secret API_TOKEN may travel only in a header",
+  )
+  assert_eq(
+    ask("https://api.example.com:8443/", "nautra-secret-ab").refusal,
+    "the destination is not granted",
+  )
+  let elsewhere = decide(
+    [
+      grants.NetRule { host: "echo.example.org", port: 0 }
+    ],
+    [s],
+    Request {
+      method: "GET",
+      url: "https://echo.example.org/",
+      headers: [("X", "nautra-secret-ab")],
+    },
+  )
+  assert_eq(elsewhere.refusal, "secret API_TOKEN is not bound to this destination")
+  let plain = decide(
+    [
+      grants.NetRule { host: "echo.example.org", port: 0 }
+    ],
+    [s],
+    Request { method: "GET", url: "http://echo.example.org/", headers: [] },
+  )
+  assert_eq((plain.refusal, plain.used), ("", []))
+  assert_eq(scrub("token real, really", [s]), "token nautra-secret-ab, nautra-secret-ably")
+}
+
+test "a URL is read for its host and port, and no other way" {
+  assert_eq(
+    target("https://a.example.com/x?y"),
+    ok(Target { secure: true, host: "a.example.com", port: 443 }),
+  )
+  assert_eq(
+    target("http://a.example.com:8080"),
+    ok(Target { secure: false, host: "a.example.com", port: 8080 }),
+  )
+  for bad in ["a.example.com", "ftp://a.example.com/", "https://u@a.example.com/", "https://:80/", "https://a:0/"] {
+    assert(result.is_err(target(bad)))
+  }
+}

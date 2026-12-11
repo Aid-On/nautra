@@ -10,3 +10,6 @@ src/assets/brand/
 public/favicon.png
 public/apple-touch-icon.png
 public/og.png
+
+# built by scripts/build-playground.sh
+public/playground/
