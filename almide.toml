@@ -40,7 +40,7 @@ sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
 # Zstandard in pure Almide, for an image's layers compressed with it
 # (ADR-0010, src/linux.almd).
 zstd = { git = "https://github.com/almide/zstd", tag = "v0.1.0" }
-nautra_linux = { git = "https://github.com/Aid-On/nautra-linux", branch = "package" }
+nautra_linux = { git = "https://github.com/Aid-On/nautra-linux", branch = "main" }
 
 # Almide builds a dependency from outside github.com/almide only when its
 # owner is named here.
