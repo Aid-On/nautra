@@ -15,20 +15,23 @@ nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.1
 
 ## 1. Nautra does not boot Linux
 
-[unkernel-rs](https://github.com/NJannasch/unkernel-rs) does, as a process of
-its own, used as it is released. It is about 30,000 lines that change every
-few days; a copy here would be a second project, and Rust that ADR-0006 is
-removing. The process starts with an empty environment but for `PATH`,
+[nautra-linux](https://github.com/Aid-On/nautra-linux) does, as a process of
+its own. It began as [unkernel-rs](https://github.com/NJannasch/unkernel-rs)
+0.11.3, by Nils Jannasch and its contributors, which was used as released at
+first. That is a general tool; what is needed here is a small part of it, held
+to what Nautra promises, and it is becoming Almide a part at a time (ADR-0006).
+It stays a project of its own: it can be replaced by another that boots the
+same kernel, and no policy is in it. The process starts with an empty environment but for `PATH`,
 `HOME`, `TMPDIR` and `XDG_CACHE_HOME`, so it never holds a secret's value.
 
 ## 2. The guest has no network device
 
-unkernel-rs can give a guest a network with a list of allowed hosts. Nautra
-does not use it: two policies that must agree are one too many, and a request
-to another process of the host could not be told from any other.
+A host of the kernel could give the guest a network with a list of allowed
+hosts. nautra-linux has none: two policies that must agree are one too many,
+and a request to another process of the host could not be told from any other.
 
 The guest has `lo` and nothing else. One pipe, the standard input and output
-of `unkernel-rs wrap-mcp`, leads out of it. `nautra-guest` (`guest/linux`),
+of `nautra-linux pipe`, leads out of it. `nautra-guest` (`guest/linux`),
 the first program in the guest, answers every name with an address of its
 own in 127.64.0.0/16, accepts connections to them on 80, 443 and the ports
 the grants name, and passes each on as a name, a port and bytes. The
@@ -57,9 +60,9 @@ that was looked up is refused.
 
 ## 3. The image is a disk, and a run's writes are dropped
 
-A directory shared from the host does not hold an image: unkernel-rs 0.11.3
-refuses a lookup once 512 names are held, and Linux holds each name it has
-seen. The image is unpacked once into a disk file, kept under its manifest's
+A directory shared from the host does not hold an image: each file opened
+there is a question to the host, and the owners and modes an image names
+cannot be given to files of this machine without root. The image is unpacked once into a disk file, kept under its manifest's
 digest in `cache/linux`, and each run writes to a copy in memory
 (`--disk-snapshot`). `nautra builder prune` removes the disks.
 
@@ -84,7 +87,7 @@ every machine that builds nautra; Go builds it anywhere with one command. It
 decides nothing, so it is not where the policy has to be read.
 
 Its release is a file named by its SHA-256 in `src/parts.almd`, as
-unkernel-rs's is. The build is the same on every machine (one Go version, no
+nautra-linux's is. The build is the same on every machine (one Go version, no
 paths, no cgo), and CI builds it and holds the result to that digest, so the
 file that is fetched is the source that is read.
 
@@ -102,13 +105,13 @@ everyone, and make Go necessary to build nautra.
 - `-p`, `--record` and `--fuel` are refused. A Linux image may be a tool, a
   check, or an agent with tools; the record of a Wasm agent holds what its
   Linux tools answered.
-- A mounted directory is held to the 512 names of §3.
+- A mounted directory with more than 65,536 entries cannot be listed.
 - `nautra inspect` has nothing to say of a Linux image. The grants are the
   only bound.
 - The guest's processor is emulated. It is for what exists only for Linux.
 
 ## 6. Before this is more than a trial
 
-- The kernel is GPL-2.0-only and is never in nautra's own files: unkernel-rs
+- The kernel is GPL-2.0-only and is never in nautra's own files: nautra-linux
   fetches it from where it is published. Someone qualified checks that
   reading before a release.

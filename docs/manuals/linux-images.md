@@ -10,7 +10,7 @@ nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)
 
 The image runs on a Linux kernel compiled to WebAssembly
 ([unkernel](https://github.com/pithings/unkernel)), which
-[unkernel-rs](https://github.com/NJannasch/unkernel-rs) boots. It is for what
+[nautra-linux](https://github.com/Aid-On/nautra-linux) boots. It is for what
 exists only for Linux: its processor is emulated, so work that computes is
 many times slower than in a Wasm workload. Where there is a Wasm build, run
 that.
@@ -22,9 +22,9 @@ is, byte for byte, the file nautra names:
 
 | What | From | Size |
 |---|---|---|
-| unkernel-rs 0.11.3 | its release on GitHub | 6 to 8 MB, packed |
+| nautra-linux 0.12.0 | its release on GitHub | 4 to 6 MB, packed |
 | `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
-| the kernel | fetched and checked by unkernel-rs itself | |
+| the kernel | fetched and checked by nautra-linux itself | |
 
 The image is then pulled and unpacked into a disk, once: about 8 seconds for
 `python:3.13-alpine` and 26 for `python:3.13-slim` on an Apple M4 Pro. Later
@@ -32,7 +32,7 @@ runs start in about a third of a second. `nautra builder prune` removes the
 disks.
 
 Nautra runs the `linux/arm64` image on every machine. The machine itself is
-Linux on x86-64 or arm64 with glibc, or a Mac with Apple silicon.
+Linux on x86-64 or arm64, or a Mac with Apple silicon.
 
 ## Grants
 
@@ -92,7 +92,8 @@ otherwise.
 - A program that pins a certificate, or carries its own trust store, cannot
   connect.
 - `-p`, `--record` and `--fuel` are refused.
-- A mounted directory fails once 512 of its names have been looked at.
+- A mounted directory with more than 65,536 entries cannot be listed. Those
+  inside it are counted by themselves.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.
 

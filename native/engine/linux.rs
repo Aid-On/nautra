@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A Linux guest (ADR-0010): an image's programs on a Linux kernel compiled
-//! to Wasm, which unkernel-rs boots in a process of its own.
+//! to Wasm, which nautra-linux boots in a process of its own.
 //!
 //! The guest is given no network device. One pipe, that process's standard
 //! input and output, carries everything: the workload's own output, and each
@@ -101,7 +101,7 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     let disk = request["path"].as_str().unwrap_or("");
     let helper = linux["helper"].as_str().unwrap_or("");
     let memory = if limits.memory_bytes == 0 { DEFAULT_MEMORY_MIB } else { limits.memory_bytes.div_ceil(1 << 20) };
-    let mut args: Vec<String> = ["wrap-mcp", "--distro", "none", "--disk-snapshot"].map(str::to_owned).into();
+    let mut args: Vec<String> = ["pipe", "--distro", "none", "--disk-snapshot"].map(str::to_owned).into();
     args.extend(["--mem".to_owned(), memory.to_string(), "--disk".to_owned(), disk.to_owned()]);
     args.extend(["-m".to_owned(), format!("{helper}:/nautra/bin:ro")]);
     let mut mounts = Vec::new();
@@ -117,10 +117,6 @@ fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value
     Ok((args, mounts))
 }
 
-/// unkernel-rs ends a command after 30 seconds unless told otherwise, and a
-/// large image takes longer than that to unpack.
-const UNPACK_MOST_MS: &str = "7200000";
-
 const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME"];
 
 fn passed_on() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
@@ -134,11 +130,11 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     let text = |key: &str| linux[key].as_str().unwrap_or("").to_owned();
     let runner = text("runner");
     let mut command = std::process::Command::new(&runner);
-    command.args(["exec", "--timeout-ms", UNPACK_MOST_MS, "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
+    command.args(["exec", "--distro", "none", "--mem", &DEFAULT_MEMORY_MIB.to_string(), "--disk", request["path"].as_str().unwrap_or("")]);
     command.args(["-m", &format!("{}:/nautra/layers:ro", text("blobs")), "-m", &format!("{}:/nautra/plain:ro", text("plain")), "-m", &format!("{}:/nautra/bin:ro", text("helper"))]);
     command.args(["--", "/nautra/bin/nautra-guest", "unpack"]);
     command.args(strings(&linux["unpack"]).iter().map(|layer| format!("/nautra/{layer}")));
-    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start unkernel-rs ({runner}): {error}"))?;
+    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
     if ended.status.success() {
         return Ok(json!({ "exit_code": 0 }));
     }
@@ -155,9 +151,9 @@ async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams
     let (args, mounts) = arguments(request, limits)?;
     let mut command = tokio::process::Command::new(runner);
     command.args(args).env_clear().envs(passed_on()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| format!("cannot start unkernel-rs ({runner}): {error}"))?;
+    let mut child = command.spawn().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
     let (Some(stdin), Some(mut stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
-        return Err("unkernel-rs was started without its pipes".into());
+        return Err("nautra-linux was started without its pipes".into());
     };
     let noise = Arc::new(Mutex::new(Vec::new()));
     tokio::spawn(keep_noise(stderr, noise.clone()));

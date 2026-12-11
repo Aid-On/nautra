@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The two programs a Linux image runs with (ADR-0010): unkernel-rs, which
-// boots the kernel, and nautra-guest, which is the first program in it.
+// The two programs a Linux image runs with (ADR-0010): nautra-linux,
+// which boots the kernel, and nautra-guest, which is the first program in it.
 //
 // Each is fetched the first time it is wanted, from the one release named
 // here, and is used only while it is, byte for byte, the file named here: it
@@ -26,21 +26,21 @@ let GUEST = Part {
   archive: "",
 }
 
-local fn unkernel(target: String, archive: String, sha256: String, size: Int) -> Part = Part {
-  file: "unkernel-rs",
-  name: "unkernel-rs-v0.11.3-${target}.tar.gz",
+local fn host(machine: String, archive: String, sha256: String, size: Int) -> Part = Part {
+  file: "nautra-linux",
+  name: "nautra-linux-v0.12.0-${machine}.tar.gz",
   sha256: sha256,
   size: size,
-  from: "https://github.com/NJannasch/unkernel-rs/releases/download/v0.11.3",
+  from: "https://github.com/Aid-On/nautra-linux/releases/download/v0.12.0",
   archive: archive,
 }
 
-// The unkernel-rs of a machine, as `engine.machine` names it.
+// The nautra-linux of a machine, as `engine.machine` names it.
 fn runner_for(machine: String) -> Part! = match machine {
-  "macos-aarch64" => unkernel("aarch64-apple-darwin", "850399eea27d29a188e13d027f6883009250238d67b8ecb55eb6323dcfc35625", "5024a5d7248ff49c80386bd68f2e25c6706963942096b1ade4266e7be3ec38df", 14119552),
-  "linux-x86_64" => unkernel("x86_64-unknown-linux-gnu", "d7c2967ae114e2fe6409562bf7c73c6daca8336d8eea9d421574138c08f6672d", "9bb07eabb7130782fe4029d0cb46a4ab43adf63745d8282f0bbccba7722ca33c", 18358288),
-  "linux-aarch64" => unkernel("aarch64-unknown-linux-gnu", "5e26c3ee45ee24af792f8f010df24fc6bc28d3e310b1d1f31dce1b1e4b295a8b", "86bf895072d04ed25bf4545f5be8ae8a488c7f539ee85ad28b93ee8e2fef01f2", 14292896),
-  _ => err("a Linux image cannot be run on ${machine}: unkernel-rs is released for Linux on x86-64 and arm64, and for macOS on Apple silicon"),
+  "macos-aarch64" => host("macos-aarch64", "d66ad7b9cc5292d5817130d93114be5f2757a1e99ded3c1bc2d902f220ce3378", "2cf60c98375a6daee151d1d34bf79fd7bc6ae8107c4a3a45c7b2009e9178f5dd", 9858272),
+  "linux-x86_64" => host("linux-x86_64", "fd6c725b8467c9abf821ba6d6cc7c34888e6572e4d1fa45e85c6d3c6dd73a14f", "59e7a5930e61ded7e683341c8a2ed351c2781867155ba6eecc957f58e64536ce", 14337840),
+  "linux-aarch64" => host("linux-aarch64", "cea5728de48202c3dceed44063478b33941fa454ab070634d2374f5ecf17b5ed", "a21d90f981bf0e67c37a1ac503614c0f9d745c505ba5f7eb6464a6f062183def", 9966856),
+  _ => err("a Linux image cannot be run on ${machine}: nautra-linux is released for Linux on x86-64 and arm64, and for macOS on Apple silicon"),
 }
 
 effect fn kept() -> String = path.join(path.join(store.home()!, "cache"), "parts")
@@ -113,10 +113,10 @@ effect fn at_hand(p: Part, quiet: Bool) -> String = {
   }
 }
 
-test "each machine has its own unkernel-rs, and others are told so" {
+test "each machine has its own nautra-linux, and others are told so" {
   for machine in ["macos-aarch64", "linux-x86_64", "linux-aarch64"] {
     let p = runner_for(machine)!
-    assert_eq((string.len(p.sha256), string.len(p.archive), p.file), (64, 64, "unkernel-rs"))
+    assert_eq((string.len(p.sha256), string.len(p.archive), p.file), (64, 64, "nautra-linux"))
   }
   assert(string.contains(result.to_err_option(runner_for("macos-x86_64")) ?? "", "cannot be run on macos-x86_64"))
 }
