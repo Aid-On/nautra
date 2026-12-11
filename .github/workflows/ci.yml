@@ -131,6 +131,14 @@ jobs:
       - name: The same with the key put in the guest has to fail
         run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra .tools/unkernel-rs/unkernel-rs"
 
+  # The parts of the engine that ask macOS for something Linux has not.
+  macos-engine:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
+
   # The host self-check says the same on both architectures.
   host-check-same:
     needs: linux

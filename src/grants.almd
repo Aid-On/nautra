@@ -3,7 +3,8 @@
 // network, no environment, a closed stdin. Each option here opens one thing,
 // and nothing an image says about itself opens anything.
 
-type Mount = { host: String, guest: String, readonly: Bool }
+// `staged` is a copy of the directory, whose changes wait (ADR-0012).
+type Mount = { host: String, guest: String, readonly: Bool, staged: Bool }
 
 // `host` is a name, an address, a range of addresses (`10.0.0.0/8`), or
 // `public` (written `public` or `*`); `port` 0 is any port.
@@ -154,7 +155,7 @@ fn nothing() -> Grants = Grants {
   linux: false,
 }
 
-// `HOST:GUEST[:ro|:rw]`. The guest path is where the workload sees the
+// `HOST:GUEST[:ro|:rw|:staged]`. The guest path is where the workload sees the
 // directory, so it is absolute.
 fn parse_mount(text: String) -> Mount! = {
   let parts = string.split(text, ":")
@@ -170,8 +171,8 @@ fn parse_mount(text: String) -> Mount! = {
   // read the word as a directory that happens to be beside you.
   let written_as_path = host == "." or host == ".." or list.any(["/", "./", "../"], (start) => string.starts_with(host, start))
   guard written_as_path else err("'${text}' names a volume, '${host}', and nautra keeps none: a directory of this machine is written as a path, ./${host}:${guest}")
-  guard mode == "ro" or mode == "rw" else err("'${mode}' is not a mount mode: use ro or rw")
-  Mount { host: host, guest: guest, readonly: mode == "ro" }
+  guard list.contains(["ro", "rw", "staged"], mode) else err("'${mode}' is not a mount mode: use ro, rw or staged")
+  Mount { host: host, guest: guest, readonly: mode == "ro", staged: mode == "staged" }
 }
 
 // `NAME=VALUE` sets; a bare `NAME` copies the host's value.
@@ -645,7 +646,7 @@ test "a workload is given nothing by default" {
 
 test "options stop at the image" {
   let line = parse_run(["-v", "./data:/data:ro", "--memory=64m", "app", "-v", "x"])!
-  assert_eq(line.grants.mounts, [Mount { host: "./data", guest: "/data", readonly: true }])
+  assert_eq(line.grants.mounts, [Mount { host: "./data", guest: "/data", readonly: true, staged: false }])
   assert_eq(line.grants.memory_bytes, 64 * 1048576)
   assert_eq(line.args, ["-v", "x"])
 }

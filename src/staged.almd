@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: Apache-2.0
+// A directory whose changes wait (ADR-0012). `-v DIR:/work:staged` gives the
+// workload a copy of DIR. What it changed there is shown by `nautra diff`,
+// and goes to DIR with `nautra apply` or away with `nautra discard`.
+//
+//   <home>/staged/<id>/stage.json   the run, and the directories it was given
+//   <home>/staged/<id>/N/tree       the copy of the Nth
+//   <home>/staged/<id>/N/here       what DIR held when it was copied
+//   <home>/staged/<id>/N/copied     what the copy held before the run
+
+import fs
+import json
+import path
+import process
+import self.engine
+import self.grants
+import self.runs
+import self.store
+
+type Given: Codec = { host: String, written: String, guest: String }
+
+type Stage: Codec = {
+  id: String,
+  image: String,
+  started: String,
+  pid: Int,
+  born: String,
+  given: List[Given],
+}
+
+type Kind = | Added | Changed | Removed
+
+// `clash` is why it cannot go back as it is, or "".
+type Change = { kind: Kind, path: String, entry: engine.Entry, clash: String }
+
+effect fn root() -> String = path.join(store.home()!, "staged")
+
+effect fn dir(id: String) -> String = path.join(root()!, id)
+
+local effect fn part(id: String, at: Int, name: String) -> String = path.join(path.join(dir(id)!, int.to_string(at)), name)
+
+effect fn tree(id: String, at: Int) -> String = part(id, at, "tree")!
+
+local effect fn keep(file: String, entries: List[engine.Entry]) -> Unit =
+  engine.write_private(file, json.stringify(engine.entries_value(entries)))!
+
+local effect fn kept(file: String) -> List[engine.Entry] = engine.entries_in(json.parse(fs.read_text(file)!)!)!
+
+// Copies each staged directory of a run and gives the run the copies. A run
+// that is started again goes on with the copies it has.
+effect fn take(line: grants.RunLine, id: String, now: String) -> grants.RunLine = {
+  let wanted = line.grants.mounts |> list.filter((m) => m.staged)
+  guard not list.is_empty(wanted) else line
+  let known = fs.exists(path.join(dir(id)!, "stage.json"))
+  if not known then {
+    engine.make_private_dir(dir(id)!)!
+    for (at, mount) in list.enumerate(wanted) {
+      let host = engine.real_path(mount.host)!
+      let home = engine.real_path(store.home()!)!
+      guard not string.starts_with(home + "/", host + "/") else {
+        fs.remove_all(dir(id)!)!
+        err("'${mount.host}' holds nautra's own directory, ${home}, so it cannot be staged: name a directory inside it")!
+      }
+      engine.make_private_dir(path.join(dir(id)!, int.to_string(at)))!
+      // Looked at before it is copied: what changes here in between is then
+      // taken for changed since, and is not written over.
+      keep(part(id, at, "here")!, engine.tree_list(host)!)!
+      engine.tree_copy(host, tree(id, at)!)!
+      keep(part(id, at, "copied")!, engine.tree_list(tree(id, at)!)!)!
+    }
+  }
+  let given = wanted |> list.map((m) => Given { host: engine.real_path(m.host)!, written: m.host, guest: m.guest })!
+  let before = if known then load(id)!.given else given
+  guard before == given else err("this run was given other staged directories before: apply or discard what is waiting in ${id} first")!
+  let pid = process.pid()
+  save(Stage { id: id, image: line.image, started: now, pid: pid, born: runs.born(pid)! ?? "", given: given })!
+  var at = -1
+  var mounts: List[grants.Mount] = []
+  for mount in line.grants.mounts {
+    if mount.staged then { at = at + 1 }
+    mounts = mounts + [if mount.staged then { ...mount, host: tree(id, at)!, staged: false } else mount]
+  }
+  { ...line, grants: { ...line.grants, mounts: mounts } }
+}
+
+local effect fn save(s: Stage) -> Unit =
+  engine.write_private(path.join(dir(s.id)!, "stage.json"), json.stringify_pretty(Stage.encode(s)) + "\n")!
+
+effect fn load(id: String) -> Stage = {
+  let s = Stage.decode(json.parse(fs.read_text(path.join(dir(id)!, "stage.json"))!)!)!
+  { ...s, id: id }
+}
+
+// Every stage, oldest first.
+effect fn all() -> List[Stage] = {
+  let base = root()!
+  let ids = if fs.is_dir(base) then fs.list_dir(base)! else []
+  ids |> list.filter_map((id) => load(id)?) |> list.sort_by((s) => s.started + s.id)
+}
+
+// By its id, the start of it, or the name of its background run.
+effect fn find(text: String) -> Stage = {
+  let known = all()!
+  let named = match runs.find(text) {
+    ok(r) => r.id,
+    err(_) => text,
+  }
+  match known |> list.filter((s) => s.id == named or (text != "" and string.starts_with(s.id, text))) {
+    [only] => only,
+    [] => err("no changes are waiting for '${text}'; see `nautra diff`")!,
+    _ => err("'${text}' is the start of more than one id")!,
+  }
+}
+
+effect fn is_running(s: Stage) -> Bool = s.born != "" and runs.born(s.pid)! == some(s.born)
+
+effect fn remove(s: Stage) -> Unit = fs.remove_all(dir(s.id)!)!
+
+fn by_path(entries: List[engine.Entry]) -> Map[String, engine.Entry] = entries |> list.map((e) => (e.path, e)) |> map.from_list
+
+// A directory's own mark moves with what is in it, so it has none.
+local fn same_entry(one: engine.Entry?, other: engine.Entry?) -> Bool = match (one, other) {
+  (some(a), some(b)) => a.kind == b.kind and a.mode == b.mode and a.mark == b.mark and a.target == b.target,
+  (none, none) => true,
+  _ => false,
+}
+
+// The paths a workload touched: what differs in its copy from before.
+fn touched(before: List[engine.Entry], after: List[engine.Entry]) -> List[String] = {
+  let (was, is) = (by_path(before), by_path(after))
+  let gone = before |> list.filter((e) => not map.contains(is, e.path))
+  let other = after |> list.filter((e) => not same_entry(map.get(was, e.path), some(e)))
+  (gone + other) |> list.map((e) => e.path) |> list.sort
+}
+
+local fn parents(of: String) -> List[String] = {
+  let parts = string.split(of, "/")
+  list.range(1, list.len(parts)) |> list.map((count) => list.join(list.take(parts, count), "/"))
+}
+
+local fn is_directory(entry: engine.Entry?) -> Bool = match entry {
+  some(e) => e.kind == "directory",
+  none => false,
+}
+
+// Whether the directory here is, at this path, not what was copied.
+fn clash(of: String, then_: Map[String, engine.Entry], now_: Map[String, engine.Entry], after: Map[String, engine.Entry]) -> String = {
+  let (was, is) = (map.get(then_, of), map.get(now_, of))
+  let lost = parents(of) |> list.find((p) => is_directory(map.get(then_, p)) and is_directory(map.get(after, p)) and not is_directory(map.get(now_, p)))
+  let newer = map.keys(now_) |> list.find((p) => string.starts_with(p, of + "/") and not map.contains(then_, p))
+  if not same_entry(was, is) then "it was changed here since the run began"
+  else if option.is_some(lost) then "${lost ?? ""} is not a directory here any more"
+  else if is_directory(is) and not is_directory(map.get(after, of)) and option.is_some(newer) then "${newer ?? ""} was made here since the run began"
+  else ""
+}
+
+// What applying the Nth directory would do to it now.
+effect fn changes(s: Stage, at: Int) -> List[Change] = {
+  let host = option.to_result(list.get(s.given, at), "no such directory")!.host
+  let copy = tree(s.id, at)!
+  let after = engine.tree_list(copy)!
+  let then_ = by_path(kept(part(s.id, at, "here")!)!)
+  let now_ = by_path(engine.tree_list(host)!)
+  let later = by_path(after)
+  var found: List[Change] = []
+  for of in touched(kept(part(s.id, at, "copied")!)!, after) {
+    let why = clash(of, then_, now_, later)
+    match (map.get(now_, of), map.get(later, of)) {
+      (none, none) => (),
+      (some(is), none) => { found = found + [Change { kind: Removed, path: of, entry: is, clash: why }] },
+      (none, some(made)) => { found = found + [Change { kind: Added, path: of, entry: made, clash: why }] },
+      (some(is), some(made)) => {
+        let alike = is.kind == made.kind and is.mode == made.mode and is.target == made.target
+          and (is.kind != "file" or engine.tree_same(path.join(host, of), path.join(copy, of))!)
+        if not alike then { found = found + [Change { kind: Changed, path: of, entry: made, clash: why }] }
+      },
+    }
+  }
+  found
+}
+
+fn letter(kind: Kind) -> String = match kind {
+  Added => "A",
+  Changed => "C",
+  Removed => "D",
+}
+
+// A link may lead only to what is in the directory, seen from where it is.
+fn leads_out(link: engine.Entry) -> Bool = {
+  var depth = list.len(parents(link.path))
+  var out = string.starts_with(link.target, "/")
+  for step in string.split(link.target, "/") {
+    depth = depth + match step {
+      "" | "." => 0,
+      ".." => -1,
+      _ => 1,
+    }
+    if depth < 0 then { out = true }
+  }
+  out
+}
+
+// The changes as steps, in an order in which each can be made: what goes,
+// the deepest first, and then what comes, the directories from the top.
+// `here` is what the directory holds now, to know a path whose kind changes.
+fn steps(found: List[Change], here: Map[String, engine.Entry]) -> List[List[Value]] = {
+  let turned = (c: Change) => match map.get(here, c.path) {
+    some(is) => c.kind == Removed or is.kind != c.entry.kind or c.entry.kind == "link",
+    none => false,
+  }
+  let goes = found |> list.filter(turned) |> list.sort_by((c) => c.path) |> list.reverse
+  let comes = found |> list.filter((c) => c.kind != Removed) |> list.sort_by((c) => c.path)
+  let away = goes |> list.map((c) => [value.string(if is_directory(map.get(here, c.path)) then "remove-directory" else "remove"), value.string(c.path)])
+  let into = comes |> list.map((c) => [
+    value.string(c.entry.kind),
+    value.string(c.path),
+    if c.entry.kind == "link" then value.string(c.entry.target) else value.int(c.entry.mode),
+  ])
+  away + into
+}
+
+// Puts the changes of every directory back. Nothing is changed when one of
+// them cannot be.
+effect fn apply(s: Stage) -> Int = {
+  var plans: List[(Int, String, List[Change])] = []
+  for (at, given) in list.enumerate(s.given) { plans = plans + [(at, given.host, changes(s, at)!)] }
+  let refused = plans |> list.flat_map(((_, host, found)) => found |> list.filter_map((c) =>
+    if c.clash != "" then some("${path.join(host, c.path)}: ${c.clash}")
+    else if c.kind != Removed and c.entry.kind == "link" and leads_out(c.entry) then some("${path.join(host, c.path)}: it is a link that leads out of the directory, to ${c.entry.target}")
+    else none))
+  guard list.is_empty(refused) else err("nothing was applied. These cannot go back as they are:\n${list.join(list.take(refused, 20), "\n")}${if list.len(refused) > 20 then "\nand ${list.len(refused) - 20} more" else ""}\nThe copy is in ${dir(s.id)!}, to take from by hand")!
+  var count = 0
+  for (at, host, found) in plans {
+    if not list.is_empty(found) then {
+      engine.tree_apply(tree(s.id, at)!, host, steps(found, by_path(engine.tree_list(host)!)))!
+    }
+    count = count + list.len(found)
+  }
+  remove(s)!
+  count
+}
+
+local fn entry(at: String, kind: String, mark: String) -> engine.Entry =
+  engine.Entry { path: at, kind: kind, mode: if kind == "directory" then 0o755 else 0o644, mark: mark, target: "" }
+
+test "what was touched is what differs in the copy" {
+  let before = [entry("a", "file", "1"), entry("b", "file", "1"), entry("d", "directory", ""), entry("d/x", "file", "1")]
+  let after = [entry("a", "file", "2"), entry("d", "directory", ""), entry("d/x", "file", "1"), entry("d/y", "file", "1")]
+  assert_eq(touched(before, after), ["a", "b", "d/y"])
+  assert_eq(touched(before, before), [])
+}
+
+test "what was changed here since is not written over" {
+  let was = by_path([entry("a", "file", "1"), entry("d", "directory", ""), entry("d/x", "file", "1")])
+  assert_eq(clash("a", was, was, was), "")
+  assert(clash("a", was, by_path([entry("a", "file", "2")]), was) != "")
+  assert(clash("a", was, by_path([]), was) != "")
+  assert(clash("new", was, map.merge(was, by_path([entry("new", "file", "9")])), was) != "")
+  // A file made in a directory that is gone here, or is something else.
+  assert(clash("d/y", was, by_path([entry("a", "file", "1")]), was) != "")
+  assert(clash("d/y", was, by_path([entry("d", "file", "3")]), was) != "")
+  // A directory the workload removed, and that got a new file here.
+  let newer = map.merge(was, by_path([entry("d/mine", "file", "4")]))
+  assert(clash("d", was, newer, by_path([entry("a", "file", "1")])) != "")
+  assert_eq(clash("d", was, was, by_path([entry("a", "file", "1")])), "")
+}
+
+test "a directory is made before what is in it and emptied before it goes" {
+  let change = (kind: Kind, e: engine.Entry) => Change { kind: kind, path: e.path, entry: e, clash: "" }
+  let here = by_path([entry("old", "directory", ""), entry("old/x", "file", "1"), entry("turns", "directory", ""), entry("turns/y", "file", "1")])
+  let found = [
+    change(Added, entry("new/z", "file", "1")),
+    change(Added, entry("new", "directory", "")),
+    change(Removed, entry("old", "directory", "")),
+    change(Removed, entry("old/x", "file", "1")),
+    change(Changed, entry("turns", "file", "1")),
+    change(Removed, entry("turns/y", "file", "1")),
+  ]
+  let told = steps(found, here) |> list.map((s) => "${value.as_string(list.get(s, 0) ?? value.null())?  ?? ""} ${value.as_string(list.get(s, 1) ?? value.null())? ?? ""}")
+  assert_eq(told, ["remove turns/y", "remove-directory turns", "remove old/x", "remove-directory old", "directory new", "file new/z", "file turns"])
+}
+
+test "a link that leads out of the directory is seen" {
+  let link = (at: String, target: String) => { ...entry(at, "link", "1"), target: target }
+  for (at, target) in [("l", "/etc/passwd"), ("l", "../x"), ("a/l", "../../x"), ("a/l", "b/../../../x")] { assert(leads_out(link(at, target))) }
+  for (at, target) in [("l", "x"), ("a/l", "../x"), ("a/b/l", "../../c/./x")] { assert(not leads_out(link(at, target))) }
+}

@@ -2535,6 +2535,67 @@ def compiled_cache_checks(n, wasm):
     expect("cache: and nothing was kept", not kept.exists() or not any(kept.iterdir()))
 
 
+def staged_checks(n, wasm, work):
+    """A directory given as staged: the workload changes a copy, and the
+    changes wait until they are applied or dropped (ADR-0012)."""
+    base = work / "staged"
+    data = base / "data"
+    data.mkdir(parents=True)
+    (data / "in.txt").write_text("hello")
+    (data / "kept").mkdir()
+    (data / "kept" / "x").write_text("x")
+    before = sorted(str(p.relative_to(data)) for p in data.rglob("*"))
+
+    def waiting(*words):
+        code, out, err = n(*words)
+        found = re.search(r"nautra apply ([0-9a-f]{12})", err)
+        return (code, out, err), found[1] if found else ""
+
+    run = ["run", "-v", f"{data}:/data:staged", wasm("files")]
+    got, stage = waiting(*run)
+    check("staged: a workload writes as with rw", got, 0, out="copied 5 characters", err="1 change waiting")
+    expect("staged: the directory is as it was", sorted(str(p.relative_to(data)) for p in data.rglob("*")) == before)
+    check("staged: the runs whose changes wait are listed", n("diff"), 0, out=stage)
+    check("staged: a run's changes are shown", n("diff", stage), 0, out=f"A {data}/out.txt\n")
+    check("staged: what it shows is found by the start of the id", n("diff", stage[:5]), 0, out="A ")
+    expect("staged: what is kept about it is the user's alone", stat.S_IMODE(os.stat(n.home / "staged" / stage).st_mode) == 0o700)
+    check("staged: changes are applied", n("apply", stage), 0, out="1 change applied")
+    expect("staged: and are in the directory", (data / "out.txt").read_text() == "HELLO" and not (n.home / "staged" / stage).exists())
+    check("staged: applied once", n("apply", stage), 125, err="no changes are waiting")
+
+    check("staged: a run that changes nothing leaves nothing", n(*run), 0, absent="waiting")
+    expect("staged: no copy stays behind", list((n.home / "staged").iterdir()) == [])
+
+    (data / "in.txt").write_text("hello again")
+    got, stage = waiting(*run)
+    check("staged: a changed file is a change", n("diff", stage), 0, out=f"C {data}/out.txt\n")
+    check("staged: changes are dropped", n("discard", stage), 0, out=stage)
+    expect("staged: and the file is as it was", (data / "out.txt").read_text() == "HELLO")
+
+    got, stage = waiting(*run)
+    (data / "out.txt").write_text("mine, since")
+    check("staged: a file changed here since is not written over", n("apply", stage), 125, err="changed here since the run began")
+    expect("staged: and nothing was applied", (data / "out.txt").read_text() == "mine, since")
+    check("staged: the reason is with the change", n("diff", stage), 0, out="(it was changed here since the run began)")
+    n("discard", stage)
+
+    check("staged: :ro and :staged are modes, others are not", n("run", "-v", f"{data}:/data:later", wasm("files")), 125, err="use ro, rw or staged")
+    check("staged: a directory with nautra's own in it is refused", n("run", "-v", f"{n.home.parent}:/data:staged", wasm("files")), 125, err="holds nautra's own directory")
+    expect("staged: and leaves nothing", list((n.home / "staged").iterdir()) == [])
+
+    check("staged: a background run", n("run", "-d", "--name", "later", "-v", f"{data}:/data:staged", wasm("files")), 0)
+    n("wait", "later")
+    check("staged: its changes are found by its name", n("diff", "later"), 0, out=f"C {data}/out.txt\n")
+    check("staged: forgetting the run keeps its changes", n("rm", "later"), 0)
+    code, out, _ = n("diff")
+    stage = next((line.split()[0] for line in out.splitlines()[1:]), "")
+    check("staged: they are applied by its id", n("apply", stage), 0, out="1 change applied")
+    expect("staged: the background run's file is here", (data / "out.txt").read_text() == "HELLO AGAIN")
+
+    (base / "tool.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\nimage = "{wasm("files")}"\ndescription = "x"\nmounts = ["{data}:/data:staged"]\n')
+    check("staged: not for a tool", n("run", "-f", base / "tool.toml"), 125, err="only the workload of a run has staged directories")
+
+
 def docker_line_checks(n, wasm, work):
     """The run line is Docker's where Docker has the word (ADR-0008): its
     spellings are read, an option that asks for what every run here already
@@ -2616,6 +2677,7 @@ def run_checks(n, work):
     check("--help after the image is the workload's own", n("run", wasm("hello"), "--help"), 0, out="hello, --help")
     check("unknown option is refused", n("run", "--frob", wasm("hello")), 125, err="unknown option '--frob'")
     docker_line_checks(Nautra(n.binary, work / "home-docker"), wasm, work)
+    staged_checks(Nautra(n.binary, work / "home-staged"), wasm, work)
     compiled_cache_checks(Nautra(n.binary, work / "home-cache"), wasm)
     check("a port is not published by an image", n("run", "-P", wasm("web")), 125, err="an image exposes no ports to publish; name the port with -p")
     check("missing image is refused", n("run", "nope"), 125, err="no image named nope:latest")

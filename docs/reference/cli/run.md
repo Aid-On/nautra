@@ -13,7 +13,9 @@ Runs a workload: a .wasm file as it is, or an image from the store, pulled
 first when it names a registry and is not stored yet. The workload starts
 with nothing, and each grant opens one thing:
 
-  -v, --volume HOST:GUEST[:ro]   a directory, where the guest sees it
+  -v, --volume HOST:GUEST[:ro|:staged]
+                                 a directory, where the guest sees it. ro: to read only;
+                                 staged: a copy, whose changes wait for nautra apply
   -e, --env NAME=VALUE | NAME    a variable; a bare NAME copies the host's
       --env-file FILE            a variable for each line of FILE: NAME=VALUE or NAME
       --allow-net HOST:PORT      one destination; HOST alone is any port. *:PORT

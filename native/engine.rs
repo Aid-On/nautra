@@ -68,6 +68,8 @@ mod window;
 mod spawn;
 #[path = "engine/tools.rs"]
 mod tools;
+#[path = "engine/trees.rs"]
+mod trees;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
@@ -151,6 +153,12 @@ pub fn nt_write_private(path: &str, text: &str) -> String {
         Ok(()) => String::new(),
         Err(error) => error.to_string(),
     }
+}
+
+/// Copies, lists, compares or changes a directory (`trees.rs`).
+pub fn nt_tree(request_json: &str) -> String {
+    let request = serde_json::from_str(request_json).unwrap_or_default();
+    trees::answer(&request).to_string()
 }
 
 pub fn nt_machine(_: &str) -> String {

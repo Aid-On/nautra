@@ -214,7 +214,7 @@ test "what an image wants and was not given is named as an option" {
   let c = { ...empty(), wants: Wants { mounts: ["/data", "/cache"], net: ["api.example.com:443", "db:5432"], env: ["TOKEN"], ports: some(["6379", "7000"]) } }
   let g = {
     ...grants.nothing(),
-    mounts: [grants.Mount { host: ".", guest: "/data", readonly: false }],
+    mounts: [grants.Mount { host: ".", guest: "/data", readonly: false, staged: false }],
     net: [grants.NetRule { host: grants.PUBLIC, port: 443 }],
   }
   assert_eq(ungranted(c, g), ["-v <dir>:/cache", "--allow-net db:5432", "-e TOKEN", "-p 6379:6379", "-p 7000:7000"])
