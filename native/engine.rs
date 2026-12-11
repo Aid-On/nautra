@@ -420,6 +420,9 @@ fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
     if request["linux"]["unpack"].is_array() {
         return linux::unpack(request).unwrap_or_else(refused);
     }
+    if request["linux"]["make_ready"].is_string() {
+        return linux::make_ready(request, &Limits::of(request)).unwrap_or_else(refused);
+    }
     let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
     let (audit, tools) = match prepared {
         Ok(prepared) => prepared,

@@ -96,13 +96,21 @@ pub(super) fn run(request: &Value, limits: &Limits, outbound: Outbound, streams:
     })
 }
 
+/// What a guest is made of. One goes on only from a guest made of the same.
+fn machine(disk: &str, limits: &Limits) -> [String; 7] {
+    let memory = if limits.memory_bytes == 0 { DEFAULT_MEMORY_MIB } else { limits.memory_bytes.div_ceil(1 << 20) };
+    ["--distro", "none", "--disk-snapshot", "--mem", &memory.to_string(), "--disk", disk].map(str::to_owned)
+}
+
 fn arguments(request: &Value, limits: &Limits) -> Result<(Vec<String>, Vec<Value>), String> {
     let linux = &request["linux"];
     let disk = request["path"].as_str().unwrap_or("");
     let helper = linux["helper"].as_str().unwrap_or("");
-    let memory = if limits.memory_bytes == 0 { DEFAULT_MEMORY_MIB } else { limits.memory_bytes.div_ceil(1 << 20) };
-    let mut args: Vec<String> = ["pipe", "--distro", "none", "--disk-snapshot"].map(str::to_owned).into();
-    args.extend(["--mem".to_owned(), memory.to_string(), "--disk".to_owned(), disk.to_owned()]);
+    let mut args = vec!["pipe".to_owned()];
+    args.extend(machine(disk, limits));
+    if let Some(ready) = linux["ready"].as_str().filter(|ready| !ready.is_empty()) {
+        args.extend(["--from".to_owned(), ready.to_owned()]);
+    }
     args.extend(["-m".to_owned(), format!("{helper}:/nautra/bin:ro")]);
     let mut mounts = Vec::new();
     for (at, mount) in request["mounts"].as_array().into_iter().flatten().enumerate() {
@@ -140,6 +148,20 @@ pub(super) fn unpack(request: &Value) -> Result<Value, String> {
     }
     let said = String::from_utf8_lossy(&ended.stderr);
     Err(said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("the guest ended without saying why").to_owned())
+}
+
+/// Boots a guest with a disk and writes it, as it then is, to a file. Nothing
+/// of a run is given to it: no directory, no name, no value.
+pub(super) fn make_ready(request: &Value, limits: &Limits) -> Result<Value, String> {
+    let linux = &request["linux"];
+    let runner = linux["runner"].as_str().unwrap_or("");
+    let mut command = std::process::Command::new(runner);
+    command.arg("checkpoint").args(machine(request["path"].as_str().unwrap_or(""), limits)).args(["--output", linux["make_ready"].as_str().unwrap_or("")]);
+    let ended = command.env_clear().envs(passed_on()).stdin(Stdio::null()).output().map_err(|error| format!("cannot start nautra-linux ({runner}): {error}"))?;
+    if ended.status.success() {
+        return Ok(json!({ "exit_code": 0 }));
+    }
+    Err(String::from_utf8_lossy(&ended.stderr).trim().to_owned())
 }
 
 async fn supervise(request: &Value, limits: &Limits, outbound: Outbound, streams: Option<&Streams>) -> Result<Value, String> {

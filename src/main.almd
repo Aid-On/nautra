@@ -289,10 +289,12 @@ local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   let (secrets, auths) = credentials(line, true)!
   let runner = linux.runner(line.quiet)!
   let (disk, launch) = locate_linux(line, runner)!
+  let ready = linux.ready(disk, runner, line.grants.memory_bytes)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
   value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
     ("runner", value.string(runner.program)),
     ("helper", value.string(runner.helper)),
+    ("ready", value.string(ready)),
     ("user", value.string(launch.user)),
     ("workdir", value.string(launch.workdir)),
     ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),

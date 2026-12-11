@@ -19,18 +19,23 @@ let ARCHITECTURE = "arm64"
 
 type Launch = { args: List[String], env: List[image.EnvVar], user: String, workdir: String }
 
-type Runner = { program: String, helper: String }
+// `id` tells one program that boots the kernel from another.
+type Runner = { program: String, id: String, helper: String }
 
 // The two programs, each from where its variable says, or else fetched.
-effect fn runner(quiet: Bool) -> Runner = Runner {
-  program: match env.get("NAUTRA_LINUX_RUNNER") {
-    some(at) if at != "" => at,
-    _ => parts.at_hand(parts.runner_for(engine.machine())!, quiet)!,
-  },
-  helper: match env.get("NAUTRA_LINUX_HELPER") {
+effect fn runner(quiet: Bool) -> Runner = {
+  let (program, id) = match env.get("NAUTRA_LINUX_RUNNER") {
+    some(at) if at != "" => (at, string.strip_prefix(store.digest_of(fs.read_bytes(at)!), "sha256:") ?? ""),
+    _ => {
+      let part = parts.runner_for(engine.machine())!
+      (parts.at_hand(part, quiet)!, part.sha256)
+    },
+  }
+  let helper = match env.get("NAUTRA_LINUX_HELPER") {
     some(dir) if dir != "" => dir,
     _ => path.dirname(parts.at_hand(parts.GUEST, quiet)!),
-  },
+  }
+  Runner { program: program, id: string.take(id, 16), helper: helper }
 }
 
 local fn texts(config: Value, key: String) -> List[String] =
@@ -142,6 +147,38 @@ local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: S
   ])
   let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
   guard outcome.exit_code == 0 else err(outcome.error)!
+}
+
+local let READY = ".ready"
+
+local fn ready_name(disk: String, r: Runner, memory_bytes: Int) -> String = "${disk}.${r.id}-${memory_bytes}${READY}"
+
+// The guest that the runs of an image go on from: booted, with the image's
+// disk attached, before anything of a run is in it. It is made the first time
+// and kept beside the disk. A disk somebody else made may change, so a run of
+// one boots, as does one whose ready guest cannot be kept.
+effect fn ready(disk: String, r: Runner, memory_bytes: Int) -> String =
+  if path.dirname(disk) != disks()! then "" else {
+    let kept = ready_name(disk, r, memory_bytes)
+    if fs.is_file(kept) then kept else {
+      let asked = value.object([("runner", value.string(r.program)), ("make_ready", value.string(kept))])
+      let made: Result[engine.Outcome, String] = engine.run(value.object([("path", value.string(disk)), ("memory_bytes", value.int(memory_bytes)), ("linux", asked)]))
+      for name in outdated(fs.list_dir(disks()!) ?? [], path.basename(disk), r) {
+        let _ = fs.remove(path.join(disks()!, name))
+      }
+      if result.is_ok(made) and fs.is_file(kept) then kept else ""
+    }
+  }
+
+// The ready guests of a disk that another program booted.
+local fn outdated(names: List[String], disk: String, r: Runner) -> List[String] =
+  names |> list.filter((name) => string.starts_with(name, "${disk}.") and string.ends_with(name, READY) and not string.starts_with(name, "${disk}.${r.id}-"))
+
+test "a ready guest is for one disk, one program and one size of memory" {
+  let now = Runner { program: "/p", id: "b1", helper: "/h" }
+  assert_eq(ready_name("/c/a.disk", now, 0), "/c/a.disk.b1-0.ready")
+  let names = ["a.disk", "a.disk.b1-0.ready", "a.disk.a0-0.ready", "a.disk.a0-1.ready", "a.disk.tmp-12", "b.disk.a0-0.ready"]
+  assert_eq(outdated(names, "a.disk", now), ["a.disk.a0-0.ready", "a.disk.a0-1.ready"])
 }
 
 local fn built(architecture: String, config: List[(String, Value)]) -> Value =
