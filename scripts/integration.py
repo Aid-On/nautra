@@ -2560,7 +2560,7 @@ def staged_checks(n, wasm, work):
     check("staged: what it shows is found by the start of the id", n("diff", stage[:5]), 0, out="A ")
     expect("staged: what is kept about it is the user's alone", stat.S_IMODE(os.stat(n.home / "staged" / stage).st_mode) == 0o700)
     check("staged: changes are applied", n("apply", stage), 0, out="1 change applied")
-    expect("staged: and are in the directory", (data / "out.txt").read_text() == "hello" and not (n.home / "staged" / stage).exists())
+    expect("staged: and are in the directory", (data / "out.txt").read_text() == "HELLO" and not (n.home / "staged" / stage).exists())
     check("staged: applied once", n("apply", stage), 125, err="no changes are waiting")
 
     check("staged: a run that changes nothing leaves nothing", n(*run), 0, absent="waiting")
@@ -2570,7 +2570,7 @@ def staged_checks(n, wasm, work):
     got, stage = waiting(*run)
     check("staged: a changed file is a change", n("diff", stage), 0, out=f"C {data}/out.txt\n")
     check("staged: changes are dropped", n("discard", stage), 0, out=stage)
-    expect("staged: and the file is as it was", (data / "out.txt").read_text() == "hello")
+    expect("staged: and the file is as it was", (data / "out.txt").read_text() == "HELLO")
 
     got, stage = waiting(*run)
     (data / "out.txt").write_text("mine, since")
@@ -2590,7 +2590,7 @@ def staged_checks(n, wasm, work):
     code, out, _ = n("diff")
     stage = next((line.split()[0] for line in out.splitlines()[1:]), "")
     check("staged: they are applied by its id", n("apply", stage), 0, out="1 change applied")
-    expect("staged: the background run's file is here", (data / "out.txt").read_text() == "hello again")
+    expect("staged: the background run's file is here", (data / "out.txt").read_text() == "HELLO AGAIN")
 
     (base / "tool.toml").write_text(f'[agent]\nimage = "{wasm("toolcall")}"\n[tools.t]\nimage = "{wasm("files")}"\ndescription = "x"\nmounts = ["{data}:/data:staged"]\n')
     check("staged: not for a tool", n("run", "-f", base / "tool.toml"), 125, err="only the workload of a run has staged directories")
