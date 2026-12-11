@@ -255,6 +255,18 @@ mod tests {
         fs::remove_dir_all(place).unwrap();
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_copies_a_directory_at_once() {
+        let place = place("clone");
+        fs::create_dir_all(place.join("from/d")).unwrap();
+        fs::write(place.join("from/d/x"), "x").unwrap();
+        clone(&place.join("from"), &place.join("to")).unwrap();
+        fs::write(place.join("to/d/x"), "written").unwrap();
+        assert_eq!(fs::read_to_string(place.join("from/d/x")).unwrap(), "x");
+        fs::remove_dir_all(place).unwrap();
+    }
+
     #[test]
     fn a_written_file_has_another_mark_even_with_its_old_time() {
         let place = place("mark");
