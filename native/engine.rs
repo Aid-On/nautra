@@ -843,12 +843,27 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
     let linker = module_linker(engine)?;
     wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
+        huge_pages(&instance, &mut store);
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
         Ok(deadline.hold(start.call_async(&mut store, ())).await)
     })
 }
+
+#[cfg(target_os = "linux")]
+fn huge_pages(instance: &wasmtime::Instance, store: &mut Store<ModuleCtx>) {
+    if std::env::var_os("NAUTRA_NO_HUGE_PAGES").is_some() {
+        return;
+    }
+    if let Some(memory) = instance.get_memory(&mut *store, "memory") {
+        let base = memory.data_ptr(&*store);
+        unsafe { libc::madvise(base.cast(), 4 << 30, libc::MADV_HUGEPAGE) };
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn huge_pages(_instance: &wasmtime::Instance, _store: &mut Store<ModuleCtx>) {}
 
 /// WASI preview 1, for a core module.
 fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
