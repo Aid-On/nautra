@@ -53,9 +53,12 @@ These keys are the same in `[agent]`, in a tool and in a check that names an
 | `env` | list of `"NAME=VALUE"` or `"NAME"` | `-e` |
 | `secrets` | list of `"NAME@HOST"` | `--secret` |
 | `auth` | list of `"SCHEME@HOST[,KEY=VALUE]"` | `--auth` |
+| `only` | list of `"METHOD HOST/PATH [max=N]"` | `--only` |
 | `timeout` | string, such as `"30s"` | `--timeout` |
 | `memory` | string, such as `"64m"` | `-m` |
 | `fuel` | whole number above zero | `--fuel` |
+| `linux` | `true` or `false` | `--linux`: `image` is a [Linux image](../manuals/linux-images.md) |
+| `warm` | `true` or `false` | `--warm`, with `linux`: the program is [started beforehand](../manuals/linux-images.md#a-program-that-is-started-beforehand) |
 
 An entry has only its own grants. A tool gets nothing of the agent's, and
 the agent nothing of a tool's.
@@ -91,6 +94,7 @@ stdin, and its stdout is the result.
 | Key | | |
 |---|---|---|
 | `image` | required | |
+| `args` | list of strings | its arguments; for a Linux image, the command to run |
 | `description` | string | what the model is told the tool does |
 | `input` | a JSON Schema object | what the arguments must look like; any object when absent |
 | `max_calls` | whole number above zero | a ceiling on calls to this tool |
@@ -131,6 +135,7 @@ whose output is the reason.
 | Key | | |
 |---|---|---|
 | `image` or `command` | exactly one | |
+| `args` | list of strings | an image's arguments, as for a tool |
 | `before` | list of tool names, or `["*"]` | consulted before each call to these tools |
 | `finish` | `true` or `false` | must accept the work when the workload ends with exit code 0 |
 | the grants, or a native command's keys | | above |

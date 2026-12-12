@@ -164,7 +164,7 @@ local fn admitted(rules: List[grants.NetRule], place: grants.NetRule) -> Bool =
 local fn spelled_rule(rule: grants.NetRule) -> String =
   if rule.port == 0 then rule.host else if string.contains(rule.host, ":") then "[${rule.host}]:${rule.port}" else "${rule.host}:${rule.port}"
 
-local fn spelled_mount(m: grants.Mount) -> String = "-v ${m.host}:${m.guest}${if m.readonly then ":ro" else ""}"
+local fn spelled_mount(m: grants.Mount) -> String = "-v ${m.host}:${m.guest}${if m.readonly then ":ro" else if m.staged then ":staged" else ""}"
 
 // Compares a run's grants with a declaration. `image_env` names the
 // variables the image sets itself, which give a declared name without being
@@ -318,7 +318,7 @@ test "imports the declaration has no kind for set it aside" {
 test "a run granted exactly what is declared has nothing to report" {
   let g = {
     ...grants.nothing(),
-    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true }],
+    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true, staged: false }],
     net: [grants.NetRule { host: "api.example.com", port: 443 }],
     env: [grants.EnvGrant { name: "GREETING", value: some("hi") }],
   }
@@ -328,7 +328,7 @@ test "a run granted exactly what is declared has nothing to report" {
 test "a grant past the declaration is wider, each as its option" {
   let g = {
     ...grants.nothing(),
-    mounts: [grants.Mount { host: ".", guest: "/", readonly: true }, grants.Mount { host: "./d", guest: "/data", readonly: false }],
+    mounts: [grants.Mount { host: ".", guest: "/", readonly: true, staged: false }, grants.Mount { host: "./d", guest: "/data", readonly: false, staged: false }],
     net: [grants.NetRule { host: grants.PUBLIC, port: 0 }, grants.NetRule { host: "API.example.com", port: 443 }, grants.NetRule { host: "api.example.com", port: 0 }, grants.NetRule { host: grants.PUBLIC, port: 443 }],
     env: [grants.EnvGrant { name: "GREETING", value: none }, grants.EnvGrant { name: "HOME", value: none }],
     stdin: true,
@@ -347,7 +347,7 @@ test "a declared place no grant reaches is named" {
 test "a secret's and an authenticated destination's hosts are network grants" {
   let g = {
     ...grants.nothing(),
-    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true }],
+    mounts: [grants.Mount { host: "./d", guest: "/data", readonly: true, staged: false }],
     env: [grants.EnvGrant { name: "GREETING", value: none }],
     secrets: [grants.SecretGrant { name: "KEY", hosts: [grants.NetRule { host: "api.example.com", port: 443 }, grants.NetRule { host: "other.example", port: 443 }] }],
   }
@@ -359,7 +359,7 @@ test "a secret's and an authenticated destination's hosts are network grants" {
 test "every place is written as *" {
   let d = sample()
   let open = { ...d, program: { ...d.program, fs_read: ["*"], net: ["*"], env: ["*"] } }
-  let g = { ...grants.nothing(), mounts: [grants.Mount { host: ".", guest: "/", readonly: true }], net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "ANY", value: none }] }
+  let g = { ...grants.nothing(), mounts: [grants.Mount { host: ".", guest: "/", readonly: true, staged: false }], net: [grants.NetRule { host: grants.PUBLIC, port: 0 }], env: [grants.EnvGrant { name: "ANY", value: none }] }
   assert_eq(compare(open, g, []), Comparison { wider: [], ungranted: [] })
 }
 

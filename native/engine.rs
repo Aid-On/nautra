@@ -40,22 +40,34 @@ mod compiled;
 mod files;
 #[path = "engine/scrub.rs"]
 mod scrub;
+#[path = "engine/basic.rs"]
+mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
+#[path = "engine/linux.rs"]
+mod linux;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
 mod native;
+#[path = "engine/pipes.rs"]
+mod pipes;
 #[path = "engine/ports.rs"]
 mod ports;
+#[path = "engine/only.rs"]
+mod only;
 #[path = "engine/outbound.rs"]
 mod outbound;
 #[path = "engine/resolve.rs"]
 mod resolve;
 #[path = "engine/serve.rs"]
 mod serve;
+#[path = "engine/window.rs"]
+mod window;
 #[path = "engine/tools.rs"]
 mod tools;
+#[path = "engine/trees.rs"]
+mod trees;
 
 pub use init::nt_init;
 pub use serve::nt_serve;
@@ -117,6 +129,36 @@ pub fn nt_run(request_json: &str) -> String {
         Err(error) => refused(format!("malformed run request: {error}")),
     };
     outcome.to_string()
+}
+
+/// Copies, lists, compares or changes a directory (`trees.rs`).
+pub fn nt_tree(request_json: &str) -> String {
+    let request = serde_json::from_str(request_json).unwrap_or_default();
+    trees::answer(&request).to_string()
+}
+
+pub fn nt_linux_id(_: &str) -> String {
+    linux::linux_id()
+}
+
+pub fn nt_machine(_: &str) -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// Makes a file a program of the user's alone. The empty string when it is
+/// one, else what went wrong.
+pub fn nt_make_program(path: &str) -> String {
+    #[cfg(unix)]
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    #[cfg(unix)]
+    return std::fs::set_permissions(path, permissions).err().map_or_else(String::new, |error| error.to_string());
+    #[cfg(not(unix))]
+    format!("{path} cannot be made a program on this system")
+}
+
+/// A file's SHA-256 in hexadecimal, or nothing when it cannot be read.
+pub fn nt_file_sha256(path: &str) -> String {
+    std::fs::read(path).map_or_else(|_| String::new(), |data| ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// A component is a core module with one more layer; the header tells them
@@ -279,6 +321,12 @@ fn run_captured(request: &Value, stdin: Vec<u8>) -> Captured {
     if native::is_native(request) {
         return native::run_native(request, stdin);
     }
+    if request["linux"].is_object() {
+        let streams = linux::Streams::of(stdin);
+        let report = run_linux(request, Some(&streams));
+        let (stdout, stderr) = streams.written();
+        return Captured { exit_code: report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED), error: report["error"].as_str().unwrap_or("").to_owned(), stdout, stderr };
+    }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
     let report = run_with(request, Some(&capture));
     captured(&report, &capture)
@@ -296,6 +344,9 @@ fn captured(report: &Value, capture: &Capture) -> Captured {
 
 fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let Some(path) = request["path"].as_str() else { return refused("run request has no path".into()) };
+    if request["linux"].is_object() {
+        return run_linux(request, None);
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return refused(format!("cannot read {path}: {error}")),
@@ -336,14 +387,34 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
             return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}") });
         }
     }
-    // A guest saying it is done is a claim; the finish checks are what
-    // accept it.
+    accepted(report, tools)
+}
+
+/// A guest saying it is done is a claim; the finish checks are what accept
+/// it.
+fn accepted(report: Value, tools: Option<Arc<Tools>>) -> Value {
     if let Some(tools) = tools.filter(|tools| report["exit_code"] == json!(0) && tools.has_finish_checks()) {
         if let Err(objection) = tools.accept_finish() {
             return json!({ "exit_code": EXIT_NOT_ACCEPTED, "error": format!("the run ended, but its work is not accepted: {objection}") });
         }
     }
     report
+}
+
+fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
+    if request["linux"]["unpack"].is_array() {
+        return linux::unpack(request).unwrap_or_else(refused);
+    }
+    if request["linux"]["make_ready"].is_string() {
+        return linux::make_ready(request, &Limits::of(request)).unwrap_or_else(refused);
+    }
+    let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
+    let (audit, tools) = match prepared {
+        Ok(prepared) => prepared,
+        Err(reason) => return refused(reason),
+    };
+    let report = linux::run(request, &Limits::of(request), Outbound::of(request, audit, tools.clone(), None), streams).unwrap_or_else(refused);
+    accepted(report, tools)
 }
 
 /// Fuel and epoch checks cost time in every loop, so each is compiled in only

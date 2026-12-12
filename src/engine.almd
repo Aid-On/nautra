@@ -19,6 +19,21 @@ fn nt_serve(request_json: String) -> String
 @extern(rs, "engine", "nt_init")
 fn nt_init(request: String) -> String
 
+@extern(rs, "engine", "nt_machine")
+fn nt_machine(request: String) -> String
+
+@extern(rs, "engine", "nt_linux_id")
+fn nt_linux_id(request: String) -> String
+
+@extern(rs, "engine", "nt_make_program")
+fn nt_make_program(path: String) -> String
+
+@extern(rs, "engine", "nt_file_sha256")
+fn nt_file_sha256(path: String) -> String
+
+@extern(rs, "engine", "nt_tree")
+fn nt_tree(request: String) -> String
+
 // Appends to a file nautra writes about a run (an audit record): made
 // readable by the user alone, and never written through a link.
 effect fn append_private(path: String, text: String) -> Unit = fs.append_text_private(path, text)!
@@ -36,6 +51,69 @@ effect fn write_private(path: String, text: String) -> Unit = {
     let _ = fs.remove(scratch)
     e
   })!
+}
+
+// The system and processor nautra was built for, such as `linux-x86_64`.
+fn machine() -> String = nt_machine("")
+
+effect fn linux_id() -> String = nt_linux_id("")
+
+// The SHA-256 of a file that may be large and is hashed at each run, in
+// hexadecimal. Nothing when it cannot be read.
+effect fn file_sha256(path: String) -> String = nt_file_sha256(path)
+
+// Lets a file be started as a program, by the user alone.
+effect fn make_program(path: String) -> Unit = {
+  let said = nt_make_program(path)
+  guard said == "" else err(said)!
+}
+
+// What is at one path of a directory: "file", "directory" or "link". `mark`
+// is another one after anything wrote to a file.
+type Entry = { path: String, kind: String, mode: Int, mark: String, target: String }
+
+local effect fn tree(what: String, fields: List[(String, Value)]) -> Value = {
+  let doc = json.parse(nt_tree(json.stringify(value.object([("do", value.string(what))] + fields))))!
+  match value.get_string(doc, "error") {
+    some(said) => err(said)!,
+    none => value.get(doc, "ok") ?? value.null(),
+  }
+}
+
+fn entries_value(entries: List[Entry]) -> Value = value.array(entries |> list.map((e) =>
+  value.array([value.string(e.path), value.string(e.kind), value.int(e.mode), value.string(e.mark), value.string(e.target)])))
+
+fn entries_in(told: Value) -> List[Entry]! = {
+  let rows = value.as_array(told)!
+  rows |> list.map((row) => match value.as_array(row)! {
+    [at, kind, mode, mark, target] => Entry { path: value.as_string(at)!, kind: value.as_string(kind)!, mode: value.as_int(mode)!, mark: value.as_string(mark)!, target: value.as_string(target)! },
+    _ => err("not a list of what a directory holds")!,
+  })!
+}
+
+// A path with no link in it.
+effect fn real_path(text: String) -> String = value.as_string(tree("real", [("from", value.string(text))])!)!
+
+// Makes a directory of the user's alone, and the ones it is in.
+effect fn make_private_dir(dir: String) -> Unit = {
+  let _ = tree("make", [("from", value.string(dir))])!
+}
+
+// Copies a directory to where nothing is, links as links.
+effect fn tree_copy(from: String, to: String) -> Unit = {
+  let _ = tree("copy", [("from", value.string(from)), ("to", value.string(to))])!
+}
+
+// Everything in a directory, whatever is linked from it left out.
+effect fn tree_list(dir: String) -> List[Entry] = entries_in(tree("list", [("from", value.string(dir))])!)!
+
+// Whether two files hold the same bytes.
+effect fn tree_same(one: String, other: String) -> Bool =
+  value.as_bool(tree("same", [("from", value.string(one)), ("to", value.string(other))])!)!
+
+// Makes changes in `to`, each a step of staged.almd, with files from `from`.
+effect fn tree_apply(from: String, to: String, steps: List[List[Value]]) -> Unit = {
+  let _ = tree("apply", [("from", value.string(from)), ("to", value.string(to)), ("changes", value.array(steps |> list.map(value.array)))])!
 }
 
 // What a .wasm file is, which names it imports and exports, and the text of
@@ -205,6 +283,13 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
   value.object([
     ("secrets", value.array(secrets |> list.map(secret_value))),
     ("auth", value.array(auths |> list.map(auth_value))),
+    ("only", value.array(g.only |> list.map((rule) => value.object([
+      ("methods", value.array(rule.methods |> list.map(value.string))),
+      ("host", value.string(rule.host.host)),
+      ("port", value.int(rule.host.port)),
+      ("path", value.string(rule.path)),
+      ("max", value.int(rule.max)),
+    ])))),
     ("audit", value.string(g.audit)),
     ("path", value.string(path)),
     ("args", value.array(argv |> list.map(value.string))),

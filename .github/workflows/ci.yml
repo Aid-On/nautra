@@ -105,6 +105,72 @@ jobs:
       - name: Platform example images
         run: bash scripts/check-example-images.sh
 
+  # A Linux image under the same grants, attacked from inside (ADR-0010).
+  linux-guest:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: What a request may be, decided
+        run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
+      - run: bash scripts/install-almide.sh
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - run: bash scripts/build-linux-guest.sh
+      - run: python3 scripts/linux_guest.py target/nautra
+      - name: The same with the key put in the guest has to fail
+        run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
+
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: cd kernel && ../.tools/almide/almide test
+      - run: cd kernel && ../.tools/almide/almide build src/main.almd -o ../target/nautra-kernel
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - run: bash scripts/build-linux-guest.sh
+      - name: The same commands on unkernel's kernel and on nautra's
+        run: python3 scripts/kernel_oracle.py target/nautra target/nautra-kernel
+
+  kernel-cpu:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: cd kernel && ../.tools/almide/almide build src/cpucheck.almd -o ../target/cpucheck
+      - run: cc -O1 -o target/native kernel/check/native.c
+      - run: bash kernel/check/binaries.sh target/bin
+      - name: Each instruction of busybox, musl, OpenSSL and Python, on the processor and on nautra's
+        run: python3 kernel/check/cpu.py target/native target/cpucheck target/bin/bin/busybox.static target/bin/py/ld-musl-aarch64.so.1 target/bin/py/libcrypto.so.3 target/bin/py/libpython3.13.so.1.0 target/bin/py/lib-dynload/*.so
+
+  # The parts of the engine that ask macOS for something Linux has not.
+  macos-engine:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
+
   # The host self-check says the same on both architectures.
   host-check-same:
     needs: linux

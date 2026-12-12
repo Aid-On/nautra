@@ -11,6 +11,8 @@ grants, and nothing else.
 | `NAUTRA_HOME` | where nautra keeps everything: images, background runs, logins. `~/.nautra` unless set |
 | `NAUTRA_USERNAME`, `NAUTRA_PASSWORD` | a registry login for this one command. When both are set they are used in place of a login `nautra login` stored. `nautra login` also reads them, in place of `-u` and `--password-stdin` |
 | `NAUTRA_NO_CACHE` | `1` keeps no guest's compiled code and loads none: every run compiles its guest ([ADR-0009](../adr/0009-compiled-code-kept.md)) |
+| `NAUTRA_LINUX_PARTS` | for `--linux`: another place to fetch `nautra-guest` from. It must be the same file |
+| `NAUTRA_LINUX_HELPER` | for `--linux`: a directory with `nautra-guest` of your own, used unchecked in place of the fetched one |
 | `SOURCE_DATE_EPOCH` | for `nautra build`: the moment recorded in the image, in seconds, in place of now, so that the same inputs build the same digest |
 | `HOME` | where `~/.nautra` is, when `NAUTRA_HOME` is not set |
 
@@ -48,6 +50,8 @@ Everything is under `NAUTRA_HOME`.
 │       ├── log                  its stdout and stderr
 │       └── exit                 its exit code, once it has ended by itself
 ├── cache/compiled/              guests' compiled code, yours alone (0700)
+├── cache/linux/                 the disk of each Linux image run with --linux, and a guest booted with it
+├── cache/parts/                 nautra-guest, checked at each run
 └── auth.json                    registry logins, readable by you alone
 ```
 

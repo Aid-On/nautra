@@ -242,7 +242,7 @@ pub(super) async fn send(
         let config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|error| Error::Tls(io::Error::other(error)))?
-            .with_root_certificates(rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.into() })
+            .with_root_certificates(roots())
             .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
         Box::new(connector.connect(name, stream).await.map_err(Error::Tls)?)
@@ -293,6 +293,18 @@ pub(super) async fn send(
         conn.await.map_err(|error| if error.is_timeout() { Error::HttpResponseTimeout } else { error.into() })
     };
     Ok(((response, Box::new(io)), addr))
+}
+
+/// The authorities a destination's certificate is checked against.
+/// `NAUTRA_TEST_ROOT`, a PEM file, adds one so that the integration suite can
+/// serve HTTPS itself; like `NAUTRA_TEST_RESOLVE`, it is not a setting.
+fn roots() -> rustls::RootCertStore {
+    use rustls::pki_types::pem::PemObject;
+    let mut roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.into() };
+    if let Some(added) = std::env::var_os("NAUTRA_TEST_ROOT").and_then(|path| rustls::pki_types::CertificateDer::from_pem_file(path).ok()) {
+        let _ = roots.add(added);
+    }
+    roots
 }
 
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Sync + Unpin + 'static {}
