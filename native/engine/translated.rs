@@ -170,7 +170,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     private_dir(dir);
                 }
                 let began = std::time::Instant::now();
-                let made = super::compiled::code::<Module>(kept.as_deref(), &engine, &wasm).map_err(|error| error.to_string());
+                let made = super::compiled::code::<super::compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
                 SPENT.fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
                 LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let _ = sent.send(made);

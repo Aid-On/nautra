@@ -46,6 +46,24 @@ impl Code for Module {
     }
 }
 
+/// A module small enough to read whole: loaded from memory, so that no file
+/// stays open for as long as it lives, as thousands of them do.
+pub(super) struct Small(pub(super) Module);
+
+impl Code for Small {
+    const KIND: &'static str = "module";
+    fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+        Module::from_binary(engine, bytes).map(Small)
+    }
+    fn serialize(&self) -> wasmtime::Result<Vec<u8>> {
+        self.0.serialize()
+    }
+    unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
+        let bytes = fs::read(file)?;
+        unsafe { Module::deserialize(engine, bytes) }.map(Small)
+    }
+}
+
 impl Code for Component {
     const KIND: &'static str = "component";
     fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
