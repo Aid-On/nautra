@@ -4,7 +4,7 @@ import self.wasm
 
 type Built = { body: Bytes, starts: List[Int], spans: List[(Int, Int)], lo: Int, hi: Int, count: Int }
 
-type Piece = { head: Int, code: Bytes, stub: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
+type Piece = { head: Int, code: Bytes, used: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
 
 fn l_mb() -> Int = 0
 fn l_msize() -> Int = 1
@@ -111,9 +111,11 @@ fn mark(mut out: Bytes, pc: Int, j: Int) -> Unit = {
   s(out, l_xj())
 }
 
+fn exit_depth(st: Bytes) -> Int = bytes.get_u8(st, 40) ?? 0
+
 fn leave(mut out: Bytes, mut st: Bytes, pc: Int, j: Int) -> Unit = {
   mark(out, pc, j)
-  wasm.br(out, 0)
+  wasm.br(out, exit_depth(st))
 }
 
 fn within(mut out: Bytes, mut st: Bytes, n: Int, here: Int, j: Int) -> Unit = {
@@ -125,19 +127,7 @@ fn within(mut out: Bytes, mut st: Bytes, n: Int, here: Int, j: Int) -> Unit = {
   k(out, n)
   o(out, 125)
   o(out, 86)
-  wasm.br_if(out, 0)
-}
-
-fn stub(mut out: Bytes, st: Bytes) -> Unit = {
-  o(out, 11)
-  flush(out, st)
-  g(out, l_rb())
-  g(out, l_xp())
-  wasm.access(out, 55, 3, 256)
-  g(out, l_done())
-  g(out, l_xj())
-  o(out, 124)
-  o(out, 15)
+  wasm.br_if(out, exit_depth(st))
 }
 
 fn ea(mut out: Bytes) -> Unit = {
@@ -1427,7 +1417,7 @@ fn readable(m: Bytes, pc: Int) -> Bool = pc >= 4096 and pc <= bytes.len(m) - 4 a
 fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes, mut st: Bytes) -> Piece = {
   if not readable(m, pc) then {
     leave(out, st, pc, j)
-    { head: head, code: out, stub: bytes.new(), len: j, tail: false, next: [], end: pc }
+    { head: head, code: out, used: bytes.new(), len: j, tail: false, next: [], end: pc }
   } else {
     let i = bytes.get_u32_le(m, pc) ?? 0
     var piece = bytes.new()
@@ -1436,46 +1426,26 @@ fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes, mut st: Bytes) -> 
     if kind == 0 then {
       bytes.copy_from(st, before, 0, 0, bytes.len(st))
       leave(out, st, pc, j)
-      { head: head, code: out, stub: bytes.new(), len: j, tail: false, next: [], end: pc }
+      { head: head, code: out, used: bytes.new(), len: j, tail: false, next: [], end: pc }
     } else {
       bytes.append_bytes(out, piece)
       if kind == 1 then {
         if j + 1 >= longest_block() then {
           k(out, pc + 4)
-          flush(out, st)
-          { head: head, code: out, stub: bytes.new(), len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
+          { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
         } else grow(m, head, pc + 4, j + 1, out, st)
       }
-      else if kind == 2 then {
-        flush(out, st)
-        { head: head, code: out, stub: bytes.new(), len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
-      }
-      else { head: head, code: out, stub: bytes.new(), len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
+      else if kind == 2 then { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
+      else { head: head, code: out, used: bytes.new(), len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
     }
   }
 }
 
-fn block(m: Bytes, head: Int) -> Option[Piece] = {
-  var first = bytes.new()
-  var seen = bytes.zeros(33)
-  let trial = grow(m, head, head, 0, first, seen)
-  if trial.len == 0 then none
-  else {
-    let written = list.range(0, 33) |> list.filter((n) => (bytes.get_u8(seen, n) ?? 0) == 3)
-    var out = bytes.new()
-    var st = bytes.zeros(33)
-    o(out, 2)
-    o(out, 64)
-    for n in written {
-      regload(out, home(n))
-      s(out, l_cache(n))
-      bytes.put_u8(st, n, 1)
-    }
-    let p = grow(m, head, head, 0, out, st)
-    var tail = bytes.new()
-    stub(tail, st)
-    some({ ...p, stub: tail })
-  }
+fn block(m: Bytes, head: Int, preset: Bytes) -> Option[Piece] = {
+  var out = bytes.new()
+  var st = bytes.slice(preset, 0, bytes.len(preset))
+  let p = grow(m, head, head, 0, out, st)
+  if p.len == 0 then none else some({ ...p, used: st })
 }
 
 fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
@@ -1487,7 +1457,7 @@ fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue:
     [] => found,
     [h, ..rest] => {
       if list.contains(seen, h) or not readable(m, h) or int.abs(h - start) >= reach() or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, found)
-      else match block(m, h) {
+      else match block(m, h, bytes.zeros(48)) {
         none => gather(m, start, heat, done, rest, seen + [h], found),
         some(p) => gather(m, start, heat, done, rest + p.next, seen + [h], found + [p]),
       }
@@ -1506,6 +1476,14 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     let slots = (hi - lo) / 4 + 1
     let slot_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, (p.head - lo) / 4, idx))
     let targets = list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? n)
+    var preset = bytes.zeros(48)
+    for p in pieces {
+      for r in list.range(0, 33) {
+        let now = bytes.get_u8(preset, r) ?? 0
+        let here = bytes.get_u8(p.used, r) ?? 0
+        if here > now then bytes.put_u8(preset, r, here)
+      }
+    }
     var code = bytes.new()
     regload(code, 256)
     s(code, l_pc())
@@ -1513,6 +1491,14 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     k(code, 4096)
     o(code, 125)
     s(code, l_lim())
+    for r in list.range(0, 33) {
+      if (bytes.get_u8(preset, r) ?? 0) != 0 then {
+        regload(code, home(r))
+        s(code, l_cache(r))
+      }
+    }
+    o(code, 2)
+    o(code, 64)
     o(code, 3)
     o(code, 64)
     g(code, l_done())
@@ -1520,11 +1506,11 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     o(code, 89)
     o(code, 4)
     o(code, 64)
-    g(code, l_rb())
     g(code, l_pc())
-    wasm.access(code, 55, 3, 256)
-    g(code, l_done())
-    o(code, 15)
+    s(code, l_xp())
+    k(code, 0)
+    s(code, l_xj())
+    wasm.br(code, 2)
     o(code, 11)
     o(code, 2)
     o(code, 64)
@@ -1552,18 +1538,28 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     wasm.br_table(code, targets, n)
     for (idx, p) in list.enumerate(pieces) {
       o(code, 11)
-      bytes.append_bytes(code, p.code)
-      if p.tail then {
-        s(code, l_pc())
-        g(code, l_done())
-        k(code, p.len)
-        o(code, 124)
-        s(code, l_done())
-        wasm.br(code, n - idx + 1)
+      var st = bytes.slice(preset, 0, 48)
+      bytes.put_u8(st, 40, n - idx + 1)
+      match block(m, p.head, st) {
+        some(again) => {
+          bytes.append_bytes(code, again.code)
+          if again.tail then {
+            s(code, l_pc())
+            g(code, l_done())
+            k(code, again.len)
+            o(code, 124)
+            s(code, l_done())
+            wasm.br(code, n - idx)
+          }
+        },
+        none => {
+          mark(code, p.head, 0)
+          wasm.br(code, n - idx + 1)
+        },
       }
-      bytes.append_bytes(code, p.stub)
     }
     o(code, 11)
+    flush(code, preset)
     g(code, l_rb())
     g(code, l_pc())
     wasm.access(code, 55, 3, 256)
@@ -1621,7 +1617,15 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     wasm.uleb(code, 0)
     wasm.uleb(code, 0)
     o(code, 11)
-    o(code, 0)
+    o(code, 11)
+    flush(code, preset)
+    g(code, l_rb())
+    g(code, l_xp())
+    wasm.access(code, 55, 3, 256)
+    g(code, l_done())
+    g(code, l_xj())
+    o(code, 124)
+    o(code, 15)
     some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
   }
 }
