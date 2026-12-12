@@ -82,7 +82,15 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
     }
     if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
     if list.len(hotlist) >= batch() or (hotlist != [] and cpu.stop(regs) != cpu.running()) then {
-      let pending = translate.clusters(list.sort(hotlist)) |> list.filter_map((c) => translate.region(m, c, j.space, heat, done))
+      var pending: List[translate.Built] = []
+      for c in translate.clusters(list.sort(hotlist)) {
+        match translate.region(m, c, j.space, heat, done) {
+          some(r) => {
+            pending = pending + [r]
+          },
+          none => (),
+        }
+      }
       hotlist = []
       if pending != [] then {
         let (code, heads) = translate.bundle(pending)
