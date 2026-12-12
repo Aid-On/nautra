@@ -61,7 +61,7 @@ pub(super) struct Translated {
     waiting: Vec<Waiting>,
     dropped: HashSet<u64>,
     space: i64,
-    index: Option<HashMap<i64, Vec<Known>>>,
+    shards: Fast<i64, Vec<Known>>,
     tried: HashSet<(i64, i64)>,
     spans: Fast<u64, Vec<(i64, i64)>>,
     pages: Fast<(i64, i64), Vec<u64>>,
@@ -184,8 +184,12 @@ fn guest_digest(guest: &[u8], spans: &[(i64, i64)]) -> Option<String> {
     Some(compiled::digest_hex(&hash.finalize()))
 }
 
-fn index_file(dir: &Path) -> PathBuf {
-    dir.join("index")
+fn shard_of(pc: i64) -> i64 {
+    pc >> 16
+}
+
+fn shard_file(dir: &Path, shard: i64) -> PathBuf {
+    dir.join("index").join(format!("{shard:x}"))
 }
 
 fn parse(line: &str) -> Option<Known> {
@@ -211,35 +215,44 @@ fn line(known: &Known) -> String {
     format!("{} {} {} {} {}\n", known.wasm, known.k, known.guest, heads.join(","), spans.join(","))
 }
 
-fn read_index(dir: &Path) -> HashMap<i64, Vec<Known>> {
-    let mut index: HashMap<i64, Vec<Known>> = HashMap::new();
-    let Ok(text) = std::fs::read_to_string(index_file(dir)) else { return index };
+fn read_shard(dir: &Path, shard: i64) -> Vec<Known> {
+    let Ok(text) = std::fs::read_to_string(shard_file(dir, shard)) else { return Vec::new() };
     let mut seen = HashSet::new();
-    for known in text.lines().filter_map(parse) {
-        if !seen.insert((known.wasm.clone(), known.k, known.guest.clone())) {
-            continue;
-        }
-        for &head in &known.heads {
-            index.entry(head).or_default().push(known.clone());
-        }
-    }
-    index
+    text.lines().filter_map(parse).filter(|known| seen.insert((known.wasm.clone(), known.k, known.guest.clone()))).collect()
 }
 
-fn remember(dir: &Path, learned: &[Known]) {
-    if learned.is_empty() {
+fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<Known> {
+    state.shards.entry(shard).or_insert_with(|| read_shard(dir, shard))
+}
+
+fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
+    let mut lines: HashMap<i64, String> = HashMap::new();
+    for known in learned {
+        let shards: HashSet<i64> = known.heads.iter().map(|&h| shard_of(h)).collect();
+        for s in shards {
+            let held = shard(state, dir, s);
+            if held.iter().any(|k| k.wasm == known.wasm && k.k == known.k && k.guest == known.guest) {
+                continue;
+            }
+            held.push(known.clone());
+            lines.entry(s).or_default().push_str(&line(known));
+        }
+    }
+    if lines.is_empty() {
         return;
     }
-    let text: String = learned.iter().map(line).collect();
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    if let Ok(mut file) = options.open(index_file(dir)) {
-        let _ = file.write_all(text.as_bytes());
+    private_dir(&dir.join("index"));
+    for (s, text) in lines {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(shard_file(dir, s)) {
+            let _ = file.write_all(text.as_bytes());
+        }
     }
 }
 
@@ -331,14 +344,7 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
             }
         }
         if let Some(dir) = state.kept.clone() {
-            remember(&dir, &waiting.learned);
-            if let Some(index) = state.index.as_mut() {
-                for known in waiting.learned {
-                    for &head in &known.heads {
-                        index.entry(head).or_default().push(known.clone());
-                    }
-                }
-            }
+            remember(state, &dir, &waiting.learned);
         }
     }
     Ok(())
@@ -350,10 +356,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
         return Ok(false);
     }
     let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
-    if caller.data().translated.index.is_none() {
-        caller.data_mut().translated.index = Some(read_index(&dir));
-    }
-    let candidates = caller.data().translated.index.as_ref().and_then(|index| index.get(&pc).cloned()).unwrap_or_default();
+    let candidates: Vec<Known> = shard(&mut caller.data_mut().translated, &dir, shard_of(pc)).iter().filter(|known| known.heads.contains(&pc)).cloned().collect();
     for known in candidates {
         let matches = {
             let data = memory.data(&caller);
