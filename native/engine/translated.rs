@@ -70,6 +70,9 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 (wasm, starts)
             };
             let (table, find) = shared(&mut caller)?;
+            if let Some(dir) = std::env::var_os("NAUTRA_TRANSLATED_DUMP") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.wasm", caller.data().translated.modules.len())), &wasm);
+            }
             let module = Module::new(caller.engine(), &wasm)?;
             let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
             linker.define(&mut caller, "env", "memory", memory)?;
