@@ -41,7 +41,8 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       let start = kernel.page(img.end)
       let translating = env.get("NAUTRA_KERNEL_JIT") != some("off")
       let counting = env.get("NAUTRA_KERNEL_STATS") != none
-      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0) }
+      let threshold = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
+      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold) }
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0
@@ -234,7 +235,7 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translating then next_space else 0) }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translating then next_space else 0, threshold) }
                       next_space = next_space + 1
                     },
                   }

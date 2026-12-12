@@ -80,7 +80,7 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   restore_mask: -1,
   umask: 18,
   waiting_in: 0,
-  code: jit.fresh(0),
+  code: jit.fresh(0, 0),
 }
 
 fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }

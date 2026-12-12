@@ -15,9 +15,9 @@ fn forget(id: Int) -> Int
 
 type Region = { id: Int, lo: Int, hi: Int }
 
-type Jit = { space: Int, on: Bool, heat: Map[Int, Int], done: Map[Int, Int], missed: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
+type Jit = { space: Int, on: Bool, hot: Int, heat: Map[Int, Int], done: Map[Int, Int], missed: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
 
-fn fresh(space: Int) -> Jit = { space: space, on: space > 0, heat: map.new(), done: map.new(), missed: map.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
+fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot, heat: map.new(), done: map.new(), missed: map.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
 
 fn hot() -> Int = 50
 
@@ -68,7 +68,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       if on and fresh_head then {
         let h = (map.get(heat, here) ?? 0) + 1
         heat[here] = h
-        if h == hot() then match translate.region(m, here, j.space, heat, done) {
+        if h == j.hot then match translate.region(m, here, j.space, heat, done) {
           none => (),
           some(r) => {
             pending = pending + [r]
@@ -104,7 +104,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       pending = []
     }
   }
-  { space: j.space, on: on, heat: heat, done: done, missed: missed, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
+  { space: j.space, on: on, hot: j.hot, heat: heat, done: done, missed: missed, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
 }
 
 fn missed_most(j: Jit) -> String =
