@@ -293,11 +293,14 @@ p = { ...p, status: some(11) }
           },
           none => (),
         }
-        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none
-          and not list.any(map.keys(tasks), (k) => {
+        var others_ready = false
+        for k in map.keys(tasks) {
+          if k != cur then {
             let t = map.get(tasks, k) ?? nobody()
-            k != cur and (t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0))
-          })
+            if t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0) then others_ready = true
+          }
+        }
+        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none and not others_ready
         if alone then cpu.resume(regs)
         if result == none and cpu.stop(regs) == cpu.slice_over() then {
           let blocked_now = cpu.detail(regs) == 1
@@ -307,23 +310,29 @@ p = { ...p, status: some(11) }
             tasks = map.set(tasks, cur, { proc: p, mem: m, regs: regs, state: if blocked_now then waiting() else ready(), code: 0, lender: lender })
           }
           let order = map.keys(tasks) |> list.sort
-          let runnable = (k: Int) => {
+          var after: List[Int] = []
+          var before: List[Int] = []
+          var sleepers: List[Int] = []
+          for k in order {
             let t = map.get(tasks, k) ?? nobody()
-            t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0)
+            if t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0) then {
+              if k > cur then after = after + [k] else before = before + [k]
+            }
+            if t.state == waiting() then sleepers = sleepers + [k]
           }
-          let after = order |> list.filter((k) => k > cur and runnable(k))
-          let before = order |> list.filter((k) => k <= cur and runnable(k))
           let pick = match list.get(after + before, 0) {
             some(k) => some(k),
             none => {
-              let sleepers = order |> list.filter((k) => (map.get(tasks, k) ?? nobody()).state == waiting())
               if list.len(sleepers) == 0 or quiet > 4 * (list.len(order) + 1) then none
               else {
-                tasks = sleepers |> list.fold(tasks, (acc, k) => {
-                  let t = map.get(acc, k) ?? nobody()
-                  map.set(acc, k, { ...t, state: ready() })
-                })
-                let after2 = sleepers |> list.filter((k) => k > cur)
+                for k in sleepers {
+                  let t = map.get(tasks, k) ?? nobody()
+                  tasks = map.set(tasks, k, { ...t, state: ready() })
+                }
+                var after2: List[Int] = []
+                for k in sleepers {
+                  if k > cur then after2 = after2 + [k]
+                }
                 list.get(after2 + sleepers, 0)
               }
             },
