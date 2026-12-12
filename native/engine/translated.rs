@@ -537,11 +537,11 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
 }
 
 async fn load_bundle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, digest: &str, regions: Vec<Known>) -> Result<Vec<(u64, Known)>, Error> {
-    let Some(module) = compiled::kept_small(dir, caller.engine(), digest) else { return Ok(Vec::new()) };
-    let count = module.0.exports().count() as u64;
+    let Some(module) = compiled::kept_mapped(dir, caller.engine(), digest) else { return Ok(Vec::new()) };
+    let count = module.exports().count() as u64;
     let (table, _) = shared(caller)?;
     let first = reserve(caller, table, count)?;
-    link(caller, memory, &module.0, first).await?;
+    link(caller, memory, &module, first).await?;
     probe(6);
     Ok(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect())
 }
