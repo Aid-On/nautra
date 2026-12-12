@@ -455,6 +455,9 @@ fn engine_config(limits: &Limits) -> Config {
     config.consume_fuel(limits.fuel > 0);
     config.epoch_interruption(limits.timeout_ms > 0);
     config.wasm_tail_call(true);
+    if std::env::var_os("NAUTRA_PERFMAP").is_some() {
+        config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+    }
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
     config.wasm_component_model_more_async_builtins(true);
