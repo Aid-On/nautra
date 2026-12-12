@@ -1,0 +1,2202 @@
+import self.bits
+import self.simd
+import self.wasm
+
+type Built = { body: Bytes, starts: List[Int], spans: List[(Int, Int)], lo: Int, hi: Int, count: Int }
+
+type Piece = { head: Int, code: Bytes, used: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
+
+fn l_mb() -> Int = 0
+fn l_msize() -> Int = 1
+fn l_rb() -> Int = 2
+fn l_budget() -> Int = 3
+fn l_done() -> Int = 4
+fn l_pc() -> Int = 5
+fn l_a() -> Int = 6
+fn l_t() -> Int = 7
+fn l_u() -> Int = 8
+fn l_v() -> Int = 9
+fn l_w() -> Int = 10
+fn l_lim() -> Int = 11
+fn l_f() -> Int = 12
+fn l_s() -> Int = 13
+fn l_p() -> Int = 14
+fn l_q() -> Int = 15
+fn l_r1() -> Int = 16
+fn l_r2() -> Int = 17
+fn l_cache(n: Int) -> Int = 18 + n
+fn l_xp() -> Int = 51
+fn l_xj() -> Int = 52
+fn extra_locals() -> Int = 48
+fn cached_flags() -> Int = 32
+
+fn most_blocks() -> Int = 64
+fn longest_block() -> Int = 64
+fn reach() -> Int = 8192
+
+fn low32() -> Int = 4294967295
+
+fn o(mut out: Bytes, c: Int) -> Unit = wasm.op(out, c)
+
+fn g(mut out: Bytes, l: Int) -> Unit = wasm.get(out, l)
+
+fn s(mut out: Bytes, l: Int) -> Unit = wasm.set(out, l)
+
+fn k(mut out: Bytes, v: Int) -> Unit = wasm.i64c(out, v)
+
+fn regload(mut out: Bytes, at: Int) -> Unit = {
+  g(out, l_rb())
+  wasm.access(out, 41, 3, at)
+}
+
+fn regstore(mut out: Bytes, at: Int) -> Unit = {
+  s(out, l_t())
+  g(out, l_rb())
+  g(out, l_t())
+  wasm.access(out, 55, 3, at)
+}
+
+fn home(n: Int) -> Int = if n == cached_flags() then 264 else n * 8
+
+fn cached(mut out: Bytes, mut st: Bytes, n: Int) -> Unit =
+  if (bits.byte(st, n)) != 0 then g(out, l_cache(n))
+  else {
+    regload(out, home(n))
+    wasm.tee(out, l_cache(n))
+    bytes.put_u8(st, n, 1)
+  }
+
+fn cache(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = {
+  s(out, l_cache(n))
+  bytes.put_u8(st, n, 3)
+}
+
+fn flush(mut out: Bytes, st: Bytes) -> Unit =
+  for n in list.range(0, 33) {
+    if (bits.byte(st, n)) == 3 then {
+      g(out, l_rb())
+      g(out, l_cache(n))
+      wasm.access(out, 55, 3, home(n))
+    }
+  }
+
+fn rflags(mut out: Bytes, mut st: Bytes) -> Unit = cached(out, st, cached_flags())
+
+fn wflags(mut out: Bytes, mut st: Bytes) -> Unit = cache(out, st, cached_flags())
+
+fn rx(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = if n == 31 then k(out, 0) else cached(out, st, n)
+
+fn rxs(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = cached(out, st, n)
+
+fn fit32(mut out: Bytes) -> Unit = {
+  k(out, low32())
+  o(out, 131)
+}
+
+fn fit(mut out: Bytes, sf: Int) -> Unit = if sf == 0 then fit32(out)
+
+fn rxv(mut out: Bytes, mut st: Bytes, n: Int, sf: Int) -> Unit = {
+  rx(out, st, n)
+  fit(out, sf)
+}
+
+fn wx(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = if n == 31 then o(out, 26) else cache(out, st, n)
+
+fn wxs(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = cache(out, st, n)
+
+fn mark(mut out: Bytes, pc: Int, j: Int) -> Unit = {
+  k(out, pc)
+  s(out, l_xp())
+  k(out, j)
+  s(out, l_xj())
+}
+
+fn exit_depth(st: Bytes) -> Int = bits.byte(st, 40)
+
+fn leave(mut out: Bytes, mut st: Bytes, pc: Int, j: Int) -> Unit = {
+  mark(out, pc, j)
+  wasm.br(out, exit_depth(st))
+}
+
+fn within(mut out: Bytes, mut st: Bytes, n: Int, here: Int, j: Int) -> Unit = {
+  mark(out, here, j)
+  g(out, l_a())
+  k(out, 4096)
+  o(out, 125)
+  g(out, l_lim())
+  k(out, n)
+  o(out, 125)
+  o(out, 86)
+  wasm.br_if(out, exit_depth(st))
+}
+
+fn ea(mut out: Bytes) -> Unit = {
+  g(out, l_mb())
+  g(out, l_a())
+  o(out, 167)
+  o(out, 106)
+}
+
+fn load_op(n: Int, signed: Bool) -> Int = match (n, signed) {
+  (1, false) => 49,
+  (2, false) => 51,
+  (4, false) => 53,
+  (1, true) => 48,
+  (2, true) => 50,
+  (4, true) => 52,
+  _ => 41,
+}
+
+fn store_op(n: Int) -> Int = match n {
+  1 => 60,
+  2 => 61,
+  4 => 62,
+  _ => 55,
+}
+
+fn gload(mut out: Bytes, n: Int, signed: Bool, at: Int) -> Unit = {
+  ea(out)
+  wasm.access(out, load_op(n, signed), 0, at)
+}
+
+fn vat(t: Int) -> Int = 512 + t * 16
+
+fn vload(mut out: Bytes, t: Int, n: Int, at: Int) -> Unit = {
+  g(out, l_rb())
+  ea(out)
+  wasm.access(out, load_op(int.min(n, 8), false), 0, at)
+  wasm.access(out, 55, 3, vat(t))
+  g(out, l_rb())
+  if n == 16 then {
+    ea(out)
+    wasm.access(out, 41, 0, at + 8)
+  } else k(out, 0)
+  wasm.access(out, 55, 3, vat(t) + 8)
+}
+
+fn vstore(mut out: Bytes, t: Int, n: Int, at: Int) -> Unit = {
+  ea(out)
+  regload(out, vat(t))
+  wasm.access(out, store_op(int.min(n, 8)), 0, at)
+  if n == 16 then {
+    ea(out)
+    regload(out, vat(t) + 8)
+    wasm.access(out, 55, 0, at + 8)
+  }
+}
+
+fn nz(mut out: Bytes, sf: Int) -> Unit = {
+  g(out, l_v())
+  if sf == 1 then {
+    k(out, 63)
+    o(out, 136)
+  } else {
+    k(out, 31)
+    o(out, 136)
+    k(out, 1)
+    o(out, 131)
+  }
+  k(out, 3)
+  o(out, 134)
+  g(out, l_v())
+  o(out, 80)
+  o(out, 173)
+  k(out, 2)
+  o(out, 134)
+  o(out, 132)
+}
+
+fn addc(mut out: Bytes, sf: Int) -> Unit = {
+  g(out, l_u())
+  g(out, l_v())
+  o(out, 124)
+  g(out, l_w())
+  o(out, 124)
+  s(out, l_s())
+  if sf == 1 then {
+    g(out, l_s())
+    k(out, 63)
+    o(out, 136)
+    k(out, 3)
+    o(out, 134)
+    g(out, l_s())
+    o(out, 80)
+    o(out, 173)
+    k(out, 2)
+    o(out, 134)
+    o(out, 132)
+    g(out, l_s())
+    g(out, l_u())
+    o(out, 88)
+    g(out, l_s())
+    g(out, l_u())
+    o(out, 84)
+    g(out, l_w())
+    o(out, 167)
+    o(out, 27)
+    o(out, 173)
+    k(out, 1)
+    o(out, 134)
+    o(out, 132)
+    g(out, l_u())
+    g(out, l_s())
+    o(out, 133)
+    g(out, l_v())
+    g(out, l_s())
+    o(out, 133)
+    o(out, 131)
+    k(out, 63)
+    o(out, 136)
+    o(out, 132)
+  } else {
+    g(out, l_s())
+    k(out, 31)
+    o(out, 136)
+    k(out, 1)
+    o(out, 131)
+    k(out, 3)
+    o(out, 134)
+    g(out, l_s())
+    fit32(out)
+    o(out, 80)
+    o(out, 173)
+    k(out, 2)
+    o(out, 134)
+    o(out, 132)
+    g(out, l_s())
+    k(out, low32())
+    o(out, 86)
+    o(out, 173)
+    k(out, 1)
+    o(out, 134)
+    o(out, 132)
+    g(out, l_u())
+    o(out, 196)
+    g(out, l_v())
+    o(out, 196)
+    o(out, 124)
+    g(out, l_w())
+    o(out, 124)
+    g(out, l_s())
+    o(out, 196)
+    o(out, 82)
+    o(out, 173)
+    o(out, 132)
+    g(out, l_s())
+    fit32(out)
+    s(out, l_s())
+  }
+}
+
+fn flagbit(mut out: Bytes, b: Int) -> Unit = {
+  g(out, l_f())
+  if b > 0 then {
+    k(out, b)
+    o(out, 136)
+  }
+  k(out, 1)
+  o(out, 131)
+}
+
+fn flip(mut out: Bytes) -> Unit = {
+  k(out, 1)
+  o(out, 133)
+}
+
+fn cond(mut out: Bytes, mut st: Bytes, c: Int) -> Unit = {
+  rflags(out, st)
+  s(out, l_f())
+  match int.bshr(c, 1) {
+    0 => flagbit(out, 2),
+    1 => flagbit(out, 1),
+    2 => flagbit(out, 3),
+    3 => flagbit(out, 0),
+    4 => {
+      flagbit(out, 1)
+      flagbit(out, 2)
+      flip(out)
+      o(out, 131)
+    },
+    5 => {
+      flagbit(out, 3)
+      flagbit(out, 0)
+      o(out, 133)
+      flip(out)
+    },
+    6 => {
+      flagbit(out, 3)
+      flagbit(out, 0)
+      o(out, 133)
+      flip(out)
+      flagbit(out, 2)
+      flip(out)
+      o(out, 131)
+    },
+    _ => k(out, 1),
+  }
+  if int.band(c, 1) == 1 and c != 15 then flip(out)
+  o(out, 167)
+}
+
+fn shift(mut out: Bytes, kind: Int, amount: Int, sf: Int) -> Unit = match kind {
+  0 => {
+    if amount > 0 then {
+      k(out, amount)
+      o(out, 134)
+    }
+    fit(out, sf)
+  },
+  1 => if amount > 0 then {
+    k(out, amount)
+    o(out, 136)
+  },
+  2 => if sf == 1 then {
+    k(out, amount)
+    o(out, 135)
+  } else {
+    o(out, 196)
+    k(out, amount)
+    o(out, 135)
+    fit32(out)
+  },
+  _ => if sf == 1 then {
+    k(out, amount)
+    o(out, 138)
+  } else {
+    o(out, 167)
+    wasm.i32c(out, amount)
+    o(out, 120)
+    o(out, 173)
+  },
+}
+
+fn extend(mut out: Bytes, mut st: Bytes, n: Int, option: Int, amount: Int) -> Unit = {
+  rx(out, st, n)
+  match option {
+    0 => {
+      k(out, 255)
+      o(out, 131)
+    },
+    1 => {
+      k(out, 65535)
+      o(out, 131)
+    },
+    2 => fit32(out),
+    4 => o(out, 194),
+    5 => o(out, 195),
+    6 => o(out, 196),
+    _ => (),
+  }
+  if amount > 0 then {
+    k(out, amount)
+    o(out, 134)
+  }
+}
+
+fn invert(mut out: Bytes, sf: Int) -> Unit = {
+  k(out, -1)
+  o(out, 133)
+  fit(out, sf)
+}
+
+fn sum(mut out: Bytes, sf: Int) -> Unit = {
+  g(out, l_u())
+  g(out, l_v())
+  o(out, 124)
+  g(out, l_w())
+  o(out, 124)
+  fit(out, sf)
+}
+
+fn with_flags(mut out: Bytes, mut st: Bytes, sf: Int, d: Int) -> Unit = {
+  addc(out, sf)
+  wflags(out, st)
+  g(out, l_s())
+  wx(out, st, d)
+}
+
+fn emit(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = match bits.field(i, 25, 4) {
+  8 => immediate(out, st, i, here),
+  9 => immediate(out, st, i, here),
+  10 => branch(out, st, i, here, j),
+  11 => branch(out, st, i, here, j),
+  4 => memory(out, st, i, here, j),
+  6 => memory(out, st, i, here, j),
+  12 => memory(out, st, i, here, j),
+  14 => memory(out, st, i, here, j),
+  5 => register(out, st, i),
+  13 => register(out, st, i),
+  7 => vector(out, st, i),
+  15 => vector(out, st, i),
+  _ => 0,
+}
+
+fn immediate(mut out: Bytes, mut st: Bytes, i: Int, here: Int) -> Int = {
+  let sf = bits.bit(i, 31)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  match bits.field(i, 23, 3) {
+    0 => address(out, st, i, here),
+    1 => address(out, st, i, here),
+    2 => {
+      let imm = int.bshl(bits.field(i, 10, 12), 12 * bits.bit(i, 22))
+      let sub = bits.bit(i, 30) == 1
+      rxs(out, st, n)
+      fit(out, sf)
+      s(out, l_u())
+      k(out, if sub then bits.fit(int.bnot(imm), sf) else imm)
+      s(out, l_v())
+      k(out, if sub then 1 else 0)
+      s(out, l_w())
+      if bits.bit(i, 29) == 1 then with_flags(out, st, sf, d)
+      else {
+        sum(out, sf)
+        wxs(out, st, d)
+      }
+      1
+    },
+    4 => {
+      let nbit = bits.bit(i, 22)
+      let imms = bits.field(i, 10, 6)
+      let x = int.bor(int.bshl(nbit, 6), int.band(int.bnot(imms), 63))
+      if (sf == 0 and nbit == 1) or x < 2 then 0
+      else {
+        let (imm, _) = bits.masks(nbit, imms, bits.field(i, 16, 6), sf)
+        rxv(out, st, n, sf)
+        k(out, imm)
+        match bits.field(i, 29, 2) {
+          0 => {
+            o(out, 131)
+            wxs(out, st, d)
+          },
+          1 => {
+            o(out, 132)
+            wxs(out, st, d)
+          },
+          2 => {
+            o(out, 133)
+            wxs(out, st, d)
+          },
+          _ => {
+            o(out, 131)
+            s(out, l_v())
+            nz(out, sf)
+            wflags(out, st)
+            g(out, l_v())
+            wx(out, st, d)
+          },
+        }
+        1
+      }
+    },
+    5 => {
+      let hw = bits.field(i, 21, 2) * 16
+      let imm = int.bshl(bits.field(i, 5, 16), hw)
+      let opc = bits.field(i, 29, 2)
+      if opc == 1 or (sf == 0 and hw >= 32) then 0
+      else {
+        match opc {
+          0 => k(out, bits.fit(int.bnot(imm), sf)),
+          2 => k(out, imm),
+          _ => {
+            rx(out, st, d)
+            k(out, int.bnot(int.bshl(65535, hw)))
+            o(out, 131)
+            k(out, imm)
+            o(out, 132)
+            fit(out, sf)
+          },
+        }
+        wx(out, st, d)
+        1
+      }
+    },
+    6 => bitfield(out, st, i, sf, d, n),
+    7 => {
+      let lsb = bits.field(i, 10, 6)
+      let mm = bits.field(i, 16, 5)
+      if bits.bit(i, 22) != sf or bits.field(i, 29, 2) != 0 or bits.bit(i, 21) != 0 or (sf == 0 and lsb >= 32) then 0
+      else {
+        rxv(out, st, mm, sf)
+        if lsb > 0 then {
+          k(out, lsb)
+          o(out, 136)
+          rxv(out, st, n, sf)
+          k(out, bits.width(sf) - lsb)
+          o(out, 134)
+          o(out, 132)
+          fit(out, sf)
+        }
+        wx(out, st, d)
+        1
+      }
+    },
+    _ => 0,
+  }
+}
+
+fn address(mut out: Bytes, mut st: Bytes, i: Int, here: Int) -> Int = {
+  let imm = bits.sx(int.bor(int.bshl(bits.field(i, 5, 19), 2), bits.field(i, 29, 2)), 21)
+  let d = bits.field(i, 0, 5)
+  k(out, if bits.bit(i, 31) == 1 then bits.add(int.band(here, int.bnot(4095)), int.bshl(imm, 12)) else bits.add(here, imm))
+  wx(out, st, d)
+  1
+}
+
+fn bitfield(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int) -> Int = {
+  let opc = bits.field(i, 29, 2)
+  let nbit = bits.bit(i, 22)
+  let immr = bits.field(i, 16, 6)
+  let imms = bits.field(i, 10, 6)
+  if opc == 3 or nbit != sf or (sf == 0 and (immr >= 32 or imms >= 32)) then 0
+  else {
+    let (w, t) = bits.masks(nbit, imms, immr, sf)
+    rxv(out, st, n, sf)
+    s(out, l_u())
+    if opc == 1 then {
+      rxv(out, st, d, sf)
+      s(out, l_v())
+    }
+    g(out, l_u())
+    if sf == 1 then {
+      k(out, immr)
+      o(out, 138)
+    } else {
+      o(out, 167)
+      wasm.i32c(out, immr)
+      o(out, 120)
+      o(out, 173)
+    }
+    k(out, w)
+    o(out, 131)
+    if opc == 1 then {
+      g(out, l_v())
+      k(out, int.bnot(w))
+      o(out, 131)
+      o(out, 132)
+    }
+    s(out, l_p())
+    match opc {
+      0 => {
+        g(out, l_u())
+        k(out, 63 - imms)
+        o(out, 134)
+        k(out, 63)
+        o(out, 135)
+        fit(out, sf)
+      },
+      1 => g(out, l_v()),
+      _ => k(out, 0),
+    }
+    k(out, int.bnot(t))
+    o(out, 131)
+    g(out, l_p())
+    k(out, t)
+    o(out, 131)
+    o(out, 132)
+    fit(out, sf)
+    wx(out, st, d)
+    1
+  }
+}
+
+fn target(here: Int, imm: Int, width: Int) -> Int = bits.add(here, bits.sx(imm, width) * 4)
+
+fn choose(mut out: Bytes, taken: Int, here: Int) -> Unit = {
+  k(out, taken)
+  k(out, here + 4)
+}
+
+fn branch(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let top = bits.field(i, 26, 6)
+  if top == 5 then {
+    k(out, target(here, bits.field(i, 0, 26), 26))
+    2
+  }
+  else if top == 37 then {
+    k(out, here + 4)
+    wx(out, st, 30)
+    k(out, target(here, bits.field(i, 0, 26), 26))
+    2
+  }
+  else if bits.field(i, 24, 8) == 84 and bits.bit(i, 4) == 0 then {
+    choose(out, target(here, bits.field(i, 5, 19), 19), here)
+    cond(out, st, bits.field(i, 0, 4))
+    o(out, 27)
+    2
+  }
+  else if bits.field(i, 24, 8) == 212 then {
+    if bits.field(i, 21, 3) == 0 and bits.field(i, 0, 5) == 1 then {
+      flush(out, st)
+      g(out, l_rb())
+      k(out, here + 4)
+      wasm.access(out, 55, 3, 256)
+      g(out, l_rb())
+      k(out, 3)
+      wasm.access(out, 55, 3, 280)
+      g(out, l_rb())
+      k(out, 0)
+      wasm.access(out, 55, 3, 288)
+      g(out, l_done())
+      k(out, j + 1)
+      o(out, 124)
+      o(out, 15)
+      3
+    } else 0
+  }
+  else if bits.field(i, 22, 10) == 852 then system(out, st, i)
+  else if bits.field(i, 25, 6) == 26 then {
+    choose(out, target(here, bits.field(i, 5, 19), 19), here)
+    rxv(out, st, bits.field(i, 0, 5), bits.bit(i, 31))
+    o(out, 80)
+    if bits.bit(i, 24) == 1 then o(out, 69)
+    o(out, 27)
+    2
+  }
+  else if bits.field(i, 25, 6) == 27 then {
+    let b = bits.bit(i, 31) * 32 + bits.field(i, 19, 5)
+    choose(out, target(here, bits.field(i, 5, 14), 14), here)
+    rx(out, st, bits.field(i, 0, 5))
+    k(out, b)
+    o(out, 136)
+    k(out, 1)
+    o(out, 131)
+    if bits.bit(i, 24) == 0 then o(out, 80) else o(out, 167)
+    o(out, 27)
+    2
+  }
+  else if bits.field(i, 25, 7) == 107 and bits.field(i, 0, 5) == 0 and bits.field(i, 10, 6) == 0 and bits.field(i, 16, 5) == 31 and bits.field(i, 21, 4) <= 2 then {
+    rx(out, st, bits.field(i, 5, 5))
+    s(out, l_p())
+    if bits.field(i, 21, 4) == 1 then {
+      k(out, here + 4)
+      wx(out, st, 30)
+    }
+    g(out, l_p())
+    2
+  }
+  else 0
+}
+
+fn system(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
+  let read = bits.bit(i, 21) == 1
+  let op0 = bits.field(i, 19, 2)
+  let op1 = bits.field(i, 16, 3)
+  let crn = bits.field(i, 12, 4)
+  let crm = bits.field(i, 8, 4)
+  let op2 = bits.field(i, 5, 3)
+  let t = bits.field(i, 0, 5)
+  if op0 == 0 then 1
+  else if op0 == 1 then 0
+  else if read then match (op0, op1, crn, crm, op2) {
+    (3, 3, 13, 0, 2) => {
+      regload(out, 272)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 4, 2, 0) => {
+      rflags(out, st)
+      k(out, 28)
+      o(out, 134)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 4, 4, 0) => {
+      regload(out, 304)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 4, 4, 1) => {
+      regload(out, 312)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 0, 0, 7) => {
+      k(out, 16)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 0, 0, 1) => {
+      k(out, 2219098116)
+      wx(out, st, t)
+      1
+    },
+    (3, 3, 14, 0, 0) => {
+      k(out, 1000000000)
+      wx(out, st, t)
+      1
+    },
+    (3, 0, 0, _, _) => {
+      k(out, 0)
+      wx(out, st, t)
+      1
+    },
+    _ => 0,
+  }
+  else match (op0, op1, crn, crm, op2) {
+    (3, 3, 13, 0, 2) => {
+      rx(out, st, t)
+      regstore(out, 272)
+      1
+    },
+    (3, 3, 4, 2, 0) => {
+      rx(out, st, t)
+      k(out, 28)
+      o(out, 136)
+      k(out, 15)
+      o(out, 131)
+      wflags(out, st)
+      1
+    },
+    _ => 0,
+  }
+}
+
+fn memory(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int =
+  if bits.field(i, 27, 3) == 3 and bits.field(i, 24, 2) == 0 then literal(out, st, i, here, j)
+  else if bits.field(i, 24, 6) == 8 then exclusive(out, st, i, here, j)
+  else if bits.field(i, 27, 3) == 5 then pair(out, st, i, here, j)
+  else if bits.field(i, 27, 3) == 7 then single(out, st, i, here, j)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(out, st, i, here, j)
+  else 0
+
+fn literal(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let a = target(here, bits.field(i, 5, 19), 19)
+  let t = bits.field(i, 0, 5)
+  let opc = bits.field(i, 30, 2)
+  let vector = bits.bit(i, 26) == 1
+  if vector and opc == 3 then 0
+  else if not vector and opc == 3 then 1
+  else {
+    let n = if vector then int.bshl(4, opc) else (if opc == 1 then 8 else 4)
+    k(out, a)
+    s(out, l_a())
+    within(out, st, n, here, j)
+    if vector then vload(out, t, n, 0)
+    else {
+      gload(out, n, opc == 2, 0)
+      wx(out, st, t)
+    }
+    1
+  }
+}
+
+fn pair(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let opc = bits.field(i, 30, 2)
+  let vector = bits.bit(i, 26) == 1
+  let mode = bits.field(i, 23, 2)
+  let loading = bits.bit(i, 22) == 1
+  let fine = if vector then opc <= 2 else (opc == 0 or opc == 2 or (opc == 1 and loading))
+  if not fine then 0
+  else {
+    let scale = if vector then 2 + opc else (if opc == 2 then 3 else 2)
+    let off = int.bshl(bits.sx(bits.field(i, 15, 7), 7), scale)
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let t2 = bits.field(i, 10, 5)
+    let w = int.bshl(1, scale)
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    if mode != 1 then {
+      k(out, off)
+      o(out, 124)
+    }
+    s(out, l_a())
+    within(out, st, w * 2, here, j)
+    if vector then {
+      if loading then {
+        vload(out, t, w, 0)
+        vload(out, t2, w, w)
+      } else {
+        vstore(out, t, w, 0)
+        vstore(out, t2, w, w)
+      }
+    } else if loading then {
+      gload(out, w, opc == 1, 0)
+      s(out, l_u())
+      gload(out, w, opc == 1, w)
+      s(out, l_v())
+      g(out, l_u())
+      wx(out, st, t)
+      g(out, l_v())
+      wx(out, st, t2)
+    } else {
+      ea(out)
+      rx(out, st, t)
+      wasm.access(out, store_op(w), 0, 0)
+      ea(out)
+      rx(out, st, t2)
+      wasm.access(out, store_op(w), 0, w)
+    }
+    if mode == 1 or mode == 3 then {
+      g(out, l_p())
+      k(out, off)
+      o(out, 124)
+      wxs(out, st, n)
+    }
+    1
+  }
+}
+
+fn single(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let sz = bits.field(i, 30, 2)
+  let vector = bits.bit(i, 26) == 1
+  let opc = bits.field(i, 22, 2)
+  let n = bits.field(i, 5, 5)
+  let t = bits.field(i, 0, 5)
+  let scale = if vector and opc >= 2 then 4 else sz
+  let kind = if bits.bit(i, 24) == 1 then 4
+    else if bits.bit(i, 21) == 0 then bits.field(i, 10, 2)
+    else if bits.field(i, 10, 2) == 2 then 5
+    else 6
+  let imm9 = bits.sx(bits.field(i, 12, 9), 9)
+  let option = bits.field(i, 13, 3)
+  let prefetch = not vector and opc == 2 and sz == 3
+  let fine = kind != 6
+    and (kind != 5 or int.band(option, 2) == 2)
+    and (if vector then opc < 2 or sz == 0 else not (opc == 3 and sz >= 2))
+  if not fine then 0
+  else {
+    let w = int.bshl(1, scale)
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    match kind {
+      4 => {
+        k(out, int.bshl(bits.field(i, 10, 12), scale))
+        o(out, 124)
+      },
+      1 => (),
+      5 => {
+        extend(out, st, bits.field(i, 16, 5), option, if bits.bit(i, 12) == 1 then scale else 0)
+        o(out, 124)
+      },
+      _ => {
+        k(out, imm9)
+        o(out, 124)
+      },
+    }
+    s(out, l_a())
+    if not prefetch then within(out, st, w, here, j)
+    if vector then {
+      if bits.bit(i, 22) == 1 then vload(out, t, w, 0) else vstore(out, t, w, 0)
+    } else if not prefetch then match opc {
+      0 => {
+        ea(out)
+        rx(out, st, t)
+        wasm.access(out, store_op(w), 0, 0)
+      },
+      1 => {
+        gload(out, w, false, 0)
+        wx(out, st, t)
+      },
+      2 => {
+        gload(out, w, true, 0)
+        wx(out, st, t)
+      },
+      _ => {
+        gload(out, w, true, 0)
+        fit32(out)
+        wx(out, st, t)
+      },
+    }
+    if kind == 1 or kind == 3 then {
+      g(out, l_p())
+      k(out, imm9)
+      o(out, 124)
+      wxs(out, st, n)
+    }
+    1
+  }
+}
+
+fn register(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
+  let sf = bits.bit(i, 31)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  if bits.bit(i, 28) == 0 then {
+    if bits.bit(i, 24) == 0 then logical(out, st, i, sf, d, n, mm)
+    else arithmetic(out, st, i, sf, d, n, mm)
+  } else match bits.field(i, 21, 4) {
+    0 => if bits.field(i, 10, 6) != 0 then 0 else {
+      let sub = bits.bit(i, 30) == 1
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      rxv(out, st, mm, sf)
+      if sub then invert(out, sf)
+      s(out, l_v())
+      rflags(out, st)
+      k(out, 1)
+      o(out, 136)
+      k(out, 1)
+      o(out, 131)
+      s(out, l_w())
+      if bits.bit(i, 29) == 1 then with_flags(out, st, sf, d)
+      else {
+        sum(out, sf)
+        wx(out, st, d)
+      }
+      1
+    },
+    2 => if bits.bit(i, 10) != 0 or bits.bit(i, 4) != 0 or bits.bit(i, 29) != 1 then 0 else {
+      let sub = bits.bit(i, 30) == 1
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      if bits.bit(i, 11) == 1 then k(out, mm) else rxv(out, st, mm, sf)
+      if sub then invert(out, sf)
+      s(out, l_v())
+      k(out, if sub then 1 else 0)
+      s(out, l_w())
+      cond(out, st, bits.field(i, 12, 4))
+      o(out, 4)
+      o(out, 126)
+      addc(out, sf)
+      o(out, 5)
+      k(out, bits.field(i, 0, 4))
+      o(out, 11)
+      wflags(out, st)
+      1
+    },
+    4 => if bits.bit(i, 11) != 0 or bits.bit(i, 29) != 0 then 0 else {
+      rxv(out, st, n, sf)
+      rxv(out, st, mm, sf)
+      match (bits.bit(i, 30), bits.field(i, 10, 2)) {
+        (0, 0) => (),
+        (0, _) => {
+          k(out, 1)
+          o(out, 124)
+        },
+        (1, 0) => {
+          k(out, -1)
+          o(out, 133)
+        },
+        _ => {
+          s(out, l_t())
+          k(out, 0)
+          g(out, l_t())
+          o(out, 125)
+        },
+      }
+      cond(out, st, bits.field(i, 12, 4))
+      o(out, 27)
+      fit(out, sf)
+      wx(out, st, d)
+      1
+    },
+    6 => if bits.bit(i, 29) != 0 then 0 else if bits.bit(i, 30) == 0 then two_source(out, st, i, sf, d, n, mm) else one_source(out, st, i, sf, d, n, mm),
+    _ => if bits.bit(i, 24) == 1 and bits.field(i, 29, 2) == 0 then three_source(out, st, i, sf, d, n, mm) else 0,
+  }
+}
+
+fn logical(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Int = {
+  let amount = bits.field(i, 10, 6)
+  if sf == 0 and amount >= 32 then 0
+  else {
+    rxv(out, st, mm, sf)
+    shift(out, bits.field(i, 22, 2), amount, sf)
+    if bits.bit(i, 21) == 1 then invert(out, sf)
+    s(out, l_v())
+    rxv(out, st, n, sf)
+    g(out, l_v())
+    match bits.field(i, 29, 2) {
+      0 => {
+        o(out, 131)
+        wx(out, st, d)
+      },
+      1 => {
+        o(out, 132)
+        wx(out, st, d)
+      },
+      2 => {
+        o(out, 133)
+        wx(out, st, d)
+      },
+      _ => {
+        o(out, 131)
+        s(out, l_v())
+        nz(out, sf)
+        wflags(out, st)
+        g(out, l_v())
+        wx(out, st, d)
+      },
+    }
+    1
+  }
+}
+
+fn arithmetic(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Int = {
+  let extended = bits.bit(i, 21) == 1
+  let kind = bits.field(i, 22, 2)
+  let amount = bits.field(i, 10, 6)
+  let fine = if extended then kind == 0 and bits.field(i, 10, 3) <= 4 else kind != 3 and (sf == 1 or amount < 32)
+  if not fine then 0
+  else {
+    let sub = bits.bit(i, 30) == 1
+    if extended then {
+      rxs(out, st, n)
+      fit(out, sf)
+      s(out, l_u())
+      extend(out, st, mm, bits.field(i, 13, 3), bits.field(i, 10, 3))
+      fit(out, sf)
+    } else {
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      rxv(out, st, mm, sf)
+      shift(out, kind, amount, sf)
+    }
+    if sub then invert(out, sf)
+    s(out, l_v())
+    k(out, if sub then 1 else 0)
+    s(out, l_w())
+    if bits.bit(i, 29) == 1 then with_flags(out, st, sf, d)
+    else {
+      sum(out, sf)
+      if extended then wxs(out, st, d) else wx(out, st, d)
+    }
+    1
+  }
+}
+
+fn two_source(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Int = match bits.field(i, 10, 6) {
+  2 => {
+    rxv(out, st, n, sf)
+    s(out, l_u())
+    rxv(out, st, mm, sf)
+    s(out, l_v())
+    g(out, l_v())
+    o(out, 80)
+    o(out, 4)
+    o(out, 126)
+    k(out, 0)
+    o(out, 5)
+    g(out, l_u())
+    g(out, l_v())
+    o(out, 128)
+    o(out, 11)
+    wx(out, st, d)
+    1
+  },
+  3 => {
+    rxv(out, st, n, sf)
+    if sf == 0 then o(out, 196)
+    s(out, l_u())
+    rxv(out, st, mm, sf)
+    if sf == 0 then o(out, 196)
+    s(out, l_v())
+    g(out, l_v())
+    o(out, 80)
+    o(out, 4)
+    o(out, 126)
+    k(out, 0)
+    o(out, 5)
+    g(out, l_v())
+    k(out, -1)
+    o(out, 81)
+    o(out, 4)
+    o(out, 126)
+    k(out, 0)
+    g(out, l_u())
+    o(out, 125)
+    o(out, 5)
+    g(out, l_u())
+    g(out, l_v())
+    o(out, 127)
+    o(out, 11)
+    o(out, 11)
+    fit(out, sf)
+    wx(out, st, d)
+    1
+  },
+  c => if c >= 8 and c <= 11 then {
+    rxv(out, st, n, sf)
+    if sf == 1 then {
+      rxv(out, st, mm, sf)
+      k(out, 63)
+      o(out, 131)
+      o(out, match c {
+        8 => 134,
+        9 => 136,
+        10 => 135,
+        _ => 138,
+      })
+    } else {
+      o(out, 167)
+      rxv(out, st, mm, sf)
+      o(out, 167)
+      o(out, match c {
+        8 => 116,
+        9 => 118,
+        10 => 117,
+        _ => 120,
+      })
+      o(out, 173)
+    }
+    wx(out, st, d)
+    1
+  } else 0,
+}
+
+fn bswap(mut out: Bytes) -> Unit = {
+  let bytes2 = 71777214294589695
+  let halves = 281470681808895
+  g(out, l_u())
+  k(out, 8)
+  o(out, 136)
+  k(out, bytes2)
+  o(out, 131)
+  g(out, l_u())
+  k(out, bytes2)
+  o(out, 131)
+  k(out, 8)
+  o(out, 134)
+  o(out, 132)
+  s(out, l_u())
+  g(out, l_u())
+  k(out, 16)
+  o(out, 136)
+  k(out, halves)
+  o(out, 131)
+  g(out, l_u())
+  k(out, halves)
+  o(out, 131)
+  k(out, 16)
+  o(out, 134)
+  o(out, 132)
+  k(out, 32)
+  o(out, 137)
+}
+
+fn swap_step(mut out: Bytes, mask: Int, width: Int) -> Unit = {
+  g(out, l_u())
+  k(out, width)
+  o(out, 136)
+  k(out, mask)
+  o(out, 131)
+  g(out, l_u())
+  k(out, mask)
+  o(out, 131)
+  k(out, width)
+  o(out, 134)
+  o(out, 132)
+  s(out, l_u())
+}
+
+fn reverse_bits(mut out: Bytes) -> Unit = {
+  swap_step(out, 6148914691236517205, 1)
+  swap_step(out, 3689348814741910323, 2)
+  swap_step(out, 1085102592571150095, 4)
+  bswap(out)
+}
+
+fn one_source(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Int =
+  if mm != 0 then 0
+  else match bits.field(i, 10, 6) {
+    0 => {
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      reverse_bits(out)
+      if sf == 0 then {
+        k(out, 32)
+        o(out, 136)
+      }
+      wx(out, st, d)
+      1
+    },
+    1 => {
+      let mask = 71777214294589695
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      g(out, l_u())
+      k(out, 8)
+      o(out, 136)
+      k(out, mask)
+      o(out, 131)
+      g(out, l_u())
+      k(out, mask)
+      o(out, 131)
+      k(out, 8)
+      o(out, 134)
+      o(out, 132)
+      fit(out, sf)
+      wx(out, st, d)
+      1
+    },
+    2 => {
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      bswap(out)
+      k(out, 32)
+      o(out, if sf == 1 then 138 else 136)
+      wx(out, st, d)
+      1
+    },
+    3 => if sf == 0 then 0 else {
+      rxv(out, st, n, sf)
+      s(out, l_u())
+      bswap(out)
+      wx(out, st, d)
+      1
+    },
+    4 => {
+      rxv(out, st, n, sf)
+      o(out, 121)
+      if sf == 0 then {
+        k(out, 32)
+        o(out, 125)
+      }
+      wx(out, st, d)
+      1
+    },
+    5 => {
+      rxv(out, st, n, sf)
+      if sf == 0 then o(out, 196)
+      s(out, l_u())
+      g(out, l_u())
+      g(out, l_u())
+      k(out, 63)
+      o(out, 135)
+      o(out, 133)
+      o(out, 121)
+      k(out, if sf == 1 then 1 else 33)
+      o(out, 125)
+      wx(out, st, d)
+      1
+    },
+    _ => 0,
+  }
+
+fn umulh(mut out: Bytes) -> Unit = {
+  g(out, l_u())
+  k(out, low32())
+  o(out, 131)
+  g(out, l_v())
+  k(out, low32())
+  o(out, 131)
+  o(out, 126)
+  s(out, l_p())
+  g(out, l_u())
+  k(out, low32())
+  o(out, 131)
+  g(out, l_v())
+  k(out, 32)
+  o(out, 136)
+  o(out, 126)
+  s(out, l_q())
+  g(out, l_u())
+  k(out, 32)
+  o(out, 136)
+  g(out, l_v())
+  k(out, low32())
+  o(out, 131)
+  o(out, 126)
+  s(out, l_r1())
+  g(out, l_u())
+  k(out, 32)
+  o(out, 136)
+  g(out, l_v())
+  k(out, 32)
+  o(out, 136)
+  o(out, 126)
+  s(out, l_r2())
+  g(out, l_p())
+  k(out, 32)
+  o(out, 136)
+  g(out, l_q())
+  k(out, low32())
+  o(out, 131)
+  o(out, 124)
+  g(out, l_r1())
+  k(out, low32())
+  o(out, 131)
+  o(out, 124)
+  s(out, l_p())
+  g(out, l_r2())
+  g(out, l_q())
+  k(out, 32)
+  o(out, 136)
+  o(out, 124)
+  g(out, l_r1())
+  k(out, 32)
+  o(out, 136)
+  o(out, 124)
+  g(out, l_p())
+  k(out, 32)
+  o(out, 136)
+  o(out, 124)
+}
+
+fn three_source(mut out: Bytes, mut st: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Int = {
+  let ra = bits.field(i, 10, 5)
+  let minus = bits.bit(i, 15) == 1
+  let op = bits.field(i, 21, 3)
+  let combine = if minus then 125 else 124
+  match op {
+    0 => {
+      rx(out, st, ra)
+      rxv(out, st, n, sf)
+      rxv(out, st, mm, sf)
+      o(out, 126)
+      o(out, combine)
+      fit(out, sf)
+      wx(out, st, d)
+      1
+    },
+    1 => if sf == 0 then 0 else {
+      rx(out, st, ra)
+      rx(out, st, n)
+      o(out, 196)
+      rx(out, st, mm)
+      o(out, 196)
+      o(out, 126)
+      o(out, combine)
+      wx(out, st, d)
+      1
+    },
+    5 => if sf == 0 then 0 else {
+      rx(out, st, ra)
+      rx(out, st, n)
+      fit32(out)
+      rx(out, st, mm)
+      fit32(out)
+      o(out, 126)
+      o(out, combine)
+      wx(out, st, d)
+      1
+    },
+    2 => if sf == 0 or minus or ra != 31 then 0 else {
+      rx(out, st, n)
+      s(out, l_u())
+      rx(out, st, mm)
+      s(out, l_v())
+      umulh(out)
+      g(out, l_v())
+      k(out, 0)
+      g(out, l_u())
+      k(out, 0)
+      o(out, 83)
+      o(out, 27)
+      o(out, 125)
+      g(out, l_u())
+      k(out, 0)
+      g(out, l_v())
+      k(out, 0)
+      o(out, 83)
+      o(out, 27)
+      o(out, 125)
+      wx(out, st, d)
+      1
+    },
+    6 => if sf == 0 or minus or ra != 31 then 0 else {
+      rx(out, st, n)
+      s(out, l_u())
+      rx(out, st, mm)
+      s(out, l_v())
+      umulh(out)
+      wx(out, st, d)
+      1
+    },
+    _ => 0,
+  }
+}
+
+fn successors(i: Int, here: Int) -> List[Int] = {
+  let top = bits.field(i, 26, 6)
+  if top == 5 then [target(here, bits.field(i, 0, 26), 26)]
+  else if top == 37 then [target(here, bits.field(i, 0, 26), 26), here + 4]
+  else if bits.field(i, 24, 8) == 84 then [target(here, bits.field(i, 5, 19), 19), here + 4]
+  else if bits.field(i, 25, 6) == 26 then [target(here, bits.field(i, 5, 19), 19), here + 4]
+  else if bits.field(i, 25, 6) == 27 then [target(here, bits.field(i, 5, 14), 14), here + 4]
+  else if bits.field(i, 25, 7) == 107 and bits.field(i, 21, 4) == 1 then [here + 4]
+  else []
+}
+
+fn readable(m: Bytes, pc: Int) -> Bool = pc >= 4096 and pc <= bytes.len(m) - 4 and int.band(pc, 3) == 0
+
+fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes, mut st: Bytes) -> Piece = {
+  if not readable(m, pc) then {
+    leave(out, st, pc, j)
+    { head: head, code: out, used: bytes.new(), len: j, tail: false, next: [], end: pc }
+  } else {
+    let i = bytes.get_u32_le(m, pc) ?? 0
+    var piece = bytes.new()
+    let before = bytes.slice(st, 0, bytes.len(st))
+    let kind = emit(piece, st, i, pc, j)
+    if kind == 0 then {
+      bytes.copy_from(st, before, 0, 0, bytes.len(st))
+      leave(out, st, pc, j)
+      { head: head, code: out, used: bytes.new(), len: j, tail: false, next: [], end: pc }
+    } else {
+      bytes.append_bytes(out, piece)
+      if kind == 1 then {
+        if j + 1 >= longest_block() then {
+          k(out, pc + 4)
+          { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
+        } else grow(m, head, pc + 4, j + 1, out, st)
+      }
+      else if kind == 2 then { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
+      else { head: head, code: out, used: bytes.new(), len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
+    }
+  }
+}
+
+fn block(m: Bytes, head: Int, preset: Bytes) -> Option[Piece] = {
+  var out = bytes.new()
+  var st = bytes.slice(preset, 0, bytes.len(preset))
+  let p = grow(m, head, head, 0, out, st)
+  if p.len == 0 then none else some({ ...p, used: st })
+}
+
+fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool = h == start or not map.contains(done, h)
+
+fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], found: List[Piece]) -> List[Piece] =
+  if list.len(found) >= most_blocks() then found
+  else match queue {
+    [] => found,
+    [h, ..rest] => {
+      if list.contains(seen, h) or not readable(m, h) or int.abs(h - start) >= reach() or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, found)
+      else match block(m, h, bytes.zeros(48)) {
+        none => gather(m, start, heat, done, rest, seen + [h], found),
+        some(p) => gather(m, start, heat, done, rest + p.next, seen + [h], found + [p]),
+      }
+    },
+  }
+
+fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Option[Built] = {
+  let pieces = gather(m, start, heat, done, [start], [], [])
+  if pieces == [] then none
+  else {
+    let heads = list.map(pieces, (p) => p.head)
+    let lo = list.fold(heads, start, (a, h) => int.min(a, h))
+    let hi = list.fold(heads, start, (a, h) => int.max(a, h))
+    let ends = list.fold(pieces, hi, (a, p) => int.max(a, p.end))
+    let n = list.len(pieces)
+    let slots = (hi - lo) / 4 + 1
+    let slot_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, (p.head - lo) / 4, idx))
+    let targets = list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? n)
+    let index_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, p.head, idx))
+    var preset = bytes.zeros(48)
+    var code = bytes.new()
+    regload(code, 256)
+    s(code, l_pc())
+    g(code, l_msize())
+    k(code, 4096)
+    o(code, 125)
+    s(code, l_lim())
+    for r in list.range(0, 33) {
+      if (bits.byte(preset, r)) != 0 then {
+        regload(code, home(r))
+        s(code, l_cache(r))
+      }
+    }
+    o(code, 2)
+    o(code, 64)
+    o(code, 3)
+    o(code, 64)
+    g(code, l_done())
+    g(code, l_budget())
+    o(code, 89)
+    o(code, 4)
+    o(code, 64)
+    g(code, l_pc())
+    s(code, l_xp())
+    k(code, 0)
+    s(code, l_xj())
+    wasm.br(code, 2)
+    o(code, 11)
+    o(code, 2)
+    o(code, 64)
+    for _ in pieces {
+      o(code, 2)
+      o(code, 64)
+    }
+    g(code, l_pc())
+    k(code, lo)
+    o(code, 125)
+    s(code, l_a())
+    g(code, l_a())
+    k(code, slots * 4)
+    o(code, 90)
+    g(code, l_a())
+    k(code, 3)
+    o(code, 131)
+    o(code, 167)
+    o(code, 114)
+    wasm.br_if(code, n)
+    g(code, l_a())
+    k(code, 2)
+    o(code, 136)
+    o(code, 167)
+    wasm.br_table(code, targets, n)
+    for (idx, p) in list.enumerate(pieces) {
+      o(code, 11)
+      var written = bytes.zeros(48)
+      for r in list.range(0, 33) {
+        if (bits.byte(p.used, r)) == 3 then bytes.put_u8(written, r, 3)
+      }
+      o(code, 2)
+      o(code, 64)
+      var st = bytes.zeros(48)
+      for r in list.range(0, 33) {
+        if (bits.byte(written, r)) == 3 then {
+          regload(code, home(r))
+          s(code, l_cache(r))
+          bytes.put_u8(st, r, 1)
+        }
+      }
+      match block(m, p.head, st) {
+        some(again) => {
+          bytes.append_bytes(code, again.code)
+          if again.tail then {
+            s(code, l_pc())
+            flush(code, written)
+            g(code, l_done())
+            k(code, again.len)
+            o(code, 124)
+            s(code, l_done())
+            for t in list.unique(again.next) {
+              let jdx = map.get(index_of, t) ?? -1
+              if jdx > idx then {
+                g(code, l_pc())
+                k(code, t)
+                o(code, 81)
+                wasm.br_if(code, jdx - idx)
+              }
+            }
+            wasm.br(code, n - idx + 1)
+          }
+        },
+        none => {
+          mark(code, p.head, 0)
+          wasm.br(code, 0)
+        },
+      }
+      o(code, 11)
+      flush(code, written)
+      wasm.br(code, n - idx + 1)
+    }
+    o(code, 11)
+    flush(code, preset)
+    g(code, l_rb())
+    g(code, l_pc())
+    wasm.access(code, 55, 3, 256)
+    g(code, l_rb())
+    wasm.access(code, 40, 2, 400)
+    o(code, 173)
+    s(code, l_w())
+    g(code, l_w())
+    g(code, l_pc())
+    k(code, 2)
+    o(code, 136)
+    k(code, 65535)
+    o(code, 131)
+    k(code, 4)
+    o(code, 134)
+    o(code, 124)
+    s(code, l_t())
+    g(code, l_w())
+    o(code, 80)
+    o(code, 69)
+    g(code, l_t())
+    o(code, 167)
+    wasm.access(code, 41, 3, 0)
+    g(code, l_pc())
+    o(code, 81)
+    o(code, 113)
+    o(code, 4)
+    o(code, 126)
+    g(code, l_t())
+    o(code, 167)
+    wasm.access(code, 41, 3, 8)
+    o(code, 5)
+    g(code, l_pc())
+    o(code, 16)
+    wasm.uleb(code, 0)
+    o(code, 172)
+    o(code, 11)
+    s(code, l_a())
+    g(code, l_a())
+    k(code, 0)
+    o(code, 83)
+    o(code, 4)
+    o(code, 64)
+    g(code, l_done())
+    o(code, 15)
+    o(code, 11)
+    g(code, l_mb())
+    g(code, l_msize())
+    g(code, l_rb())
+    g(code, l_budget())
+    g(code, l_done())
+    g(code, l_a())
+    o(code, 167)
+    o(code, 19)
+    wasm.uleb(code, 0)
+    wasm.uleb(code, 0)
+    o(code, 11)
+    o(code, 11)
+    flush(code, preset)
+    g(code, l_rb())
+    g(code, l_xp())
+    wasm.access(code, 55, 3, 256)
+    g(code, l_done())
+    g(code, l_xj())
+    o(code, 124)
+    o(code, 15)
+    some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
+  }
+}
+
+fn bundle(regions: List[Built]) -> (Bytes, Bytes, Bytes) = {
+  var heads = bytes.new()
+  var spans = bytes.new()
+  for (k, r) in list.enumerate(regions) {
+    for h in r.starts {
+      bytes.append_i64_le(heads, h)
+      bytes.append_i64_le(heads, k)
+    }
+    for (lo, hi) in r.spans {
+      bytes.append_i64_le(spans, k)
+      bytes.append_i64_le(spans, lo)
+      bytes.append_i64_le(spans, hi)
+    }
+  }
+  (wasm.assemble(extra_locals(), list.map(regions, (r) => r.body)), heads, spans)
+}
+
+fn vlo(mut out: Bytes, n: Int) -> Unit = regload(out, vat(n))
+
+fn vhi(mut out: Bytes, n: Int) -> Unit = regload(out, vat(n) + 8)
+
+fn wvlo(mut out: Bytes, n: Int) -> Unit = regstore(out, vat(n))
+
+fn wvhi(mut out: Bytes, n: Int) -> Unit = regstore(out, vat(n) + 8)
+
+fn lane_high(w: Int) -> Int = bits.replicate(int.bshl(1, w - 1), w, 64)
+
+fn lane_ones(w: Int) -> Int = if w >= 64 then -1 else int.bshl(1, w) - 1
+
+fn swar_add(mut out: Bytes, w: Int, sub: Bool) -> Unit = {
+  let h = lane_high(w)
+  if w == 64 then o(out, if sub then 125 else 124)
+  else {
+    s(out, l_q())
+    s(out, l_p())
+    if sub then {
+      g(out, l_p())
+      k(out, h)
+      o(out, 132)
+      g(out, l_q())
+      k(out, int.bnot(h))
+      o(out, 131)
+      o(out, 125)
+      g(out, l_p())
+      g(out, l_q())
+      k(out, -1)
+      o(out, 133)
+      o(out, 133)
+      k(out, h)
+      o(out, 131)
+      o(out, 133)
+    } else {
+      g(out, l_p())
+      k(out, int.bnot(h))
+      o(out, 131)
+      g(out, l_q())
+      k(out, int.bnot(h))
+      o(out, 131)
+      o(out, 124)
+      g(out, l_p())
+      g(out, l_q())
+      o(out, 133)
+      k(out, h)
+      o(out, 131)
+      o(out, 133)
+    }
+  }
+}
+
+fn swar_zero(mut out: Bytes, w: Int, nonzero: Bool) -> Unit = {
+  if w == 64 then {
+    o(out, 80)
+    if nonzero then o(out, 69)
+    o(out, 173)
+    s(out, l_p())
+    k(out, 0)
+    g(out, l_p())
+    o(out, 125)
+  } else {
+    let h = lane_high(w)
+    s(out, l_p())
+    g(out, l_p())
+    k(out, int.bnot(h))
+    o(out, 131)
+    k(out, int.bnot(h))
+    o(out, 124)
+    g(out, l_p())
+    o(out, 132)
+    if not nonzero then {
+      k(out, -1)
+      o(out, 133)
+    }
+    k(out, h)
+    o(out, 131)
+    k(out, w - 1)
+    o(out, 136)
+    k(out, lane_ones(w))
+    o(out, 126)
+  }
+}
+
+fn half(mut out: Bytes, n: Int, hi: Bool) -> Unit = if hi then vhi(out, n) else vlo(out, n)
+
+fn vector(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  let u = bits.bit(i, 29)
+  let size = bits.field(i, 22, 2)
+  let w = int.bshl(8, size)
+  let three = bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1
+  let opcode = bits.field(i, 11, 5)
+  let copy = bits.bit(i, 31) == 0 and bits.field(i, 21, 8) == 112 and bits.bit(i, 15) == 0 and bits.bit(i, 10) == 1
+  let imm5 = bits.field(i, 16, 5)
+  let lane = if imm5 == 0 then -1 else int.count_trailing_zeros(imm5)
+  if three and opcode == 3 and (u == 0 or size == 0) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        if u == 0 and (size == 1 or size == 3) then {
+          k(out, -1)
+          o(out, 133)
+        }
+        o(out, match (u, size) {
+          (1, _) => 133,
+          (_, 0) => 131,
+          (_, 1) => 131,
+          _ => 132,
+        })
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if three and opcode == 16 and (q == 1 or size != 3) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        swar_add(out, w, u == 1)
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if three and opcode == 17 and (q == 1 or size != 3) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        o(out, if u == 1 then 133 else 131)
+        swar_zero(out, w, u == 0)
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 1 and lane >= 0 and lane <= 3 and (q == 1 or lane < 3) then {
+    rx(out, st, n)
+    k(out, lane_ones(int.bshl(8, lane)))
+    o(out, 131)
+    k(out, bits.replicate(1, int.bshl(8, lane), 64))
+    o(out, 126)
+    s(out, l_u())
+    g(out, l_u())
+    wvlo(out, d)
+    if q == 1 then g(out, l_u()) else k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 7 and lane >= 0 and lane <= 3 and (lane == 3) == (q == 1) then {
+    let index = int.bshr_logical(imm5, lane + 1)
+    let bit = index * int.bshl(8, lane)
+    half(out, n, bit >= 64)
+    if bit % 64 > 0 then {
+      k(out, bit % 64)
+      o(out, 136)
+    }
+    if lane < 3 then {
+      k(out, lane_ones(int.bshl(8, lane)))
+      o(out, 131)
+    }
+    wx(out, st, d)
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 0 and lane >= 0 and lane <= 3 and (q == 1 or lane < 3) then {
+    let ew = int.bshl(8, lane)
+    let bit = int.bshr_logical(imm5, lane + 1) * ew
+    half(out, n, bit >= 64)
+    if bit % 64 > 0 then {
+      k(out, bit % 64)
+      o(out, 136)
+    }
+    if ew < 64 then {
+      k(out, lane_ones(ew))
+      o(out, 131)
+      k(out, bits.replicate(1, ew, 64))
+      o(out, 126)
+    }
+    s(out, l_u())
+    g(out, l_u())
+    wvlo(out, d)
+    if q == 1 then g(out, l_u()) else k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 16, 5) >= 6 and bits.field(i, 16, 5) <= 7 and (bits.field(i, 22, 2) == 0 or bits.field(i, 22, 2) == 1) and (bits.bit(i, 31) == 1) == (bits.field(i, 22, 2) == 1) then {
+    let to_fp = bits.bit(i, 16) == 1
+    let wide = bits.bit(i, 31) == 1
+    if to_fp then {
+      rx(out, st, n)
+      if not wide then fit32(out)
+      wvlo(out, d)
+      k(out, 0)
+      wvhi(out, d)
+    } else {
+      vlo(out, n)
+      if not wide then fit32(out)
+      wx(out, st, d)
+    }
+    1
+  }
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.bit(i, 31) == 1 and bits.field(i, 22, 2) == 2 and (bits.field(i, 16, 5) == 14 or bits.field(i, 16, 5) == 15) then {
+    if bits.field(i, 16, 5) == 14 then {
+      vhi(out, n)
+      wx(out, st, d)
+    } else {
+      rx(out, st, n)
+      wvhi(out, d)
+    }
+    1
+  }
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 19, 2) == 0 and (bits.field(i, 16, 3) == 2 or bits.field(i, 16, 3) == 3) and bits.field(i, 22, 2) <= 1 then {
+    let signed = bits.field(i, 16, 3) == 2
+    rx(out, st, n)
+    if bits.bit(i, 31) == 0 then {
+      if signed then o(out, 196) else fit32(out)
+    }
+    o(out, if signed then 185 else 186)
+    if bits.field(i, 22, 2) == 1 then o(out, 189)
+    else {
+      o(out, 182)
+      o(out, 188)
+      o(out, 173)
+    }
+    wvlo(out, d)
+    k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if three and (opcode == 6 or opcode == 7) and (q == 1 or size != 3) then {
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        vlane(out, false, lane_at, w, u == 0)
+        vlane(out, true, lane_at, w, u == 0)
+        o(out, match (u, opcode) {
+          (1, 6) => 86,
+          (1, _) => 90,
+          (_, 6) => 85,
+          _ => 89,
+        })
+        o(out, 173)
+        k(out, lane_ones(w))
+        o(out, 126)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
+  else if three and (opcode == 20 or opcode == 21) and size != 3 then {
+    let total = (q + 1) * (64 / w)
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        let from_m = lane_at >= total / 2
+        let first = 2 * (if from_m then lane_at - total / 2 else lane_at)
+        vlane(out, from_m, first, w, u == 0)
+        vlane(out, from_m, first + 1, w, u == 0)
+        vlane(out, from_m, first, w, u == 0)
+        vlane(out, from_m, first + 1, w, u == 0)
+        o(out, match (u, opcode) {
+          (1, 20) => 86,
+          (1, _) => 84,
+          (_, 20) => 85,
+          _ => 83,
+        })
+        o(out, 27)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 14 and bits.bit(i, 21) == 0 and bits.bit(i, 15) == 0 and bits.field(i, 10, 2) == 2 and bits.field(i, 12, 3) != 0 and bits.field(i, 12, 3) != 4 and (q == 1 or size != 3) then {
+    let opc = bits.field(i, 12, 3)
+    let total = (q + 1) * (64 / w)
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        let pair = lane_at / 2
+        let odd = lane_at % 2
+        let (from_m, src) = match opc {
+          1 => (2 * lane_at >= total, (2 * lane_at) % total),
+          5 => (2 * lane_at + 1 >= total, (2 * lane_at + 1) % total),
+          3 => (odd == 1, pair),
+          7 => (odd == 1, pair + total / 2),
+          2 => (odd == 1, 2 * pair),
+          _ => (odd == 1, 2 * pair + 1),
+        }
+        vlane(out, from_m, src, w, false)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
+  else constant(out, i)
+}
+
+fn vsources(mut out: Bytes, n: Int, mm: Int, q: Int) -> Unit = {
+  vlo(out, n)
+  s(out, l_p())
+  vlo(out, mm)
+  s(out, l_r1())
+  if q == 1 then {
+    vhi(out, n)
+    s(out, l_q())
+    vhi(out, mm)
+    s(out, l_r2())
+  }
+}
+
+fn vlane(mut out: Bytes, from_m: Bool, lane_at: Int, w: Int, signed: Bool) -> Unit = {
+  let at = lane_at * w
+  let src = match (from_m, at >= 64) {
+    (true, true) => l_r2(),
+    (true, false) => l_r1(),
+    (false, true) => l_q(),
+    _ => l_p(),
+  }
+  let shift = at % 64
+  g(out, src)
+  if signed then {
+    let up = 64 - shift - w
+    if up > 0 then {
+      k(out, up)
+      o(out, 134)
+    }
+    if w < 64 then {
+      k(out, 64 - w)
+      o(out, 135)
+    }
+  } else {
+    if shift > 0 then {
+      k(out, shift)
+      o(out, 136)
+    }
+    if w < 64 then {
+      k(out, lane_ones(w))
+      o(out, 131)
+    }
+  }
+}
+
+fn vplace(mut out: Bytes, lane_at: Int, w: Int, acc: Int, first: Bool) -> Unit = {
+  if w < 64 then {
+    k(out, lane_ones(w))
+    o(out, 131)
+  }
+  let shift = (lane_at * w) % 64
+  if shift > 0 then {
+    k(out, shift)
+    o(out, 134)
+  }
+  if not first then {
+    g(out, acc)
+    o(out, 132)
+  }
+  s(out, acc)
+}
+
+fn vfinish(mut out: Bytes, d: Int, q: Int) -> Unit = {
+  g(out, l_u())
+  wvlo(out, d)
+  if q == 1 then g(out, l_v()) else k(out, 0)
+  wvhi(out, d)
+}
+
+fn immediate_form(i: Int) -> Bool = {
+  let modified = bits.bit(i, 31) == 0 and bits.field(i, 19, 10) == 480 and bits.bit(i, 10) == 1
+  let cmode = bits.field(i, 12, 4)
+  let reads_d = int.band(cmode, 1) == 1 and cmode < 12
+  let scalar = bits.field(i, 29, 3) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 5, 8) == 128
+  (modified and not reads_d) or scalar
+}
+
+fn constant(mut out: Bytes, i: Int) -> Int = if not immediate_form(i) then 0 else {
+  var a = bytes.zeros(1024)
+  var b = bytes.zeros(1024)
+  for x in list.range(0, 128) {
+    bytes.put_i64_le(b, x * 8, -1 - x)
+  }
+  let fa = simd.execute(a, i, 0)
+  let fb = simd.execute(b, i, 15)
+  let d = bits.field(i, 0, 5)
+  let changed = list.range(0, 128) |> list.filter((x) => bytes.get_i64_le(a, x * 8) != some(0) or bytes.get_i64_le(b, x * 8) != some(-1 - x))
+  let only_d = list.all(changed, (x) => x == vat(d) / 8 or x == vat(d) / 8 + 1)
+  let same = bytes.get_i64_le(a, vat(d)) == bytes.get_i64_le(b, vat(d)) and bytes.get_i64_le(a, vat(d) + 8) == bytes.get_i64_le(b, vat(d) + 8)
+  let stopped = bytes.get_i64_le(a, 280) != some(0) or bytes.get_i64_le(b, 280) != some(-36)
+  if fa != 0 or fb != 15 or not only_d or not same or stopped then 0
+  else {
+    k(out, bytes.get_i64_le(a, vat(d)) ?? 0)
+    wvlo(out, d)
+    k(out, bytes.get_i64_le(a, vat(d) + 8) ?? 0)
+    wvhi(out, d)
+    1
+  }
+}
+
+fn exclusive(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let n = int.bshl(1, bits.field(i, 30, 2))
+  let ordered = bits.bit(i, 23) == 1
+  let loading = bits.bit(i, 22) == 1
+  let two = bits.bit(i, 21) == 1
+  let status = bits.field(i, 16, 5)
+  let t2 = bits.field(i, 10, 5)
+  let t = bits.field(i, 0, 5)
+  if ordered and two then 0
+  else if two and n < 4 then 0
+  else {
+    rxs(out, st, bits.field(i, 5, 5))
+    s(out, l_a())
+    within(out, st, if two then n * 2 else n, here, j)
+    if loading then {
+      gload(out, n, false, 0)
+      s(out, l_u())
+      if two then {
+        gload(out, n, false, n)
+        s(out, l_v())
+      }
+      g(out, l_u())
+      wx(out, st, t)
+      if two then {
+        g(out, l_v())
+        wx(out, st, t2)
+      }
+    } else {
+      ea(out)
+      rx(out, st, t)
+      wasm.access(out, store_op(n), 0, 0)
+      if two then {
+        ea(out)
+        rx(out, st, t2)
+        wasm.access(out, store_op(n), 0, n)
+      }
+      if not ordered then {
+        k(out, 0)
+        wx(out, st, status)
+      }
+    }
+    1
+  }
+}
+
+fn structures(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let count = match bits.field(i, 12, 4) {
+    7 => 1,
+    10 => 2,
+    6 => 3,
+    2 => 4,
+    _ => 0,
+  }
+  let q = bits.bit(i, 30)
+  if bits.field(i, 12, 4) == 8 and bits.bit(i, 22) == 1 and (q == 1 or bits.field(i, 10, 2) != 3) then {
+    let w = int.bshl(8, bits.field(i, 10, 2))
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let total = 2 * (q + 1) * 8
+    let lanes128 = 128 / w
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    s(out, l_a())
+    within(out, st, total, here, j)
+    for (word, slot) in list.enumerate([l_p(), l_q(), l_r1(), l_r2()]) {
+      if word < total / 8 then {
+        ea(out)
+        wasm.access(out, 41, 0, word * 8)
+        s(out, slot)
+      }
+    }
+    if bits.bit(i, 23) == 1 then {
+      let mm = bits.field(i, 16, 5)
+      g(out, l_a())
+      if mm == 31 then k(out, total) else rx(out, st, mm)
+      o(out, 124)
+      wxs(out, st, n)
+    }
+    for r in [0, 1] {
+      for h in list.range(0, q + 1) {
+        for e in list.range(0, 64 / w) {
+          let lane_at = h * (64 / w) + e
+          let src = 2 * lane_at + r
+          vlane(out, src >= lanes128, src % lanes128, w, false)
+          vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), e == 0)
+        }
+      }
+      vfinish(out, int.band(t + r, 31), q)
+    }
+    1
+  }
+  else if count == 0 then 0
+  else {
+    let w = if bits.bit(i, 30) == 1 then 16 else 8
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let total = count * w
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    s(out, l_a())
+    within(out, st, total, here, j)
+    for e in list.range(0, count) {
+      let reg = int.band(t + e, 31)
+      if bits.bit(i, 22) == 1 then vload(out, reg, w, e * w) else vstore(out, reg, w, e * w)
+    }
+    if bits.bit(i, 23) == 1 then {
+      let mm = bits.field(i, 16, 5)
+      g(out, l_p())
+      if mm == 31 then k(out, total) else rx(out, st, mm)
+      o(out, 124)
+      wxs(out, st, n)
+    }
+    1
+  }
+}

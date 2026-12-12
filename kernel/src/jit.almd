@@ -1,0 +1,133 @@
+import self.cpu
+import self.translate
+
+@extern(rs, "host", "nk_load")
+@extern(wasm, "nautra_kernel", "load")
+fn load(space: Int, m: Bytes, code: Bytes, heads: Bytes, spans: Bytes) -> Int
+
+@extern(rs, "host", "nk_enter")
+@extern(wasm, "nautra_kernel", "enter")
+fn enter(space: Int, m: Bytes, regs: Bytes, cache: Bytes, budget: Int) -> Int
+
+@extern(rs, "host", "nk_ready")
+@extern(wasm, "nautra_kernel", "ready")
+fn ready(id: Int) -> Int
+
+@extern(rs, "host", "nk_clear")
+@extern(wasm, "nautra_kernel", "clear")
+fn clear(space: Int, lo: Int, hi: Int) -> Int
+
+@extern(rs, "host", "nk_drop")
+@extern(wasm, "nautra_kernel", "drop")
+fn forget(id: Int) -> Int
+
+type Region = { id: Int, lo: Int, hi: Int }
+
+type Jit = { space: Int, on: Bool, hot: Int, heat: Map[Int, Int], done: Map[Int, Int], missed: Map[Int, Int], cache: Bytes, regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
+
+fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot, heat: map.new(), done: map.new(), missed: map.new(), cache: if space > 0 then bytes.zeros(1048576) else bytes.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
+
+fn hot() -> Int = 50
+
+fn batch() -> Int = 16
+
+fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
+  let cleared = clear(j.space, lo, hi)
+  let gone = if cleared == 0 then [] else list.filter(j.regions, (r) => r.lo < hi and lo < r.hi)
+  if gone == [] or cleared < -1 then j
+  else {
+    let dropped = list.fold(gone, 0, (acc, r) => acc + forget(r.id))
+    {
+      ...j,
+      regions: list.filter(j.regions, (r) => not (r.lo < hi and lo < r.hi)),
+      heat: if dropped >= 0 then map.filter(j.heat, (pc, _) => pc < lo or pc >= hi) else j.heat,
+      done: map.filter(j.done, (_, id) => not list.any(gone, (r) => r.id == id)),
+    }
+  }
+}
+
+fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
+  bytes.copy_from(m, regs, 0, 0, cpu.size())
+  let after = run(m, budget, j)
+  bytes.copy_from(regs, m, 0, 0, cpu.size())
+  after
+}
+
+fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
+  var left = budget
+  var on = j.on
+  var heat = j.heat
+  var regions = j.regions
+  var done = j.done
+  var missed = j.missed
+  var exited = false
+  var pending: List[translate.Built] = []
+  var expect = -1
+  var ran_total = 0
+  var stepped = 0
+  var entered = 0
+  var size = 0
+  var static = 0
+  while cpu.stop(m) == cpu.running() {
+    let here = cpu.pc(m)
+    let fresh_head = here != expect
+    let ran = if on and fresh_head then enter(j.space, m, m, j.cache, left) else 0
+    if ran < 0 then on = false
+    else if ran > 0 then {
+      cpu.put(m, cpu.at_count(), cpu.word(m, cpu.at_count()) + ran)
+      left = left - ran
+      ran_total = ran_total + ran
+      entered = entered + 1
+      exited = true
+      expect = -1
+    } else {
+      if on and fresh_head then {
+        let h = (map.get(heat, here) ?? 0) + 1
+        heat[here] = h
+        if h == j.hot then match translate.region(m, here, j.space, heat, done) {
+          none => (),
+          some(r) => {
+            pending = pending + [r]
+            for h2 in r.starts {
+              done[h2] = -1
+            }
+          },
+        }
+      }
+      if exited then {
+        let word = bytes.get_u32_le(m, here) ?? 0
+        missed[word] = (map.get(missed, word) ?? 0) + 1
+      }
+      exited = false
+      cpu.advance(m)
+      stepped = stepped + 1
+      left = left - 1
+      expect = here + 4
+    }
+    if left <= 0 and cpu.stop(m) == cpu.running() then cpu.halt(m, cpu.slice_over(), 0)
+    if list.len(pending) >= batch() or (pending != [] and cpu.stop(m) != cpu.running()) then {
+      let (code, heads, spans) = translate.bundle(pending)
+      let base = load(j.space, m, code, heads, spans)
+      size = size + bytes.len(code)
+      if base < 0 then on = false
+      else for (k, r) in list.enumerate(pending) {
+        regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi }]
+        static = static + r.count
+        for h2 in r.starts {
+          done[h2] = base + k
+        }
+      }
+      pending = []
+    }
+  }
+  { space: j.space, on: on, hot: j.hot, heat: heat, done: done, missed: missed, cache: j.cache, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
+}
+
+fn missed_most(j: Jit) -> String =
+  map.keys(j.missed)
+    |> list.map((k) => (map.get(j.missed, k) ?? 0, k))
+    |> list.sort
+    |> list.reverse
+    |> list.take(40)
+    |> list.map(((c, k)) => "${int.to_hex(k)}x${c}")
+    |> list.join(" ")

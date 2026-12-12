@@ -72,6 +72,8 @@ mod spawn;
 mod tools;
 #[path = "engine/trees.rs"]
 mod trees;
+#[path = "engine/translated.rs"]
+mod translated;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
@@ -161,6 +163,21 @@ pub fn nt_write_private(path: &str, text: &str) -> String {
 pub fn nt_tree(request_json: &str) -> String {
     let request = serde_json::from_str(request_json).unwrap_or_default();
     trees::answer(&request).to_string()
+}
+
+pub fn nt_bundle(request: &str) -> String {
+    let words: Vec<&str> = request.split('\n').collect();
+    let (Some(dir), Some(fuel), Some(epoch)) = (words.first(), words.get(1), words.get(2)) else { return "usage".into() };
+    unsafe {
+        libc::nice(10);
+    }
+    match Engine::new(&config_for(*fuel == "1", *epoch == "1")) {
+        Ok(engine) => {
+            translated::build_bundles(std::path::Path::new(dir), &engine);
+            String::new()
+        }
+        Err(error) => error.to_string(),
+    }
 }
 
 pub fn nt_linux_id(_: &str) -> String {
@@ -318,6 +335,7 @@ impl WasiHttpView for ComponentCtx {
 struct ModuleCtx {
     wasi: WasiP1Ctx,
     limits: StoreLimits,
+    translated: translated::Translated,
 }
 
 /// A run whose standard streams are memory instead of this process's: what
@@ -448,9 +466,29 @@ fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
 /// always on: a core module or a WASI 0.2 component ignores it, and a WASI 0.3
 /// component cannot load without it.
 fn engine_config(limits: &Limits) -> Config {
+    config_for(limits.fuel > 0, limits.timeout_ms > 0)
+}
+
+fn config_for(fuel: bool, epoch: bool) -> Config {
     let mut config = Config::new();
-    config.consume_fuel(limits.fuel > 0);
-    config.epoch_interruption(limits.timeout_ms > 0);
+    config.consume_fuel(fuel);
+    config.epoch_interruption(epoch);
+    config.wasm_tail_call(true);
+    if std::env::var("NAUTRA_REGALLOC").as_deref() == Ok("single") {
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+    }
+    if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
+        config.cranelift_opt_level(wasmtime::OptLevel::None);
+    }
+    if std::env::var_os("NAUTRA_NO_INLINE").is_none() {
+        config.compiler_inlining(wasmtime::Inlining::Yes);
+    }
+    if std::env::var_os("NAUTRA_SERIAL_COMPILE").is_some() {
+        config.parallel_compilation(false);
+    }
+    if std::env::var_os("NAUTRA_PERFMAP").is_some() {
+        config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+    }
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
     config.wasm_component_model_more_async_builtins(true);
@@ -768,7 +806,7 @@ fn range_rule(entry: &Value) -> Result<NetRule, String> {
 }
 
 fn store_limits(limits: &Limits) -> StoreLimits {
-    let builder = StoreLimitsBuilder::new();
+    let builder = StoreLimitsBuilder::new().instances(1 << 20);
     if limits.memory_bytes > 0 { builder.memory_size(limits.memory_bytes).build() } else { builder.build() }
 }
 
@@ -799,7 +837,7 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)) });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;
@@ -816,6 +854,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
 fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
+    translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }
 

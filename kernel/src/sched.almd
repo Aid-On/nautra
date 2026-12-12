@@ -1,9 +1,11 @@
 import self.cpu
+import self.jit
 import self.kernel
 import self.vfs
 import datetime
 import env
 import io
+import random
 
 type Task = { proc: kernel.Proc, mem: Bytes, regs: Bytes, state: Int, code: Int, lender: Int }
 
@@ -11,6 +13,66 @@ fn ready() -> Int = 0
 fn waiting() -> Int = 1
 fn zombie() -> Int = 2
 fn lent() -> Int = 3
+
+fn can_run(tasks: Map[Int, Task], k: Int) -> Bool = {
+  let st = state_of(tasks, k)
+  st == ready() or (st == waiting() and deliverable(proc_of(tasks, k)) != 0)
+}
+
+fn mem_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
+  some(t) => t.mem,
+  none => bytes.new(),
+}
+
+fn regs_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
+  some(t) => t.regs,
+  none => bytes.new(),
+}
+
+fn state_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.state,
+  none => zombie(),
+}
+
+fn proc_of(tasks: Map[Int, Task], k: Int) -> kernel.Proc = match map.get(tasks, k) {
+  some(t) => t.proc,
+  none => nobody().proc,
+}
+
+fn lender_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.lender,
+  none => 0,
+}
+
+fn signalled(tasks: Map[Int, Task], k: Int, sig: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(sig)) } }),
+  none => tasks,
+}
+
+fn code_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.code,
+  none => 0,
+}
+
+fn given_back(tasks: Map[Int, Task], k: Int, mem: Bytes) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, mem: mem, state: ready() }),
+  none => tasks,
+}
+
+fn reparented(tasks: Map[Int, Task], k: Int, gone: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => if t.proc.ppid == gone then map.set(tasks, k, { ...t, proc: { ...t.proc, ppid: 1 } }) else tasks,
+  none => tasks,
+}
+
+fn with_proc(tasks: Map[Int, Task], k: Int, proc: kernel.Proc) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, proc: proc }),
+  none => tasks,
+}
+
+fn woken(tasks: Map[Int, Task], k: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, state: ready() }),
+  none => tasks,
+}
 
 fn nobody() -> Task = { proc: kernel.fresh_proc(vfs.empty(), "", 0, 0), mem: bytes.new(), regs: bytes.new(), state: zombie(), code: 0, lender: 0 }
 
@@ -32,17 +94,23 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       let node = vfs.node(tree, real) ?? vfs.root_node()
       let file = vfs.contents(tree, node)
       var m = bytes.zeros(memory)
-      let img = kernel.load_program(m, tree, file)!
+      let img = kernel.load_program(m, tree, file)
+      guard img.problem == "" else err(img.problem)
+      let seed16 = random.bytes(16)
       var regs = cpu.fresh()
-      let sp = kernel.prepare_stack(m, img, args, envs, path)!
+      let sp = kernel.prepare_stack(m, img, args, envs, path, seed16)
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
-      var p = kernel.fresh_proc(tree, path, start, img.top)
+      let translating = env.get("NAUTRA_KERNEL_JIT") != some("off")
+      let counting = env.get("NAUTRA_KERNEL_STATS") != none
+      let threshold = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
+      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold) }
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0
       var next_pid = 2
+      var next_space = 2
       var result: Option[Int] = none
       var quiet = 0
       let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
@@ -80,12 +148,24 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
         }
         if p.restore_mask >= 0 then p = { ...p, mask: p.restore_mask, restore_mask: -1 }
         if p.status == none then {
-          kernel.burst(m, regs, 200000)
+          p = { ...p, code: jit.burst(m, regs, 200000, p.code) }
           let why = cpu.stop(regs)
           if why == cpu.system_call() then {
             let nr = cpu.x(regs, 8)
             let a0 = cpu.x(regs, 0)
+            let a1 = cpu.x(regs, 1)
+            let a2 = cpu.x(regs, 2)
             p = kernel.syscall(m, regs, p)!
+            let r0 = cpu.x(regs, 0)
+            p = match nr {
+              63 => { ...p, code: jit.touched(p.code, a1, a1 + a2) },
+              67 => { ...p, code: jit.touched(p.code, a1, a1 + a2) },
+              215 => { ...p, code: jit.touched(p.code, a0, a0 + a1) },
+              216 => { ...p, code: jit.touched(jit.touched(p.code, a0, a0 + a1), r0, r0 + a2) },
+              222 => { ...p, code: jit.touched(p.code, r0, r0 + a1) },
+              226 => { ...p, code: jit.touched(p.code, a0, a0 + a1) },
+              _ => p,
+            }
             if tracing then say("${cur} ${nr}(${a0}) = ${cpu.x(regs, 0)} wants ${p.wants} mask ${p.mask} pending ${p.pending}")!
             let wants = p.wants
             p = { ...p, wants: 0, waiting_in: if wants == -1 then nr else 0 }
@@ -115,10 +195,10 @@ p = { ...p, status: some(11) }
               let group = wants == 129 and target <= 0
               let pg = if target == 0 then p.pgid else 0 - target
               let hit = (q: kernel.Proc) => if group then (target == -1 and q.pid != 1) or q.pgid == pg else q.pid == target
-              let others = map.keys(tasks) |> list.filter((k) => {
-                let t = map.get(tasks, k) ?? nobody()
-                t.state != zombie() and hit(t.proc)
-              })
+              var others: List[Int] = []
+              for k in map.keys(tasks) {
+                if state_of(tasks, k) != zombie() and hit(proc_of(tasks, k)) then others = others + [k]
+              }
               let me = hit(p)
               if sig < 0 or sig > 64 then cpu.set_x(regs, 0, kernel.errno(22))
               else if not me and list.len(others) == 0 then cpu.set_x(regs, 0, kernel.errno(3))
@@ -126,8 +206,7 @@ p = { ...p, status: some(11) }
                 cpu.set_x(regs, 0, 0)
                 if sig != 0 then {
                   for k in others {
-                    let t = map.get(tasks, k) ?? nobody()
-                    tasks = map.set(tasks, k, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(sig)) } })
+                    tasks = signalled(tasks, k, sig)
                   }
                   if me then p = { ...p, pending: int.bor(p.pending, kernel.sig_bit(sig)) }
                 }
@@ -137,17 +216,21 @@ p = { ...p, status: some(11) }
               let want = cpu.x(regs, 0)
               let status_at = cpu.x(regs, 1)
               let options = cpu.x(regs, 2)
-              let mine = map.keys(tasks) |> list.filter((k) => {
-                let t = map.get(tasks, k) ?? nobody()
-                t.proc.ppid == cur and (want == -1 or (want > 0 and k == want) or (want == 0 and t.proc.pgid == p.pgid) or (want < -1 and t.proc.pgid == 0 - want))
-              })
-              let dead = mine |> list.find((k) => (map.get(tasks, k) ?? nobody()).state == zombie())
+              var mine: List[Int] = []
+              var dead: Option[Int] = none
+              for k in map.keys(tasks) {
+                let q = proc_of(tasks, k)
+                if q.ppid == cur and (want == -1 or (want > 0 and k == want) or (want == 0 and q.pgid == p.pgid) or (want < -1 and q.pgid == 0 - want)) then {
+                  mine = mine + [k]
+                  if dead == none and state_of(tasks, k) == zombie() then dead = some(k)
+                }
+              }
               match dead {
                 some(k) => {
-                  let t = map.get(tasks, k) ?? nobody()
+                  let code = code_of(tasks, k)
                   tasks = map.remove(tasks, k)
                   var b = bytes.zeros(4)
-                  bytes.put_u32_le(b, 0, t.code)
+                  bytes.put_u32_le(b, 0, code)
                   if status_at != 0 and not kernel.give(m, status_at, b) then cpu.set_x(regs, 0, kernel.errno(14))
                   else cpu.set_x(regs, 0, k)
                   quiet = 0
@@ -198,17 +281,16 @@ p = { ...p, status: some(11) }
                 err(e) => cpu.set_x(regs, 0, kernel.errno(e)),
                 ok(ex) => {
                   if lender != 0 then {
-                    let parent = map.get(tasks, lender) ?? nobody()
-                    tasks = map.set(tasks, lender, { ...parent, mem: m, state: ready() })
+                    tasks = given_back(tasks, lender, m)
                     m = bytes.zeros(memory)
                     lender = 0
                   } else bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
-                  match kernel.load_program(m, p.tree, ex.file) {
-                    err(_) => {
-p = { ...p, status: some(int.bshl(127, 8)) }
-},
-                    ok(img) => {
-                      let sp2 = kernel.prepare_stack(m, img, ex.args, ex.envs, ex.path)!
+                  let img = kernel.load_program(m, p.tree, ex.file)
+                  if img.problem != "" then {
+                    p = { ...p, status: some(int.bshl(127, 8)) }
+                  } else {
+                      let exec_seed = random.bytes(16)
+                      let sp2 = kernel.prepare_stack(m, img, ex.args, ex.envs, ex.path, exec_seed)
                       bytes.copy_from(regs, cpu.fresh(), 0, 0, cpu.size())
                       cpu.set_xs(regs, 31, sp2)
                       cpu.set_pc(regs, img.entry)
@@ -218,8 +300,8 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers }
-                    },
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translating then next_space else 0, threshold) }
+                      next_space = next_space + 1
                   }
                   quiet = 0
                 },
@@ -247,17 +329,16 @@ p = { ...p, status: some(int.bshl(127, 8)) }
         }
         match p.status {
           some(code) => {
+            if counting then say("pid ${cur}: ${p.code.ran} instructions translated, ${p.code.stepped} interpreted, ${p.code.entered} entries, ${list.len(p.code.regions)} regions of ${p.code.static} instructions in ${p.code.wasm} bytes; left to the interpreter: ${jit.missed_most(p.code)}")!
             if cur == 1 then result = some(if int.band(code, 255) == 0 then int.band(int.bshr(code, 8), 255) else 128 + int.band(code, 127))
             else {
               let closed = kernel.drop_all(p, (o) => false)
               if lender != 0 then {
-                let parent = map.get(tasks, lender) ?? nobody()
-                tasks = map.set(tasks, lender, { ...parent, mem: m, state: ready() })
+                tasks = given_back(tasks, lender, m)
               }
-              tasks = map.keys(tasks) |> list.fold(tasks, (acc, k) => {
-                let t = map.get(acc, k) ?? nobody()
-                if t.proc.ppid == cur then map.set(acc, k, { ...t, proc: { ...t.proc, ppid: 1 } }) else acc
-              })
+              for k in map.keys(tasks) {
+                tasks = reparented(tasks, k, cur)
+              }
               let parent_pid = closed.ppid
               tasks = match map.get(tasks, parent_pid) {
                 some(t) => map.set(tasks, parent_pid, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(17)) } }),
@@ -272,31 +353,41 @@ p = { ...p, status: some(int.bshl(127, 8)) }
           },
           none => (),
         }
+        var others_ready = false
+        for k in map.keys(tasks) {
+          if k != cur and can_run(tasks, k) then others_ready = true
+        }
+        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none and not others_ready
+        if alone then cpu.resume(regs)
         if result == none and cpu.stop(regs) == cpu.slice_over() then {
           let blocked_now = cpu.detail(regs) == 1
-          let exited = (map.get(tasks, cur) ?? nobody()).state == zombie() and map.contains(tasks, cur)
+          let exited = map.contains(tasks, cur) and state_of(tasks, cur) == zombie()
           if not exited then {
             cpu.resume(regs)
             tasks = map.set(tasks, cur, { proc: p, mem: m, regs: regs, state: if blocked_now then waiting() else ready(), code: 0, lender: lender })
           }
           let order = map.keys(tasks) |> list.sort
-          let runnable = (k: Int) => {
-            let t = map.get(tasks, k) ?? nobody()
-            t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0)
+          var after: List[Int] = []
+          var before: List[Int] = []
+          var sleepers: List[Int] = []
+          for k in order {
+            if can_run(tasks, k) then {
+              if k > cur then after = after + [k] else before = before + [k]
+            }
+            if state_of(tasks, k) == waiting() then sleepers = sleepers + [k]
           }
-          let after = order |> list.filter((k) => k > cur and runnable(k))
-          let before = order |> list.filter((k) => k <= cur and runnable(k))
           let pick = match list.get(after + before, 0) {
             some(k) => some(k),
             none => {
-              let sleepers = order |> list.filter((k) => (map.get(tasks, k) ?? nobody()).state == waiting())
               if list.len(sleepers) == 0 or quiet > 4 * (list.len(order) + 1) then none
               else {
-                tasks = sleepers |> list.fold(tasks, (acc, k) => {
-                  let t = map.get(acc, k) ?? nobody()
-                  map.set(acc, k, { ...t, state: ready() })
-                })
-                let after2 = sleepers |> list.filter((k) => k > cur)
+                for k in sleepers {
+                  tasks = woken(tasks, k)
+                }
+                var after2: List[Int] = []
+                for k in sleepers {
+                  if k > cur then after2 = after2 + [k]
+                }
                 list.get(after2 + sleepers, 0)
               }
             },
@@ -307,14 +398,13 @@ p = { ...p, status: some(int.bshl(127, 8)) }
               result = some(124)
             },
             some(k) => {
-              let t = map.get(tasks, k) ?? nobody()
-              let shared = (map.get(tasks, cur) ?? nobody()).proc
+              let shared = proc_of(tasks, cur)
+              p = kernel.share(shared, proc_of(tasks, k))
+              m = mem_of(tasks, k)
+              regs = regs_of(tasks, k)
+              lender = lender_of(tasks, k)
               tasks = map.remove(tasks, k)
-              tasks = if map.contains(tasks, cur) then map.set(tasks, cur, { ...(map.get(tasks, cur) ?? nobody()), proc: shared }) else tasks
-              p = kernel.share(shared, t.proc)
-              m = t.mem
-              regs = t.regs
-              lender = t.lender
+              tasks = with_proc(tasks, cur, shared)
               cur = k
               cpu.resume(regs)
             },

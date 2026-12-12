@@ -5,7 +5,7 @@ fn vat(n: Int) -> Int = 512 + n * 16
 fn get(regs: Bytes, v: Int, eb: Int, k: Int) -> Int = {
   let at = vat(v) + k * eb
   match eb {
-    1 => bytes.get_u8(regs, at) ?? 0,
+    1 => bits.byte(regs, at),
     2 => bytes.get_u16_le(regs, at) ?? 0,
     4 => bytes.get_u32_le(regs, at) ?? 0,
     _ => bytes.get_i64_le(regs, at) ?? 0,
@@ -161,20 +161,19 @@ fn misc(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let lanes = count(eb, q)
   var out = bytes.zeros(16)
-  let simple = (f: (Int) -> Int) => lanewise(regs, n, d, eb, q, flags, f)
   match (u, opcode) {
     (0, 0) => reverse(regs, i, flags, 8),
     (1, 0) => reverse(regs, i, flags, 4),
     (0, 1) => reverse(regs, i, flags, 2),
-    (0, 5) => simple((v) => int.count_ones(v)),
-    (1, 5) => simple((v) => int.band(int.bnot(v), mask(eb))),
-    (0, 8) => simple((v) => all_ones(signed(v, eb) > 0, eb)),
-    (1, 8) => simple((v) => all_ones(signed(v, eb) >= 0, eb)),
-    (0, 9) => simple((v) => all_ones(v == 0, eb)),
-    (1, 9) => simple((v) => all_ones(signed(v, eb) <= 0, eb)),
-    (0, 10) => simple((v) => all_ones(signed(v, eb) < 0, eb)),
-    (0, 11) => simple((v) => int.band(int.abs(signed(v, eb)), mask(eb))),
-    (1, 11) => simple((v) => int.band(0 - v, mask(eb))),
+    (0, 5) => lanewise(regs, n, d, eb, q, flags, (v) => int.count_ones(v)),
+    (1, 5) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(int.bnot(v), mask(eb))),
+    (0, 8) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) > 0, eb)),
+    (1, 8) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) >= 0, eb)),
+    (0, 9) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(v == 0, eb)),
+    (1, 9) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) <= 0, eb)),
+    (0, 10) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) < 0, eb)),
+    (0, 11) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(int.abs(signed(v, eb)), mask(eb))),
+    (1, 11) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(0 - v, mask(eb))),
     (_, 2) => {
       for k in list.range(0, lanes / 2) {
         let a = get(regs, n, eb, k * 2)
@@ -260,7 +259,10 @@ fn across(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let opcode = bits.field(i, 12, 5)
   let n = bits.field(i, 5, 5)
   let d = bits.field(i, 0, 5)
-  let values = list.range(0, count(eb, q)) |> list.map((k) => get(regs, n, eb, k))
+  var values: List[Int] = []
+  for k in list.range(0, count(eb, q)) {
+    values = values + [get(regs, n, eb, k)]
+  }
   let pick = (better: (Int, Int) -> Bool) => values |> list.fold(list.get(values, 0) ?? 0, (acc, v) => if better(v, acc) then v else acc)
   let result = match (u, opcode) {
     (0, 27) => some(int.band(values |> list.fold(0, (a, v) => a + v), mask(eb))),
