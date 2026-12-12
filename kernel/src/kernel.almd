@@ -49,6 +49,9 @@ fn dir_kind() -> Int = 4
 fn null_kind() -> Int = 5
 fn pipe_in() -> Int = 6
 fn pipe_out() -> Int = 7
+fn zero_kind() -> Int = 8
+fn random_kind() -> Int = 9
+fn pipe_room() -> Int = 65536
 
 fn cloexec() -> Int = 524288
 
@@ -674,6 +677,9 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
   let fd = free_fd(p, 0)
   match cstring(m, path_at) {
     some("/dev/null") => (fd, set_fd(p, fd, { path: "/dev/null", at: 0, kind: null_kind(), flags: flags })),
+    some("/dev/zero") => (fd, set_fd(p, fd, { path: "/dev/zero", at: 0, kind: zero_kind(), flags: flags })),
+    some("/dev/urandom") => (fd, set_fd(p, fd, { path: "/dev/urandom", at: 0, kind: random_kind(), flags: flags })),
+    some("/dev/random") => (fd, set_fd(p, fd, { path: "/dev/random", at: 0, kind: random_kind(), flags: flags })),
     some("/dev/stdin") => dup_to(p, 0, fd, false),
     some("/dev/stdout") => dup_to(p, 1, fd, false),
     some("/dev/stderr") => dup_to(p, 2, fd, false),
@@ -759,6 +765,12 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
       if give(m, buf, got) then (bytes.len(got), p) else (errno(14), p)
     }
     else if o.kind == null_kind() then (0, p)
+    else if o.kind == zero_kind() then {
+      if give(m, buf, bytes.zeros(count)) then (count, p) else (errno(14), p)
+    }
+    else if o.kind == random_kind() then {
+      if give(m, buf, random.bytes(count)) then (count, p) else (errno(14), p)
+    }
     else if o.kind == pipe_in() then {
       let data = map.get(p.pipes, o.at) ?? bytes.new()
       if bytes.len(data) == 0 then {
@@ -803,7 +815,7 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
         }
         (count, p)
       }
-      else if o.kind == null_kind() then (count, p)
+      else if o.kind == null_kind() or o.kind == zero_kind() or o.kind == random_kind() then (count, p)
       else if o.kind == file_kind() then {
         if int.band(o.flags, 3) == 0 then (errno(9), p)
         else {
@@ -815,8 +827,14 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
       }
       else if o.kind == pipe_out() then {
         let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
+        let held = map.get(p.pipes, o.at) ?? bytes.new()
+        let room = pipe_room() - bytes.len(held)
         if readers <= 0 then (errno(32), { ...p, pending: int.bor(p.pending, sig_bit(13)) })
-        else (count, { ...p, pipes: map.set(p.pipes, o.at, (map.get(p.pipes, o.at) ?? bytes.new()) + b) })
+        else if room <= 0 then (if int.band(o.flags, 2048) != 0 then errno(11) else blocked(), p)
+        else {
+          let n = if count < room then count else room
+          (n, { ...p, pipes: map.set(p.pipes, o.at, held + bytes.slice(b, 0, n)) })
+        }
       }
       else (errno(9), p)
     },
@@ -977,7 +995,8 @@ fn readiness(p: Proc, fd: Int, events: Int) -> Int = match map.get(p.files, fd) 
     }
     else if o.kind == pipe_out() then {
       let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
-      if readers <= 0 then 8 else wants_out
+      let held = map.get(p.pipes, o.at) ?? bytes.new()
+      if readers <= 0 then 8 else if bytes.len(held) < pipe_room() then wants_out else 0
     }
     else if o.kind == stdout_kind() or o.kind == stderr_kind() then wants_out
     else int.bor(wants_in, wants_out)
