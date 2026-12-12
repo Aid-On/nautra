@@ -1844,6 +1844,10 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
+    "__bundle" => {
+      let _ = engine.nt_bundle(said |> list.join("\n"))
+      0
+    },
     "__linux" => {
       nautra_linux.serve()!
       0

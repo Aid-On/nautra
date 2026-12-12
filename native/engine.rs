@@ -165,6 +165,21 @@ pub fn nt_tree(request_json: &str) -> String {
     trees::answer(&request).to_string()
 }
 
+pub fn nt_bundle(request: &str) -> String {
+    let words: Vec<&str> = request.split('\n').collect();
+    let (Some(dir), Some(fuel), Some(epoch)) = (words.first(), words.get(1), words.get(2)) else { return "usage".into() };
+    unsafe {
+        libc::nice(10);
+    }
+    match Engine::new(&config_for(*fuel == "1", *epoch == "1")) {
+        Ok(engine) => {
+            translated::build_bundles(std::path::Path::new(dir), &engine);
+            String::new()
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
 pub fn nt_linux_id(_: &str) -> String {
     linux::linux_id()
 }
@@ -451,9 +466,13 @@ fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
 /// always on: a core module or a WASI 0.2 component ignores it, and a WASI 0.3
 /// component cannot load without it.
 fn engine_config(limits: &Limits) -> Config {
+    config_for(limits.fuel > 0, limits.timeout_ms > 0)
+}
+
+fn config_for(fuel: bool, epoch: bool) -> Config {
     let mut config = Config::new();
-    config.consume_fuel(limits.fuel > 0);
-    config.epoch_interruption(limits.timeout_ms > 0);
+    config.consume_fuel(fuel);
+    config.epoch_interruption(epoch);
     config.wasm_tail_call(true);
     if std::env::var("NAUTRA_REGALLOC").as_deref() == Ok("single") {
         config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
@@ -812,7 +831,7 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept) });
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)) });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;

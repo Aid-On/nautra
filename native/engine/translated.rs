@@ -136,8 +136,9 @@ pub(super) struct Translated {
     tried: HashSet<(i64, i64)>,
     bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
     bundled_in: HashSet<(i64, i64)>,
-    building: HashSet<i64>,
     pool: Pool,
+    flags: (bool, bool),
+    wants_bundles: bool,
     spans: Fast<u64, Vec<(i64, i64)>>,
     pages: Fast<(i64, i64), Vec<u64>>,
     heads: Fast<u64, Vec<(i64, i64)>>,
@@ -211,13 +212,27 @@ impl Drop for Translated {
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
         }
         self.pool.finish();
+        if self.wants_bundles {
+            if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
+                let _ = std::process::Command::new(me)
+                    .arg("__bundle")
+                    .arg(dir)
+                    .arg(if self.flags.0 { "1" } else { "0" })
+                    .arg(if self.flags.1 { "1" } else { "0" })
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        }
     }
 }
 
 impl Translated {
-    pub(super) fn kept_in(dir: Option<&Path>) -> Self {
+    pub(super) fn kept_in(dir: Option<&Path>, flags: (bool, bool)) -> Self {
         let mut made = Translated::default();
         made.kept = dir.map(|dir| dir.join("translated"));
+        made.flags = flags;
         made
     }
 }
@@ -613,6 +628,41 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
     Ok(())
 }
 
+fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known>, usize, &'static str)> {
+    if known.len() >= main + (main / 8).max(8) {
+        Some((known.to_vec(), 0, "bundle"))
+    } else if known.len() > covered {
+        Some((known[main.min(known.len())..].to_vec(), main, "extra"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
+    let index = dir.join("index");
+    let lock = index.join(".bundling");
+    let fresh = std::fs::metadata(&lock).and_then(|m| m.modified()).map(|t| t.elapsed().map(|e| e.as_secs() < 600).unwrap_or(true)).unwrap_or(false);
+    if fresh {
+        return;
+    }
+    let _ = std::fs::remove_file(&lock);
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
+        return;
+    }
+    let shards: Vec<i64> = std::fs::read_dir(&index)
+        .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str().and_then(|n| i64::from_str_radix(n, 16).ok())).collect())
+        .unwrap_or_default();
+    for sh in shards {
+        let known = read_shard(dir, sh);
+        let main = read_bundle(dir, sh, "bundle").map(|(_, seen, _, _)| seen).unwrap_or(0);
+        let covered = read_bundle(dir, sh, "extra").filter(|(_, seen, base, _)| *base == main && *seen > main).map(|(_, seen, _, _)| seen).unwrap_or(main);
+        if let Some((regions, base, kind)) = bundle_job(&known, main, covered) {
+            build_bundle(dir.to_path_buf(), engine.clone(), sh, regions, known.len(), base, kind);
+        }
+    }
+    let _ = std::fs::remove_file(&lock);
+}
+
 async fn load_bundle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, digest: &str, regions: Vec<Known>) -> Result<Vec<(u64, Known)>, Error> {
     let Some(module) = compiled::kept_mapped(dir, caller.engine(), digest) else { return Ok(Vec::new()) };
     let count = module.exports().count() as u64;
@@ -643,19 +693,9 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
             }
         }
         let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
-        let job = if known.len() >= main + (main / 8).max(8) {
-            Some((known.clone(), 0, "bundle"))
-        } else if known.len() > covered {
-            Some((known[main.min(known.len())..].to_vec(), main, "extra"))
-        } else {
-            None
-        };
-        if let Some((regions, base, kind)) = job {
-            if caller.data_mut().translated.building.insert(sh) {
-                let (dir, engine, considered) = (dir.to_path_buf(), caller.engine().clone(), known.len());
-                probe(7);
-                caller.data_mut().translated.pool.submit(false, Box::new(move || build_bundle(dir, engine, sh, regions, considered, base, kind)));
-            }
+        if bundle_job(&known, main, covered).is_some() {
+            probe(7);
+            caller.data_mut().translated.wants_bundles = true;
         }
         caller.data_mut().translated.bundles.insert(sh, Some(loaded));
     }
