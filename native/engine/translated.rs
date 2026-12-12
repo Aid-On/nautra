@@ -328,19 +328,21 @@ fn combine(model: &[u8], parts: &[Vec<u8>]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn bundle_file(dir: &Path, shard: i64) -> PathBuf {
-    dir.join("index").join(format!("{shard:x}.bundle"))
+fn bundle_file(dir: &Path, shard: i64, kind: &str) -> PathBuf {
+    dir.join("index").join(format!("{shard:x}.{kind}"))
 }
 
-fn read_bundle(dir: &Path, shard: i64) -> Option<(String, usize, Vec<Known>)> {
-    let text = std::fs::read_to_string(bundle_file(dir, shard)).ok()?;
+fn read_bundle(dir: &Path, shard: i64, kind: &str) -> Option<(String, usize, usize, Vec<Known>)> {
+    let text = std::fs::read_to_string(bundle_file(dir, shard, kind)).ok()?;
     let mut lines = text.lines();
-    let (digest, considered) = lines.next()?.split_once(' ')?;
-    Some((digest.to_string(), considered.parse().ok()?, lines.filter_map(parse).collect()))
+    let mut head = lines.next()?.split(' ');
+    let digest = head.next()?.to_string();
+    let considered = head.next()?.parse().ok()?;
+    let base = head.next().and_then(|b| b.parse().ok()).unwrap_or(0);
+    Some((digest, considered, base, lines.filter_map(parse).collect()))
 }
 
-fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<Known>) {
-    let considered = known.len();
+fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<Known>, considered: usize, base: usize, kind: &'static str) {
     let mut parts = Vec::new();
     let mut listed = Vec::new();
     let mut model = None;
@@ -360,12 +362,12 @@ fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<K
     if compiled::code::<compiled::Small>(Some(&dir), &engine, &combined).is_err() {
         return;
     }
-    let mut text = format!("{digest} {considered}\n");
+    let mut text = format!("{digest} {considered} {base}\n");
     for region in &listed {
         text.push_str(&line(&Known { wasm: digest.clone(), ..region.clone() }));
     }
-    let file = bundle_file(&dir, shard);
-    let scratch = dir.join("index").join(format!(".{}.{shard:x}", std::process::id()));
+    let file = bundle_file(&dir, shard, kind);
+    let scratch = dir.join("index").join(format!(".{}.{shard:x}.{kind}", std::process::id()));
     if std::fs::write(&scratch, text).is_ok() {
         let _ = std::fs::rename(&scratch, &file);
     }
@@ -534,33 +536,52 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
     Ok(())
 }
 
+async fn load_bundle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, digest: &str, regions: Vec<Known>) -> Result<Vec<(u64, Known)>, Error> {
+    let Some(module) = compiled::kept_small(dir, caller.engine(), digest) else { return Ok(Vec::new()) };
+    let count = module.0.exports().count() as u64;
+    let (table, _) = shared(caller)?;
+    let first = reserve(caller, table, count)?;
+    link(caller, memory, &module.0, first).await?;
+    probe(6);
+    Ok(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect())
+}
+
 async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, sh: i64, guest: (usize, usize)) -> Result<(), Error> {
     let space = caller.data().translated.space;
     if !caller.data_mut().translated.bundled_in.insert((space, sh)) {
         return Ok(());
     }
     if !caller.data().translated.bundles.contains_key(&sh) {
-        let mut loaded = None;
-        let mut considered = 0;
-        if let Some((digest, seen, regions)) = read_bundle(dir, sh) {
-            considered = seen;
-            if let Some(module) = compiled::kept_small(dir, caller.engine(), &digest) {
-                let count = module.0.exports().count() as u64;
-                let (table, _) = shared(caller)?;
-                let first = reserve(caller, table, count)?;
-                link(caller, memory, &module.0, first).await?;
-                probe(6);
-                loaded = Some(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect::<Vec<_>>());
+        let mut loaded = Vec::new();
+        let mut main = 0;
+        if let Some((digest, seen, _, regions)) = read_bundle(dir, sh, "bundle") {
+            main = seen;
+            loaded.extend(load_bundle(caller, memory, dir, &digest, regions).await?);
+        }
+        let mut covered = main;
+        if let Some((digest, seen, base, regions)) = read_bundle(dir, sh, "extra") {
+            if base == main && seen > main {
+                covered = seen;
+                loaded.extend(load_bundle(caller, memory, dir, &digest, regions).await?);
             }
         }
         let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
-        if known.len() >= considered + (considered / 8).max(8) && caller.data_mut().translated.building.insert(sh) {
-            let (dir, engine) = (dir.to_path_buf(), caller.engine().clone());
-            probe(7);
-            let thread = std::thread::spawn(move || build_bundle(dir, engine, sh, known));
-            caller.data_mut().translated.threads.push(thread);
+        let job = if known.len() >= main + (main / 8).max(8) {
+            Some((known.clone(), 0, "bundle"))
+        } else if known.len() > covered {
+            Some((known[main.min(known.len())..].to_vec(), main, "extra"))
+        } else {
+            None
+        };
+        if let Some((regions, base, kind)) = job {
+            if caller.data_mut().translated.building.insert(sh) {
+                let (dir, engine, considered) = (dir.to_path_buf(), caller.engine().clone(), known.len());
+                probe(7);
+                let thread = std::thread::spawn(move || build_bundle(dir, engine, sh, regions, considered, base, kind));
+                caller.data_mut().translated.threads.push(thread);
+            }
         }
-        caller.data_mut().translated.bundles.insert(sh, loaded);
+        caller.data_mut().translated.bundles.insert(sh, Some(loaded));
     }
     let regions = caller.data().translated.bundles.get(&sh).cloned().flatten().unwrap_or_default();
     for (slot, region) in regions {
