@@ -749,7 +749,10 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
   none => (errno(9), p),
   some(o) => {
     if o.kind == stdin_kind() then {
-      let got = io.read(io.stdin()!, count) ?? bytes.new()
+      let got = match io.stdin() {
+        ok(h) => io.read(h, count) ?? bytes.new(),
+        err(_) => bytes.new(),
+      }
       if give(m, buf, got) then (bytes.len(got), p) else (errno(14), p)
     }
     else if o.kind == null_kind() then (0, p)
@@ -784,11 +787,17 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
     none => (errno(14), p),
     some(b) => {
       if o.kind == stdout_kind() then {
-        io.write(io.stdout()!, b) ?? ()
+        match io.stdout() {
+          ok(h) => io.write(h, b) ?? (),
+          err(_) => (),
+        }
         (count, p)
       }
       else if o.kind == stderr_kind() then {
-        io.write(io.stderr()!, b) ?? ()
+        match io.stderr() {
+          ok(h) => io.write(h, b) ?? (),
+          err(_) => (),
+        }
         (count, p)
       }
       else if o.kind == null_kind() then (count, p)
@@ -847,8 +856,14 @@ effect fn send_file(mut m: Bytes, p: Proc, out: Int, input: Int, offset_at: Int,
       match map.get(p.files, out) {
         none => (errno(9), p),
         some(w) => {
-          if w.kind == stdout_kind() then io.write(io.stdout()!, chunk) ?? ()
-          else if w.kind == stderr_kind() then io.write(io.stderr()!, chunk) ?? ()
+          if w.kind == stdout_kind() then match io.stdout() {
+            ok(h) => io.write(h, chunk) ?? (),
+            err(_) => (),
+          }
+          else if w.kind == stderr_kind() then match io.stderr() {
+            ok(h) => io.write(h, chunk) ?? (),
+            err(_) => (),
+          }
           if w.kind != stdout_kind() and w.kind != stderr_kind() and w.kind != null_kind() then (errno(22), p)
           else if offset_at != 0 then {
             bytes.put_i64_le(m, offset_at, from + len)
