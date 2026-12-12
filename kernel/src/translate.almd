@@ -1476,6 +1476,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     let slots = (hi - lo) / 4 + 1
     let slot_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, (p.head - lo) / 4, idx))
     let targets = list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? n)
+    let index_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, p.head, idx))
     var preset = bytes.zeros(48)
     for p in pieces {
       for r in list.range(0, 33) {
@@ -1549,6 +1550,15 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
             k(code, again.len)
             o(code, 124)
             s(code, l_done())
+            for t in list.unique(again.next) {
+              let jdx = map.get(index_of, t) ?? -1
+              if jdx > idx then {
+                g(code, l_pc())
+                k(code, t)
+                o(code, 81)
+                wasm.br_if(code, jdx - idx - 1)
+              }
+            }
             wasm.br(code, n - idx)
           }
         },
