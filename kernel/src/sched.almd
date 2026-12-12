@@ -44,6 +44,26 @@ fn lender_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
   none => 0,
 }
 
+fn signalled(tasks: Map[Int, Task], k: Int, sig: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(sig)) } }),
+  none => tasks,
+}
+
+fn code_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.code,
+  none => 0,
+}
+
+fn given_back(tasks: Map[Int, Task], k: Int, mem: Bytes) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, mem: mem, state: ready() }),
+  none => tasks,
+}
+
+fn reparented(tasks: Map[Int, Task], k: Int, gone: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => if t.proc.ppid == gone then map.set(tasks, k, { ...t, proc: { ...t.proc, ppid: 1 } }) else tasks,
+  none => tasks,
+}
+
 fn with_proc(tasks: Map[Int, Task], k: Int, proc: kernel.Proc) -> Map[Int, Task] = match map.get(tasks, k) {
   some(t) => map.set(tasks, k, { ...t, proc: proc }),
   none => tasks,
@@ -175,10 +195,10 @@ p = { ...p, status: some(11) }
               let group = wants == 129 and target <= 0
               let pg = if target == 0 then p.pgid else 0 - target
               let hit = (q: kernel.Proc) => if group then (target == -1 and q.pid != 1) or q.pgid == pg else q.pid == target
-              let others = map.keys(tasks) |> list.filter((k) => {
-                let t = map.get(tasks, k) ?? nobody()
-                t.state != zombie() and hit(t.proc)
-              })
+              var others: List[Int] = []
+              for k in map.keys(tasks) {
+                if state_of(tasks, k) != zombie() and hit(proc_of(tasks, k)) then others = others + [k]
+              }
               let me = hit(p)
               if sig < 0 or sig > 64 then cpu.set_x(regs, 0, kernel.errno(22))
               else if not me and list.len(others) == 0 then cpu.set_x(regs, 0, kernel.errno(3))
@@ -186,8 +206,7 @@ p = { ...p, status: some(11) }
                 cpu.set_x(regs, 0, 0)
                 if sig != 0 then {
                   for k in others {
-                    let t = map.get(tasks, k) ?? nobody()
-                    tasks = map.set(tasks, k, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(sig)) } })
+                    tasks = signalled(tasks, k, sig)
                   }
                   if me then p = { ...p, pending: int.bor(p.pending, kernel.sig_bit(sig)) }
                 }
@@ -197,17 +216,21 @@ p = { ...p, status: some(11) }
               let want = cpu.x(regs, 0)
               let status_at = cpu.x(regs, 1)
               let options = cpu.x(regs, 2)
-              let mine = map.keys(tasks) |> list.filter((k) => {
-                let t = map.get(tasks, k) ?? nobody()
-                t.proc.ppid == cur and (want == -1 or (want > 0 and k == want) or (want == 0 and t.proc.pgid == p.pgid) or (want < -1 and t.proc.pgid == 0 - want))
-              })
-              let dead = mine |> list.find((k) => (map.get(tasks, k) ?? nobody()).state == zombie())
+              var mine: List[Int] = []
+              var dead: Option[Int] = none
+              for k in map.keys(tasks) {
+                let q = proc_of(tasks, k)
+                if q.ppid == cur and (want == -1 or (want > 0 and k == want) or (want == 0 and q.pgid == p.pgid) or (want < -1 and q.pgid == 0 - want)) then {
+                  mine = mine + [k]
+                  if dead == none and state_of(tasks, k) == zombie() then dead = some(k)
+                }
+              }
               match dead {
                 some(k) => {
-                  let t = map.get(tasks, k) ?? nobody()
+                  let code = code_of(tasks, k)
                   tasks = map.remove(tasks, k)
                   var b = bytes.zeros(4)
-                  bytes.put_u32_le(b, 0, t.code)
+                  bytes.put_u32_le(b, 0, code)
                   if status_at != 0 and not kernel.give(m, status_at, b) then cpu.set_x(regs, 0, kernel.errno(14))
                   else cpu.set_x(regs, 0, k)
                   quiet = 0
@@ -258,8 +281,7 @@ p = { ...p, status: some(11) }
                 err(e) => cpu.set_x(regs, 0, kernel.errno(e)),
                 ok(ex) => {
                   if lender != 0 then {
-                    let parent = map.get(tasks, lender) ?? nobody()
-                    tasks = map.set(tasks, lender, { ...parent, mem: m, state: ready() })
+                    tasks = given_back(tasks, lender, m)
                     m = bytes.zeros(memory)
                     lender = 0
                   } else bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
@@ -312,13 +334,11 @@ p = { ...p, status: some(11) }
             else {
               let closed = kernel.drop_all(p, (o) => false)
               if lender != 0 then {
-                let parent = map.get(tasks, lender) ?? nobody()
-                tasks = map.set(tasks, lender, { ...parent, mem: m, state: ready() })
+                tasks = given_back(tasks, lender, m)
               }
-              tasks = map.keys(tasks) |> list.fold(tasks, (acc, k) => {
-                let t = map.get(acc, k) ?? nobody()
-                if t.proc.ppid == cur then map.set(acc, k, { ...t, proc: { ...t.proc, ppid: 1 } }) else acc
-              })
+              for k in map.keys(tasks) {
+                tasks = reparented(tasks, k, cur)
+              }
               let parent_pid = closed.ppid
               tasks = match map.get(tasks, parent_pid) {
                 some(t) => map.set(tasks, parent_pid, { ...t, proc: { ...t.proc, pending: int.bor(t.proc.pending, kernel.sig_bit(17)) } }),
