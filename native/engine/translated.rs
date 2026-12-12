@@ -13,6 +13,28 @@ use super::ModuleCtx;
 
 type Entry = TypedFunc<(i32, i64, i32, i64, i64), i64>;
 
+#[derive(Default, Clone, Copy)]
+struct Quick(u64);
+
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.write_i64(n as i64);
+    }
+}
+
+type Fast<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+
 #[derive(Clone)]
 struct Known {
     wasm: String,
@@ -26,14 +48,13 @@ struct Waiting {
     space: i64,
     first: u64,
     count: u64,
-    starts: Vec<(i64, i64)>,
     learned: Vec<Known>,
     made: Receiver<Result<Module, String>>,
 }
 
 #[derive(Default)]
 pub(super) struct Translated {
-    entries: HashMap<(i64, i64), u64>,
+    entries: Fast<(i64, i64), u64>,
     modules: Vec<Option<Entry>>,
     shared: Option<(Table, Func)>,
     kept: Option<PathBuf>,
@@ -42,7 +63,63 @@ pub(super) struct Translated {
     space: i64,
     index: Option<HashMap<i64, Vec<Known>>>,
     tried: HashSet<(i64, i64)>,
-    spans: HashMap<u64, Vec<(i64, i64)>>,
+    spans: Fast<u64, Vec<(i64, i64)>>,
+    pages: Fast<(i64, i64), Vec<u64>>,
+    heads: Fast<u64, Vec<(i64, i64)>>,
+}
+
+impl Translated {
+    fn enter(&mut self, space: i64, head: i64, slot: u64, spans: &[(i64, i64)]) {
+        self.entries.insert((space, head), slot);
+        self.heads.entry(slot).or_default().push((space, head));
+        if !self.spans.contains_key(&slot) {
+            self.spans.insert(slot, spans.to_vec());
+            for &(lo, hi) in spans {
+                for page in (lo >> 12)..=((hi.max(lo + 1) - 1) >> 12) {
+                    self.pages.entry((space, page)).or_default().push(slot);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self, space: i64, lo: i64, hi: i64) -> i64 {
+        if hi <= lo {
+            return 0;
+        }
+        let mut gone = HashSet::new();
+        let first = lo >> 12;
+        let last = (hi - 1) >> 12;
+        if last - first > 1 << 16 {
+            for (&slot, spans) in &self.spans {
+                if spans.iter().any(|&(a, b)| a < hi && lo < b) {
+                    gone.insert(slot);
+                }
+            }
+        } else {
+            for page in first..=last {
+                if let Some(slots) = self.pages.get(&(space, page)) {
+                    for &slot in slots {
+                        if self.spans.get(&slot).is_some_and(|spans| spans.iter().any(|&(a, b)| a < hi && lo < b)) {
+                            gone.insert(slot);
+                        }
+                    }
+                }
+            }
+        }
+        for slot in &gone {
+            for key in self.heads.remove(slot).unwrap_or_default() {
+                if key.0 == space && self.entries.get(&key) == Some(slot) {
+                    self.entries.remove(&key);
+                } else if key.0 != space {
+                    self.heads.entry(*slot).or_default().push(key);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            self.tried.retain(|&(s, _)| s != space);
+        }
+        gone.len() as i64
+    }
 }
 
 impl Translated {
@@ -227,14 +304,13 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
         let Ok(module) = made else { continue };
         let count = link(caller, memory, &module, waiting.first).await?;
         let state = &mut caller.data_mut().translated;
-        for (pc, k) in waiting.starts {
-            let slot = waiting.first + k as u64;
-            if (0..count as i64).contains(&k) && !state.dropped.contains(&slot) {
-                state.entries.insert((waiting.space, pc), slot);
-            }
-        }
         for known in &waiting.learned {
-            state.spans.insert(waiting.first + known.k as u64, known.spans.clone());
+            let slot = waiting.first + known.k as u64;
+            if (0..count as i64).contains(&known.k) && !state.dropped.contains(&slot) {
+                for &head in &known.heads {
+                    state.enter(waiting.space, head, slot, &known.spans);
+                }
+            }
         }
         if let Some(dir) = state.kept.clone() {
             remember(&dir, &waiting.learned);
@@ -279,9 +355,8 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
         link(caller, memory, &module.0, first).await?;
         let state = &mut caller.data_mut().translated;
         for &head in &known.heads {
-            state.entries.insert((space, head), first + known.k as u64);
+            state.enter(space, head, first + known.k as u64, &known.spans);
         }
-        state.spans.insert(first + known.k as u64, known.spans.clone());
         return Ok(true);
     }
     Ok(false)
@@ -331,7 +406,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
                     let _ = sent.send(made);
                 });
-                caller.data_mut().translated.waiting.push(Waiting { space, first, count, starts, learned, made });
+                caller.data_mut().translated.waiting.push(Waiting { space, first, count, learned, made });
                 settle(&mut caller, memory).await?;
                 Ok(first as i64)
             })
@@ -397,16 +472,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         })
     })?;
     linker.func_wrap("nautra_kernel", "clear", |mut caller: Caller<'_, ModuleCtx>, space: i64, lo: i64, hi: i64| -> i64 {
-        let state = &mut caller.data_mut().translated;
-        let gone: HashSet<u64> = state
-            .entries
-            .iter()
-            .filter(|((s, _), slot)| *s == space && state.spans.get(slot).is_some_and(|spans| spans.iter().any(|&(a, b)| a < hi && lo < b)))
-            .map(|(_, &slot)| slot)
-            .collect();
-        state.entries.retain(|(s, _), slot| !(*s == space && gone.contains(slot)));
-        state.tried.retain(|&(s, _)| s != space);
-        gone.len() as i64
+        caller.data_mut().translated.clear(space, lo, hi)
     })?;
     linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
         let table = caller.data().translated.shared.map(|(table, _)| table);
@@ -418,7 +484,11 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         let state = &mut caller.data_mut().translated;
         state.modules[slot] = None;
         state.dropped.insert(slot as u64);
-        state.entries.retain(|_, held| *held != slot as u64);
+        for key in state.heads.remove(&(slot as u64)).unwrap_or_default() {
+            if state.entries.get(&key) == Some(&(slot as u64)) {
+                state.entries.remove(&key);
+            }
+        }
         state.tried.clear();
         0
     })?;
