@@ -3,7 +3,7 @@ import self.wasm
 
 type Built = { body: Bytes, starts: List[Int], lo: Int, hi: Int, count: Int }
 
-type Piece = { head: Int, code: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
+type Piece = { head: Int, code: Bytes, stub: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
 
 fn l_mb() -> Int = 0
 fn l_msize() -> Int = 1
@@ -24,7 +24,9 @@ fn l_q() -> Int = 15
 fn l_r1() -> Int = 16
 fn l_r2() -> Int = 17
 fn l_cache(n: Int) -> Int = 18 + n
-fn extra_locals() -> Int = 46
+fn l_xp() -> Int = 51
+fn l_xj() -> Int = 52
+fn extra_locals() -> Int = 48
 fn cached_flags() -> Int = 32
 
 fn most_blocks() -> Int = 32
@@ -101,18 +103,20 @@ fn wx(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = if n == 31 then o(out, 26
 
 fn wxs(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = cache(out, st, n)
 
-fn leave(mut out: Bytes, mut st: Bytes, pc: Int, j: Int) -> Unit = {
-  flush(out, st)
-  g(out, l_rb())
+fn mark(mut out: Bytes, pc: Int, j: Int) -> Unit = {
   k(out, pc)
-  wasm.access(out, 55, 3, 256)
-  g(out, l_done())
+  s(out, l_xp())
   k(out, j)
-  o(out, 124)
-  o(out, 15)
+  s(out, l_xj())
+}
+
+fn leave(mut out: Bytes, mut st: Bytes, pc: Int, j: Int) -> Unit = {
+  mark(out, pc, j)
+  wasm.br(out, 0)
 }
 
 fn within(mut out: Bytes, mut st: Bytes, n: Int, here: Int, j: Int) -> Unit = {
+  mark(out, here, j)
   g(out, l_a())
   k(out, 4096)
   o(out, 125)
@@ -120,10 +124,19 @@ fn within(mut out: Bytes, mut st: Bytes, n: Int, here: Int, j: Int) -> Unit = {
   k(out, n)
   o(out, 125)
   o(out, 86)
-  o(out, 4)
-  o(out, 64)
-  leave(out, st, here, j)
+  wasm.br_if(out, 0)
+}
+
+fn stub(mut out: Bytes, st: Bytes) -> Unit = {
   o(out, 11)
+  flush(out, st)
+  g(out, l_rb())
+  g(out, l_xp())
+  wasm.access(out, 55, 3, 256)
+  g(out, l_done())
+  g(out, l_xj())
+  o(out, 124)
+  o(out, 15)
 }
 
 fn ea(mut out: Bytes) -> Unit = {
@@ -1410,7 +1423,7 @@ fn readable(m: Bytes, pc: Int) -> Bool = pc >= 4096 and pc <= bytes.len(m) - 4 a
 fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes, mut st: Bytes) -> Piece = {
   if not readable(m, pc) then {
     leave(out, st, pc, j)
-    { head: head, code: out, len: j, tail: false, next: [], end: pc }
+    { head: head, code: out, stub: bytes.new(), len: j, tail: false, next: [], end: pc }
   } else {
     let i = bytes.get_u32_le(m, pc) ?? 0
     var piece = bytes.new()
@@ -1419,30 +1432,46 @@ fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes, mut st: Bytes) -> 
     if kind == 0 then {
       bytes.copy_from(st, before, 0, 0, bytes.len(st))
       leave(out, st, pc, j)
-      { head: head, code: out, len: j, tail: false, next: [], end: pc }
+      { head: head, code: out, stub: bytes.new(), len: j, tail: false, next: [], end: pc }
     } else {
       bytes.append_bytes(out, piece)
       if kind == 1 then {
         if j + 1 >= longest_block() then {
           k(out, pc + 4)
           flush(out, st)
-          { head: head, code: out, len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
+          { head: head, code: out, stub: bytes.new(), len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
         } else grow(m, head, pc + 4, j + 1, out, st)
       }
       else if kind == 2 then {
         flush(out, st)
-        { head: head, code: out, len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
+        { head: head, code: out, stub: bytes.new(), len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
       }
-      else { head: head, code: out, len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
+      else { head: head, code: out, stub: bytes.new(), len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
     }
   }
 }
 
 fn block(m: Bytes, head: Int) -> Option[Piece] = {
-  var out = bytes.new()
-  var st = bytes.zeros(33)
-  let p = grow(m, head, head, 0, out, st)
-  if p.len == 0 then none else some(p)
+  var first = bytes.new()
+  var seen = bytes.zeros(33)
+  let trial = grow(m, head, head, 0, first, seen)
+  if trial.len == 0 then none
+  else {
+    let written = list.range(0, 33) |> list.filter((n) => (bytes.get_u8(seen, n) ?? 0) == 3)
+    var out = bytes.new()
+    var st = bytes.zeros(33)
+    o(out, 2)
+    o(out, 64)
+    for n in written {
+      regload(out, home(n))
+      s(out, l_cache(n))
+      bytes.put_u8(st, n, 1)
+    }
+    let p = grow(m, head, head, 0, out, st)
+    var tail = bytes.new()
+    stub(tail, st)
+    some({ ...p, stub: tail })
+  }
 }
 
 fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
@@ -1526,8 +1555,9 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
         k(code, p.len)
         o(code, 124)
         s(code, l_done())
-        wasm.br(code, n - idx)
+        wasm.br(code, n - idx + 1)
       }
+      bytes.append_bytes(code, p.stub)
     }
     o(code, 11)
     g(code, l_rb())
