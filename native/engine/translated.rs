@@ -98,12 +98,16 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             Ok(done)
         })
     })?;
-    linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| {
+    linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
         let state = &mut caller.data_mut().translated;
-        if let Some(slot) = usize::try_from(id).ok().and_then(|id| state.modules.get_mut(id)) {
-            *slot = None;
-            let gone = id as usize;
-            state.entries.retain(|_, held| *held != gone);
+        match usize::try_from(id).ok().and_then(|id| state.modules.get_mut(id)) {
+            Some(slot) => {
+                *slot = None;
+                let gone = id as usize;
+                state.entries.retain(|_, held| *held != gone);
+                0
+            }
+            None => -1,
         }
     })?;
     Ok(())
