@@ -52,6 +52,76 @@ struct Waiting {
     made: Receiver<Result<Module, String>>,
 }
 
+type Job = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Queue {
+    urgent: std::collections::VecDeque<Job>,
+    later: std::collections::VecDeque<Job>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Pool {
+    shared: std::sync::Arc<(std::sync::Mutex<Queue>, std::sync::Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Pool {
+    fn submit(&mut self, urgent: bool, job: Job) {
+        if self.workers.is_empty() {
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            for _ in 0..cores.saturating_sub(1).max(1) {
+                let shared = self.shared.clone();
+                self.workers.push(std::thread::spawn(move || work(&shared)));
+            }
+        }
+        let (lock, ready) = &*self.shared;
+        let Ok(mut queue) = lock.lock() else { return };
+        if urgent {
+            queue.urgent.push_back(job);
+        } else {
+            queue.later.push_back(job);
+        }
+        ready.notify_one();
+    }
+
+    fn finish(&mut self) {
+        {
+            let (lock, ready) = &*self.shared;
+            if let Ok(mut queue) = lock.lock() {
+                queue.closed = true;
+            }
+            ready.notify_all();
+        }
+        for worker in std::mem::take(&mut self.workers) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
+    let (lock, ready) = shared;
+    loop {
+        let job = {
+            let Ok(mut queue) = lock.lock() else { return };
+            loop {
+                if let Some(job) = queue.urgent.pop_front().or_else(|| queue.later.pop_front()) {
+                    break job;
+                }
+                if queue.closed {
+                    return;
+                }
+                queue = match ready.wait(queue) {
+                    Ok(queue) => queue,
+                    Err(_) => return,
+                };
+            }
+        };
+        job();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Translated {
     entries: Fast<(i64, i64), u64>,
@@ -67,7 +137,7 @@ pub(super) struct Translated {
     bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
     bundled_in: HashSet<(i64, i64)>,
     building: HashSet<i64>,
-    threads: Vec<std::thread::JoinHandle<()>>,
+    pool: Pool,
     spans: Fast<u64, Vec<(i64, i64)>>,
     pages: Fast<(i64, i64), Vec<u64>>,
     heads: Fast<u64, Vec<(i64, i64)>>,
@@ -140,9 +210,7 @@ impl Drop for Translated {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
         }
-        for thread in std::mem::take(&mut self.threads) {
-            let _ = thread.join();
-        }
+        self.pool.finish();
     }
 }
 
@@ -586,8 +654,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
             if caller.data_mut().translated.building.insert(sh) {
                 let (dir, engine, considered) = (dir.to_path_buf(), caller.engine().clone(), known.len());
                 probe(7);
-                let thread = std::thread::spawn(move || build_bundle(dir, engine, sh, regions, considered, base, kind));
-                caller.data_mut().translated.threads.push(thread);
+                caller.data_mut().translated.pool.submit(false, Box::new(move || build_bundle(dir, engine, sh, regions, considered, base, kind)));
             }
         }
         caller.data_mut().translated.bundles.insert(sh, Some(loaded));
@@ -707,7 +774,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
                 let digest = compiled::digest_hex(&wasm);
-                let thread = std::thread::spawn(move || {
+                let job: Job = Box::new(move || {
                     if let Some(dir) = &kept {
                         private_dir(dir);
                         keep_wasm(dir, &digest, &wasm);
@@ -715,7 +782,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
                     let _ = sent.send(made);
                 });
-                caller.data_mut().translated.threads.push(thread);
+                caller.data_mut().translated.pool.submit(true, job);
                 if let Some(dir) = caller.data().translated.kept.clone() {
                     remember(&mut caller.data_mut().translated, &dir, &learned);
                 }
