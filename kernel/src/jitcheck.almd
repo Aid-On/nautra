@@ -14,13 +14,17 @@ fn state(nums: List[Int], at: Int) -> Bytes = {
   for k in list.range(0, 64) {
     bytes.put_i64_le(regs, cpu.at_v() + k * 8, list.get(nums, 33 + k) ?? 0)
   }
+  match list.get(nums, 97) {
+    some(sp) => cpu.set_xs(regs, 31, sp),
+    none => (),
+  }
   cpu.set_pc(regs, at)
   regs
 }
 
 fn shown(regs: Bytes) -> List[Int] =
   (list.range(0, 31) |> list.map((k) => cpu.x(regs, k)))
-    + [cpu.flags(regs), cpu.pc(regs), cpu.stop(regs)]
+    + [cpu.flags(regs), cpu.pc(regs), cpu.stop(regs), cpu.xs(regs, 31)]
     + (list.range(0, 64) |> list.map((k) => bytes.get_i64_le(regs, cpu.at_v() + k * 8) ?? 0))
 
 fn label(k: Int) -> String =
@@ -28,13 +32,18 @@ fn label(k: Int) -> String =
   else if k == 31 then "nzcv"
   else if k == 32 then "pc"
   else if k == 33 then "stop"
-  else "v${(k - 34) / 2}.${if (k - 34) % 2 == 0 then "lo" else "hi"}"
+  else if k == 34 then "sp"
+  else "v${(k - 35) / 2}.${if (k - 35) % 2 == 0 then "lo" else "hi"}"
 
 fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
-  var m = bytes.zeros(1048576)
+  var m = bytes.zeros(131072)
+  for k in list.range(81920, 131072) {
+    bytes.put_u8(m, k, int.band(k * 2654435761 + space, 255))
+  }
   for (k, nums) in list.enumerate(lines) {
     bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
   }
+  var theirs = bytes.slice(m, 0, bytes.len(m))
   let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
   let base = if built == [] then -1 else {
     let (code, heads) = translate.bundle(built)
@@ -46,7 +55,8 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
     var expected = state(nums, spot(k))
     var got = state(nums, spot(k))
     cpu.step(m, expected)
-    let ran = if base < 0 then 0 else jit.enter(space, m, got, 1)
+    let ran = if base < 0 then 0 else jit.enter(space, theirs, got, 1)
+    if ran == 0 then cpu.step(theirs, got)
     if ran > 0 then {
       translated = translated + 1
       let a = shown(expected)
@@ -59,7 +69,8 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
       }
     }
   }
-  (list.len(lines), translated, differ)
+  let memory = if bytes.slice(m, 81920, 131072) == bytes.slice(theirs, 81920, 131072) then [] else ["memory differs in chunk ${space}"]
+  (list.len(lines), translated, differ + memory)
 }
 
 effect fn main() -> Unit = {
