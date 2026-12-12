@@ -13,11 +13,29 @@ pub(super) struct Translated {
     entries: HashMap<(i64, i64), u64>,
     modules: Vec<Option<Entry>>,
     shared: Option<(Table, Func)>,
+    kept: Option<std::path::PathBuf>,
+}
+
+impl Translated {
+    pub(super) fn kept_in(dir: Option<&std::path::Path>) -> Self {
+        Translated { kept: dir.map(|dir| dir.join("translated")), ..Default::default() }
+    }
 }
 
 const PAYLOAD: usize = 12;
 const AT_PC: usize = 256;
 const AT_STOP: usize = 280;
+
+#[cfg(unix)]
+fn private_dir(dir: &std::path::Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+}
 
 fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
     match caller.get_export("memory") {
@@ -70,10 +88,11 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 (wasm, starts)
             };
             let (table, find) = shared(&mut caller)?;
-            if let Some(dir) = std::env::var_os("NAUTRA_TRANSLATED_DUMP") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.wasm", caller.data().translated.modules.len())), &wasm);
+            let kept = caller.data().translated.kept.clone();
+            if let Some(dir) = &kept {
+                private_dir(dir);
             }
-            let module = Module::new(caller.engine(), &wasm)?;
+            let module = super::compiled::code::<Module>(kept.as_deref(), caller.engine(), &wasm)?;
             let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
             linker.define(&mut caller, "env", "memory", memory)?;
             linker.define(&mut caller, "env", "code", table)?;
