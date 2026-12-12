@@ -79,6 +79,9 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             linker.define(&mut caller, "env", "find", find)?;
             let instance = linker.instantiate_async(&mut caller, &module).await?;
             let run: Entry = instance.get_typed_func(&mut caller, "run")?;
+            if let Some(dir) = std::env::var_os("NAUTRA_TRANSLATED_DUMP") {
+                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.wasm", caller.data().translated.modules.len())), &wasm);
+            }
             if std::env::var_os("NAUTRA_TRANSLATED_TIMING").is_some() {
                 eprintln!("load {} bytes: compile {:?}, total {:?}", wasm.len(), compiled, began.elapsed());
             }
