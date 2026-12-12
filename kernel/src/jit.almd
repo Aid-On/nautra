@@ -15,9 +15,9 @@ fn forget(id: Int) -> Int
 
 type Region = { id: Int, lo: Int, hi: Int }
 
-type Jit = { space: Int, on: Bool, heat: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int }
+type Jit = { space: Int, on: Bool, heat: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int }
 
-fn fresh(space: Int) -> Jit = { space: space, on: space > 0, heat: map.new(), regions: [], ran: 0, stepped: 0 }
+fn fresh(space: Int) -> Jit = { space: space, on: space > 0, heat: map.new(), regions: [], ran: 0, stepped: 0, entered: 0 }
 
 fn hot() -> Int = 50
 
@@ -42,6 +42,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   var expect = -1
   var ran_total = 0
   var stepped = 0
+  var entered = 0
   while cpu.stop(regs) == cpu.running() {
     let here = cpu.pc(regs)
     let fresh_head = here != expect
@@ -51,6 +52,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       cpu.put(regs, cpu.at_count(), cpu.word(regs, cpu.at_count()) + ran)
       left = left - ran
       ran_total = ran_total + ran
+      entered = entered + 1
       expect = -1
     } else {
       if on and fresh_head then {
@@ -71,5 +73,5 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
     }
     if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
   }
-  { space: j.space, on: on, heat: heat, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped }
+  { space: j.space, on: on, heat: heat, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered }
 }
