@@ -1835,8 +1835,20 @@ fn vector(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
     wx(out, st, d)
     1
   }
-  else if copy and u == 0 and bits.field(i, 11, 4) == 0 and lane == 3 and q == 1 then {
-    half(out, n, int.bshr_logical(imm5, 4) == 1)
+  else if copy and u == 0 and bits.field(i, 11, 4) == 0 and lane >= 0 and lane <= 3 and (q == 1 or lane < 3) then {
+    let ew = int.bshl(8, lane)
+    let bit = int.bshr_logical(imm5, lane + 1) * ew
+    half(out, n, bit >= 64)
+    if bit % 64 > 0 then {
+      k(out, bit % 64)
+      o(out, 136)
+    }
+    if ew < 64 then {
+      k(out, lane_ones(ew))
+      o(out, 131)
+      k(out, bits.replicate(1, ew, 64))
+      o(out, 126)
+    }
     s(out, l_u())
     g(out, l_u())
     wvlo(out, d)
@@ -1860,7 +1872,175 @@ fn vector(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
     }
     1
   }
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.bit(i, 31) == 1 and bits.field(i, 22, 2) == 2 and (bits.field(i, 16, 5) == 14 or bits.field(i, 16, 5) == 15) then {
+    if bits.field(i, 16, 5) == 14 then {
+      vhi(out, n)
+      wx(out, st, d)
+    } else {
+      rx(out, st, n)
+      wvhi(out, d)
+    }
+    1
+  }
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 19, 2) == 0 and (bits.field(i, 16, 3) == 2 or bits.field(i, 16, 3) == 3) and bits.field(i, 22, 2) <= 1 then {
+    let signed = bits.field(i, 16, 3) == 2
+    rx(out, st, n)
+    if bits.bit(i, 31) == 0 then {
+      if signed then o(out, 196) else fit32(out)
+    }
+    o(out, if signed then 185 else 186)
+    if bits.field(i, 22, 2) == 1 then o(out, 189)
+    else {
+      o(out, 182)
+      o(out, 188)
+      o(out, 173)
+    }
+    wvlo(out, d)
+    k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if three and (opcode == 6 or opcode == 7) and (q == 1 or size != 3) then {
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        vlane(out, false, lane_at, w, u == 0)
+        vlane(out, true, lane_at, w, u == 0)
+        o(out, match (u, opcode) {
+          (1, 6) => 86,
+          (1, _) => 90,
+          (_, 6) => 85,
+          _ => 89,
+        })
+        o(out, 173)
+        k(out, lane_ones(w))
+        o(out, 126)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
+  else if three and (opcode == 20 or opcode == 21) and size != 3 then {
+    let total = (q + 1) * (64 / w)
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        let from_m = lane_at >= total / 2
+        let first = 2 * (if from_m then lane_at - total / 2 else lane_at)
+        vlane(out, from_m, first, w, u == 0)
+        vlane(out, from_m, first + 1, w, u == 0)
+        vlane(out, from_m, first, w, u == 0)
+        vlane(out, from_m, first + 1, w, u == 0)
+        o(out, match (u, opcode) {
+          (1, 20) => 86,
+          (1, _) => 84,
+          (_, 20) => 85,
+          _ => 83,
+        })
+        o(out, 27)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 14 and bits.bit(i, 21) == 0 and bits.bit(i, 15) == 0 and bits.field(i, 10, 2) == 2 and bits.field(i, 12, 3) != 0 and bits.field(i, 12, 3) != 4 and (q == 1 or size != 3) then {
+    let opc = bits.field(i, 12, 3)
+    let total = (q + 1) * (64 / w)
+    vsources(out, n, mm, q)
+    for h in list.range(0, q + 1) {
+      for j in list.range(0, 64 / w) {
+        let lane_at = h * (64 / w) + j
+        let pair = lane_at / 2
+        let odd = lane_at % 2
+        let (from_m, src) = match opc {
+          1 => (2 * lane_at >= total, (2 * lane_at) % total),
+          5 => (2 * lane_at + 1 >= total, (2 * lane_at + 1) % total),
+          3 => (odd == 1, pair),
+          7 => (odd == 1, pair + total / 2),
+          2 => (odd == 1, 2 * pair),
+          _ => (odd == 1, 2 * pair + 1),
+        }
+        vlane(out, from_m, src, w, false)
+        vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), j == 0)
+      }
+    }
+    vfinish(out, d, q)
+    1
+  }
   else constant(out, i)
+}
+
+fn vsources(mut out: Bytes, n: Int, mm: Int, q: Int) -> Unit = {
+  vlo(out, n)
+  s(out, l_p())
+  vlo(out, mm)
+  s(out, l_r1())
+  if q == 1 then {
+    vhi(out, n)
+    s(out, l_q())
+    vhi(out, mm)
+    s(out, l_r2())
+  }
+}
+
+fn vlane(mut out: Bytes, from_m: Bool, lane_at: Int, w: Int, signed: Bool) -> Unit = {
+  let at = lane_at * w
+  let src = match (from_m, at >= 64) {
+    (true, true) => l_r2(),
+    (true, false) => l_r1(),
+    (false, true) => l_q(),
+    _ => l_p(),
+  }
+  let shift = at % 64
+  g(out, src)
+  if signed then {
+    let up = 64 - shift - w
+    if up > 0 then {
+      k(out, up)
+      o(out, 134)
+    }
+    if w < 64 then {
+      k(out, 64 - w)
+      o(out, 135)
+    }
+  } else {
+    if shift > 0 then {
+      k(out, shift)
+      o(out, 136)
+    }
+    if w < 64 then {
+      k(out, lane_ones(w))
+      o(out, 131)
+    }
+  }
+}
+
+fn vplace(mut out: Bytes, lane_at: Int, w: Int, acc: Int, first: Bool) -> Unit = {
+  if w < 64 then {
+    k(out, lane_ones(w))
+    o(out, 131)
+  }
+  let shift = (lane_at * w) % 64
+  if shift > 0 then {
+    k(out, shift)
+    o(out, 134)
+  }
+  if not first then {
+    g(out, acc)
+    o(out, 132)
+  }
+  s(out, acc)
+}
+
+fn vfinish(mut out: Bytes, d: Int, q: Int) -> Unit = {
+  g(out, l_u())
+  wvlo(out, d)
+  if q == 1 then g(out, l_v()) else k(out, 0)
+  wvhi(out, d)
 }
 
 fn immediate_form(i: Int) -> Bool = {
@@ -1947,7 +2127,46 @@ fn structures(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int =
     2 => 4,
     _ => 0,
   }
-  if count == 0 then 0
+  let q = bits.bit(i, 30)
+  if bits.field(i, 12, 4) == 8 and bits.bit(i, 22) == 1 and (q == 1 or bits.field(i, 10, 2) != 3) then {
+    let w = int.bshl(8, bits.field(i, 10, 2))
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let total = 2 * (q + 1) * 8
+    let lanes128 = 128 / w
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    s(out, l_a())
+    within(out, st, total, here, j)
+    for (word, local) in list.enumerate([l_p(), l_q(), l_r1(), l_r2()]) {
+      if word < total / 8 then {
+        ea(out)
+        wasm.access(out, 41, 0, word * 8)
+        s(out, local)
+      }
+    }
+    if bits.bit(i, 23) == 1 then {
+      let mm = bits.field(i, 16, 5)
+      g(out, l_a())
+      if mm == 31 then k(out, total) else rx(out, st, mm)
+      o(out, 124)
+      wxs(out, st, n)
+    }
+    for r in [0, 1] {
+      for h in list.range(0, q + 1) {
+        for e in list.range(0, 64 / w) {
+          let lane_at = h * (64 / w) + e
+          let src = 2 * lane_at + r
+          vlane(out, src >= lanes128, src % lanes128, w, false)
+          vplace(out, lane_at, w, if h == 0 then l_u() else l_v(), e == 0)
+        }
+      }
+      vfinish(out, int.band(t + r, 31), q)
+    }
+    1
+  }
+  else if count == 0 then 0
   else {
     let w = if bits.bit(i, 30) == 1 then 16 else 8
     let n = bits.field(i, 5, 5)
