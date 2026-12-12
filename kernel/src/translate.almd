@@ -767,6 +767,7 @@ fn memory(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int =
   else if bits.field(i, 24, 6) == 8 then exclusive(out, st, i, here, j)
   else if bits.field(i, 27, 3) == 5 then pair(out, st, i, here, j)
   else if bits.field(i, 27, 3) == 7 then single(out, st, i, here, j)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(out, st, i, here, j)
   else 0
 
 fn literal(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
@@ -1920,6 +1921,40 @@ fn exclusive(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = 
         k(out, 0)
         wx(out, st, status)
       }
+    }
+    1
+  }
+}
+
+fn structures(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let count = match bits.field(i, 12, 4) {
+    7 => 1,
+    10 => 2,
+    6 => 3,
+    2 => 4,
+    _ => 0,
+  }
+  if count == 0 then 0
+  else {
+    let w = if bits.bit(i, 30) == 1 then 16 else 8
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let total = count * w
+    rxs(out, st, n)
+    s(out, l_p())
+    g(out, l_p())
+    s(out, l_a())
+    within(out, st, total, here, j)
+    for e in list.range(0, count) {
+      let reg = int.band(t + e, 31)
+      if bits.bit(i, 22) == 1 then vload(out, reg, w, e * w) else vstore(out, reg, w, e * w)
+    }
+    if bits.bit(i, 23) == 1 then {
+      let mm = bits.field(i, 16, 5)
+      g(out, l_p())
+      if mm == 31 then k(out, total) else rx(out, st, mm)
+      o(out, 124)
+      wxs(out, st, n)
     }
     1
   }
