@@ -45,7 +45,8 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
   }
   var theirs = bytes.slice(m, 0, bytes.len(m))
   let cache = bytes.zeros(1048576)
-  let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
+  let others = list.range(0, list.len(lines)) |> list.fold(map.new(), (acc, k) => map.set(acc, spot(k), -1))
+  let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), others))
   let base = if built == [] then -1 else {
     let (code, heads, spans) = translate.bundle(built)
     let first = jit.load(space, m, code, heads, spans)
