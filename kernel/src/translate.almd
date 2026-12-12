@@ -30,7 +30,7 @@ fn l_xj() -> Int = 52
 fn extra_locals() -> Int = 48
 fn cached_flags() -> Int = 32
 
-fn most_blocks() -> Int = 32
+fn most_blocks() -> Int = 64
 fn longest_block() -> Int = 64
 fn reach() -> Int = 8192
 

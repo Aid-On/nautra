@@ -62,6 +62,7 @@ pub(super) struct Translated {
     dropped: HashSet<u64>,
     space: i64,
     shards: Fast<i64, Vec<Known>>,
+    all_heads: HashSet<i64, std::hash::BuildHasherDefault<Quick>>,
     tried: HashSet<(i64, i64)>,
     bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
     bundled_in: HashSet<(i64, i64)>,
@@ -411,7 +412,14 @@ fn read_shard(dir: &Path, shard: i64) -> Vec<Known> {
 }
 
 fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<Known> {
-    state.shards.entry(shard).or_insert_with(|| read_shard(dir, shard))
+    if !state.shards.contains_key(&shard) {
+        let read = read_shard(dir, shard);
+        for known in &read {
+            state.all_heads.extend(known.heads.iter().copied());
+        }
+        state.shards.insert(shard, read);
+    }
+    state.shards.entry(shard).or_default()
 }
 
 fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
@@ -426,6 +434,7 @@ fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
             held.push(known.clone());
             lines.entry(s).or_default().push_str(&line(known));
         }
+        state.all_heads.extend(known.heads.iter().copied());
     }
     if lines.is_empty() {
         return;
@@ -614,6 +623,11 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
         return Ok(false);
     }
     probe(0);
+    shard(&mut caller.data_mut().translated, &dir, shard_of(pc));
+    if !caller.data().translated.all_heads.contains(&pc) {
+        probe(1);
+        return Ok(false);
+    }
     let candidates: Vec<Known> = shard(&mut caller.data_mut().translated, &dir, shard_of(pc)).iter().filter(|known| known.heads.contains(&pc)).cloned().collect();
     if candidates.is_empty() {
         probe(1);
