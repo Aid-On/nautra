@@ -66,6 +66,7 @@ pub(super) struct Translated {
     bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
     bundled_in: HashSet<(i64, i64)>,
     building: HashSet<i64>,
+    threads: Vec<std::thread::JoinHandle<()>>,
     spans: Fast<u64, Vec<(i64, i64)>>,
     pages: Fast<(i64, i64), Vec<u64>>,
     heads: Fast<u64, Vec<(i64, i64)>>,
@@ -137,6 +138,9 @@ impl Drop for Translated {
         if std::env::var_os("NAUTRA_TRANSLATED_PROBE").is_some() {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+        }
+        for thread in std::mem::take(&mut self.threads) {
+            let _ = thread.join();
         }
     }
 }
@@ -553,7 +557,8 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
         if known.len() > considered && caller.data_mut().translated.building.insert(sh) {
             let (dir, engine) = (dir.to_path_buf(), caller.engine().clone());
             probe(7);
-            std::thread::spawn(move || build_bundle(dir, engine, sh, known));
+            let thread = std::thread::spawn(move || build_bundle(dir, engine, sh, known));
+            caller.data_mut().translated.threads.push(thread);
         }
         caller.data_mut().translated.bundles.insert(sh, loaded);
     }
@@ -667,7 +672,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
                 let digest = compiled::digest_hex(&wasm);
-                std::thread::spawn(move || {
+                let thread = std::thread::spawn(move || {
                     if let Some(dir) = &kept {
                         private_dir(dir);
                         keep_wasm(dir, &digest, &wasm);
@@ -675,6 +680,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
                     let _ = sent.send(made);
                 });
+                caller.data_mut().translated.threads.push(thread);
                 if let Some(dir) = caller.data().translated.kept.clone() {
                     remember(&mut caller.data_mut().translated, &dir, &learned);
                 }
