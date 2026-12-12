@@ -1,5 +1,5 @@
-import self.kernel
+import self.sched
 import self.vfs
 
 effect fn run(tree: vfs.Tree, program: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] =
-  kernel.run(tree, program, args, envs, memory)
+  sched.run(tree, program, args, envs, memory)

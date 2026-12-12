@@ -1,6 +1,7 @@
 import self.cpu
 import self.vfs
 import datetime
+import env
 import io
 import random
 
@@ -16,7 +17,23 @@ type Proc = {
   exe: String,
   status: Option[Int],
   missing: Map[Int, Int],
+  pid: Int,
+  ppid: Int,
+  pgid: Int,
+  sid: Int,
+  wants: Int,
+  handlers: Map[Int, Action],
+  mask: Int,
+  pending: Int,
+  pipes: Map[Int, Bytes],
+  refs: Map[Int, (Int, Int)],
+  next_pipe: Int,
+  restore_mask: Int,
+  umask: Int,
+  waiting_in: Int,
 }
+
+type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
 
 type Image = { entry: Int, phdr: Int, phnum: Int, end: Int }
 
@@ -26,6 +43,80 @@ fn stdout_kind() -> Int = 2
 fn stderr_kind() -> Int = 3
 fn dir_kind() -> Int = 4
 fn null_kind() -> Int = 5
+fn pipe_in() -> Int = 6
+fn pipe_out() -> Int = 7
+
+fn cloexec() -> Int = 524288
+
+fn blocked() -> Int = -512
+
+fn handled_by_scheduler(nr: Int) -> Bool = list.contains([93, 94, 129, 130, 131, 139, 220, 221, 260], nr)
+
+fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
+  tree: tree,
+  files: console(),
+  brk: start,
+  floor: start,
+  top: top,
+  cwd: "/",
+  exe: exe,
+  status: none,
+  missing: map.new(),
+  pid: 1,
+  ppid: 0,
+  pgid: 1,
+  sid: 1,
+  wants: 0,
+  handlers: map.new(),
+  mask: 0,
+  pending: 0,
+  pipes: map.new(),
+  refs: map.new(),
+  next_pipe: 1,
+  restore_mask: -1,
+  umask: 18,
+  waiting_in: 0,
+}
+
+fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }
+
+fn sig_bit(sig: Int) -> Int = int.bshl(1, sig - 1)
+
+fn refs_change(p: Proc, o: Open, d: Int) -> Proc =
+  if o.kind != pipe_in() and o.kind != pipe_out() then p
+  else {
+    let (readers, writers) = map.get(p.refs, o.at) ?? (0, 0)
+    let next = if o.kind == pipe_in() then (readers + d, writers) else (readers, writers + d)
+    let (r2, w2) = next
+    if r2 <= 0 and w2 <= 0 then { ...p, refs: map.remove(p.refs, o.at), pipes: map.remove(p.pipes, o.at) }
+    else { ...p, refs: map.set(p.refs, o.at, next) }
+  }
+
+fn set_fd(p: Proc, fd: Int, o: Open) -> Proc = {
+  let cleared = drop_fd(p, fd)
+  let counted = refs_change(cleared, o, 1)
+  { ...counted, files: map.set(counted.files, fd, o) }
+}
+
+fn drop_fd(p: Proc, fd: Int) -> Proc = match map.get(p.files, fd) {
+  none => p,
+  some(o) => {
+    let counted = refs_change(p, o, -1)
+    { ...counted, files: map.remove(counted.files, fd) }
+  },
+}
+
+fn drop_all(p: Proc, keep: (Open) -> Bool) -> Proc =
+  map.keys(p.files) |> list.fold(p, (acc, fd) => match map.get(acc.files, fd) {
+    some(o) => if keep(o) then acc else drop_fd(acc, fd),
+    none => acc,
+  })
+
+fn count_all(p: Proc) -> Proc =
+  map.keys(p.files) |> list.fold(p, (acc, fd) => match map.get(acc.files, fd) {
+    some(o) => refs_change(acc, o, 1),
+    none => acc,
+  })
 
 fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
 
@@ -155,6 +246,7 @@ fn device_node(ino: Int) -> vfs.Node = { kind: vfs.character(), mode: 432, uid: 
 
 fn open_node(p: Proc, o: Open) -> Option[vfs.Node] =
   if o.kind == file_kind() or o.kind == dir_kind() then vfs.node(p.tree, o.path)
+  else if o.kind == pipe_in() or o.kind == pipe_out() then some({ ...device_node(o.at + 1000), kind: vfs.fifo(), mode: 384 })
   else some(device_node(o.kind + 100))
 
 fn base_dir(p: Proc, fd: Int) -> Result[String, Int] =
@@ -196,9 +288,17 @@ effect fn syscall(mut m: Bytes, mut regs: Bytes, p: Proc) -> Proc = {
   let a3 = cpu.x(regs, 3)
   let a4 = cpu.x(regs, 4)
   let a5 = cpu.x(regs, 5)
-  let (ret, next) = answer(m, regs, p, nr, a0, a1, a2, a3, a4, a5)!
-  cpu.set_x(regs, 0, ret)
-  next
+  if handled_by_scheduler(nr) then { ...p, wants: nr }
+  else {
+    let (ret, next) = answer(m, regs, p, nr, a0, a1, a2, a3, a4, a5)!
+    if ret == blocked() then {
+      cpu.set_pc(regs, cpu.pc(regs) - 4)
+      { ...next, wants: -1 }
+    } else {
+      cpu.set_x(regs, 0, ret)
+      next
+    }
+  }
 }
 
 effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int) -> (Int, Proc) = match nr {
@@ -206,18 +306,78 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     let b = bytes.from_string(p.cwd + "\u{0}")
     if bytes.len(b) > a1 then (errno(34), p) else if give(m, a0, b) then (bytes.len(b), p) else (errno(14), p)
   },
-  23 => dup_to(p, a0, free_fd(p, 0)),
-  24 => if a0 == a1 then (errno(22), p) else dup_to(p, a0, a1),
+  23 => dup_to(p, a0, free_fd(p, 0), false),
+  24 => if a0 == a1 then (errno(22), p) else dup_to(p, a0, a1, int.band(a2, cloexec()) != 0),
   25 => match map.get(p.files, a0) {
     none => (errno(9), p),
     some(o) => match a1 {
-      0 => dup_to(p, a0, free_fd(p, a2)),
-      1030 => dup_to(p, a0, free_fd(p, a2)),
-      3 => (o.flags, p),
+      0 => dup_to(p, a0, free_fd(p, a2), false),
+      1030 => dup_to(p, a0, free_fd(p, a2), true),
+      1 => (if int.band(o.flags, cloexec()) != 0 then 1 else 0, p),
+      2 => (0, { ...p, files: map.set(p.files, a0, { ...o, flags: if int.band(a2, 1) != 0 then int.bor(o.flags, cloexec()) else int.band(o.flags, int.bnot(cloexec())) }) }),
+      3 => (int.band(o.flags, int.bnot(cloexec())), p),
       _ => (0, p),
     },
   },
   29 => (errno(25), p),
+  34 => made(p, m, a0, a1, vfs.directory(), int.band(a2, int.bnot(p.umask)), ""),
+  35 => match lookup(p, m, a0, a1, false) {
+    err(e) => (errno(e), p),
+    ok(path) => match vfs.unlink(p.tree, path, int.band(a2, 512) != 0, datetime.now_ms() / 1000) {
+      err(e) => (errno(e), p),
+      ok(tree) => (0, { ...p, tree: tree }),
+    },
+  },
+  36 => match cstring(m, a0) {
+    none => (errno(14), p),
+    some(target) => made(p, m, a1, a2, vfs.symlink(), 511, target),
+  },
+  37 => match (lookup(p, m, a0, a1, int.band(a4, 1024) != 0), place_of(p, m, a2, a3)) {
+    (ok(from), ok(to)) => match vfs.node(p.tree, from) {
+      some(n) => if map.contains(p.tree.nodes, to) then (errno(17), p) else (0, { ...p, tree: vfs.place(vfs.writable(p.tree, from), to, vfs.node(vfs.writable(p.tree, from), from) ?? n) }),
+      none => (errno(2), p),
+    },
+    (err(e), _) => (errno(e), p),
+    (_, err(e)) => (errno(e), p),
+  },
+  38 => moved(p, m, a0, a1, a2, a3),
+  276 => moved(p, m, a0, a1, a2, a3),
+  46 => match map.get(p.files, a0) {
+    some(o) => if o.kind != file_kind() or int.band(o.flags, 3) == 0 then (errno(22), p) else (0, { ...p, tree: vfs.resize(p.tree, o.path, a1, datetime.now_ms() / 1000) }),
+    none => (errno(9), p),
+  },
+  52 => match map.get(p.files, a0) {
+    some(o) => (0, { ...p, tree: vfs.change(p.tree, o.path, (n) => { ...n, mode: int.band(a1, 4095) }) }),
+    none => (errno(9), p),
+  },
+  53 => match lookup(p, m, a0, a1, true) {
+    ok(path) => (0, { ...p, tree: vfs.change(p.tree, path, (n) => { ...n, mode: int.band(a2, 4095) }) }),
+    err(e) => (errno(e), p),
+  },
+  54 => match lookup(p, m, a0, a1, int.band(a4, 256) == 0) {
+    ok(path) => (0, { ...p, tree: vfs.change(p.tree, path, (n) => { ...n, uid: if bits_all(a2) then n.uid else a2, gid: if bits_all(a3) then n.gid else a3 }) }),
+    err(e) => (errno(e), p),
+  },
+  55 => match map.get(p.files, a0) {
+    some(o) => (0, { ...p, tree: vfs.change(p.tree, o.path, (n) => { ...n, uid: if bits_all(a1) then n.uid else a1, gid: if bits_all(a2) then n.gid else a2 }) }),
+    none => (errno(9), p),
+  },
+  82 => (0, p),
+  83 => (0, p),
+  88 => {
+    let now = datetime.now_ms() / 1000
+    let when = if a2 == 0 then now else bytes.get_i64_le(m, a2 + 16) ?? now
+    let nsec = if a2 == 0 then 0 else bytes.get_i64_le(m, a2 + 24) ?? 0
+    let stamp = if nsec == 1073741823 then now else when
+    if a1 == 0 then match map.get(p.files, a0) {
+      some(o) => (0, { ...p, tree: vfs.change(p.tree, o.path, (n) => { ...n, mtime: stamp }) }),
+      none => (errno(9), p),
+    } else match lookup(p, m, a0, a1, int.band(a3, 256) == 0) {
+      ok(path) => if nsec == 1073741822 then (0, p) else (0, { ...p, tree: vfs.change(p.tree, path, (n) => { ...n, mtime: stamp }) }),
+      err(e) => (errno(e), p),
+    }
+  },
+  166 => (p.umask, { ...p, umask: int.band(a0, 511) }),
   48 => match lookup(p, m, a0, a1, true) {
     ok(_) => (0, p),
     err(e) => (errno(e), p),
@@ -226,8 +386,9 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     ok(path) => if (vfs.node(p.tree, path) ?? vfs.root_node()).kind == vfs.directory() then (0, { ...p, cwd: path }) else (errno(20), p),
     err(e) => (errno(e), p),
   },
-  56 => open_at(m, p, a0, a1, a2),
-  57 => if map.contains(p.files, a0) then (0, { ...p, files: map.remove(p.files, a0) }) else (errno(9), p),
+  56 => open_at(m, p, a0, a1, a2, a3, datetime.now_ms() / 1000),
+  57 => if map.contains(p.files, a0) then (0, drop_fd(p, a0)) else (errno(9), p),
+  59 => make_pipe(m, p, a0, a1),
   61 => dents(m, p, a0, a1, a2),
   62 => seek(p, a0, a1, a2),
   63 => read_into(m, p, a0, a1, a2)!,
@@ -244,8 +405,6 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     ok((path, n)) => if give(m, a1, stat_bytes(n, links(p.tree, path, n))) then (0, p) else (errno(14), p),
     err(e) => (errno(e), p),
   },
-  93 => (0, { ...p, status: some(int.band(a0, 255)) }),
-  94 => (0, { ...p, status: some(int.band(a0, 255)) }),
   96 => (1, p),
   98 => (0, p),
   99 => (0, p),
@@ -262,21 +421,23 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     if give(m, a2, b) then (8, p) else (errno(14), p)
   },
   124 => (0, p),
-  129 => signal_self(p, a1),
-  131 => signal_self(p, a2),
+  101 => (pause_for(m, a0)!, p),
+  115 => (pause_for(m, a2)!, p),
   132 => (0, p),
-  134 => {
-    if a2 != 0 then {
-      let _ = give(m, a2, bytes.zeros(32))
-    }
-    (0, p)
+  133 => match take(m, a0, 8) {
+    none => (errno(14), p),
+    some(b) => {
+      let wanted = int.band(bytes.get_i64_le(b, 0) ?? 0, int.bnot(int.bor(sig_bit(9), sig_bit(19))))
+      if int.band(p.pending, int.bnot(wanted)) != 0 then (errno(4), { ...p, restore_mask: p.mask, mask: wanted })
+      else (blocked(), p)
+    },
   },
-  135 => {
-    if a2 != 0 then {
-      let _ = give(m, a2, bytes.zeros(8))
-    }
-    (0, p)
-  },
+  134 => sig_action(m, p, a0, a1, a2),
+  135 => sig_mask(m, p, a0, a1, a2),
+  154 => (0, if a0 == 0 or a0 == p.pid then { ...p, pgid: if a1 == 0 then p.pid else a1 } else p),
+  155 => (if a0 == 0 or a0 == p.pid then p.pgid else a0, p),
+  156 => (p.sid, p),
+  157 => (p.pid, { ...p, sid: p.pid, pgid: p.pid }),
   160 => {
     var b = bytes.zeros(390)
     let fields = ["Linux", "nautra", "6.12.0-nautra", "#1 SMP", "aarch64", "(none)"]
@@ -292,16 +453,15 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     bytes.put_i64_le(b, 8, ms % 1000 * 1000)
     if a0 != 0 and not give(m, a0, b) then (errno(14), p) else (0, p)
   },
-  172 => (1, p),
-  173 => (0, p),
+  172 => (p.pid, p),
+  173 => (p.ppid, p),
   174 => (0, p),
   175 => (0, p),
   176 => (0, p),
   177 => (0, p),
-  178 => (1, p),
+  178 => (p.pid, p),
   214 => grow(m, p, a0),
   215 => (0, p),
-  221 => execute(m, regs, p, a0, a1, a2)!,
   222 => map_memory(m, p, a0, a1, a3, a4, a5),
   226 => (0, p),
   233 => (0, p),
@@ -349,29 +509,142 @@ fn fd_node(p: Proc, fd: Int) -> Result[vfs.Node, Int] = match map.get(p.files, f
   },
 }
 
-fn dup_to(p: Proc, from: Int, to: Int) -> (Int, Proc) = match map.get(p.files, from) {
+fn dup_to(p: Proc, from: Int, to: Int, close_on_exec: Bool) -> (Int, Proc) = match map.get(p.files, from) {
   none => (errno(9), p),
-  some(o) => if to < 0 then (errno(24), p) else (to, { ...p, files: map.set(p.files, to, o) }),
+  some(o) => if to < 0 then (errno(24), p)
+    else (to, set_fd(p, to, { ...o, flags: if close_on_exec then int.bor(o.flags, cloexec()) else int.band(o.flags, int.bnot(cloexec())) })),
 }
 
-fn signal_self(p: Proc, sig: Int) -> (Int, Proc) =
-  if sig == 0 then (0, p) else (0, { ...p, status: some(128 + sig) })
+effect fn pause_for(m: Bytes, at: Int) -> Int = match take(m, at, 16) {
+  none => errno(14),
+  some(b) => {
+    let ms = (bytes.get_i64_le(b, 0) ?? 0) * 1000 + (bytes.get_i64_le(b, 8) ?? 0) / 1000000
+    if ms > 0 then env.sleep_ms(ms)
+    0
+  },
+}
 
-fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int) -> (Int, Proc) = {
-  let writing = int.band(flags, 3) != 0 or int.band(flags, 64) != 0 or int.band(flags, 512) != 0
+fn bits_all(v: Int) -> Bool = v == -1 or v == 4294967295
+
+fn made(p: Proc, m: Bytes, dirfd: Int, path_at: Int, kind: Int, mode: Int, link: String) -> (Int, Proc) =
+  match place_of(p, m, dirfd, path_at) {
+    err(e) => (errno(e), p),
+    ok(path) => match vfs.create(p.tree, path, kind, mode, link, 0) {
+      err(e) => (errno(e), p),
+      ok(tree) => (0, { ...p, tree: tree }),
+    },
+  }
+
+fn moved(p: Proc, m: Bytes, fd1: Int, from_at: Int, fd2: Int, to_at: Int) -> (Int, Proc) =
+  match (lookup(p, m, fd1, from_at, false), place_of(p, m, fd2, to_at)) {
+    (ok(from), ok(to)) => match vfs.rename(p.tree, from, to, 0) {
+      ok(tree) => (0, { ...p, tree: tree }),
+      err(e) => (errno(e), p),
+    },
+    (err(e), _) => (errno(e), p),
+    (_, err(e)) => (errno(e), p),
+  }
+
+fn make_pipe(mut m: Bytes, p: Proc, at: Int, flags: Int) -> (Int, Proc) = {
+  let id = p.next_pipe
+  let fd0 = free_fd(p, 0)
+  let with_read = set_fd({ ...p, next_pipe: id + 1, pipes: map.set(p.pipes, id, bytes.new()) }, fd0, { path: "pipe:[${id}]", at: id, kind: pipe_in(), flags: int.band(flags, cloexec()) })
+  let fd1 = free_fd(with_read, 0)
+  let both = set_fd(with_read, fd1, { path: "pipe:[${id}]", at: id, kind: pipe_out(), flags: int.bor(1, int.band(flags, cloexec())) })
+  var b = bytes.zeros(8)
+  bytes.put_u32_le(b, 0, fd0)
+  bytes.put_u32_le(b, 4, fd1)
+  if give(m, at, b) then (0, both) else (errno(14), p)
+}
+
+fn sig_action(mut m: Bytes, p: Proc, sig: Int, act: Int, old: Int) -> (Int, Proc) =
+  if sig < 1 or sig > 64 or sig == 9 or sig == 19 then (errno(22), p)
+  else {
+    let current = map.get(p.handlers, sig) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
+    var b = bytes.zeros(32)
+    bytes.put_i64_le(b, 0, current.handler)
+    bytes.put_i64_le(b, 8, current.flags)
+    bytes.put_i64_le(b, 16, current.restorer)
+    bytes.put_i64_le(b, 24, current.mask)
+    if old != 0 and not give(m, old, b) then (errno(14), p)
+    else if act == 0 then (0, p)
+    else match take(m, act, 32) {
+      none => (errno(14), p),
+      some(a) => (0, { ...p, handlers: map.set(p.handlers, sig, { handler: bytes.get_i64_le(a, 0) ?? 0, flags: bytes.get_i64_le(a, 8) ?? 0, restorer: bytes.get_i64_le(a, 16) ?? 0, mask: bytes.get_i64_le(a, 24) ?? 0 }) }),
+    }
+  }
+
+fn sig_mask(mut m: Bytes, p: Proc, how: Int, set: Int, old: Int) -> (Int, Proc) = {
+  var b = bytes.zeros(8)
+  bytes.put_i64_le(b, 0, p.mask)
+  if old != 0 and not give(m, old, b) then (errno(14), p)
+  else if set == 0 then (0, p)
+  else {
+    let want = int.band(bytes.get_i64_le(m, set) ?? 0, int.bnot(int.bor(sig_bit(9), sig_bit(19))))
+    let next = match how {
+      0 => int.bor(p.mask, want),
+      1 => int.band(p.mask, int.bnot(want)),
+      _ => want,
+    }
+    (0, { ...p, mask: next })
+  }
+}
+
+
+fn place_of(p: Proc, m: Bytes, dirfd: Int, path_at: Int) -> Result[String, Int] = match cstring(m, path_at) {
+  none => err(14),
+  some(path) => {
+    let trimmed = if string.len(path) > 1 and string.ends_with(path, "/") then string.slice(path, 0, string.len(path) - 1) else path
+    let cut = string.last_index_of(trimmed, "/")
+    let (dir, name) = match cut {
+      some(k) => (if k == 0 then "/" else string.slice(trimmed, 0, k), string.slice(trimmed, k + 1, string.len(trimmed))),
+      none => (".", trimmed),
+    }
+    if name == "" or name == "." or name == ".." then err(17)
+    else {
+      let base = if string.starts_with(dir, "/") then ok("/") else base_dir(p, dirfd)
+      match base {
+        err(e) => err(e),
+        ok(b) => match vfs.resolve(p.tree, b, dir, true) {
+          err(e) => err(e),
+          ok(real) => ok(vfs.join(real, name)),
+        },
+      }
+    }
+  },
+}
+
+fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, now: Int) -> (Int, Proc) = {
+  let writing = int.band(flags, 3) != 0
+  let creating = int.band(flags, 64) != 0
   let fd = free_fd(p, 0)
   match cstring(m, path_at) {
-    some("/dev/null") => (fd, { ...p, files: map.set(p.files, fd, { path: "/dev/null", at: 0, kind: null_kind(), flags: flags }) }),
+    some("/dev/null") => (fd, set_fd(p, fd, { path: "/dev/null", at: 0, kind: null_kind(), flags: flags })),
+    some("/dev/stdin") => dup_to(p, 0, fd, false),
+    some("/dev/stdout") => dup_to(p, 1, fd, false),
+    some("/dev/stderr") => dup_to(p, 2, fd, false),
     some("/dev/tty") => (errno(6), p),
     _ => match lookup(p, m, dirfd, path_at, int.band(flags, 32768) == 0) {
-      err(e) => (errno(if e == 2 and writing then 30 else e), p),
+      err(2) => if not creating then (errno(2), p)
+        else match place_of(p, m, dirfd, path_at) {
+          err(e) => (errno(e), p),
+          ok(path) => match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
+            err(e) => (errno(e), p),
+            ok(tree) => (fd, set_fd({ ...p, tree: tree }, fd, { path: path, at: 0, kind: file_kind(), flags: flags })),
+          },
+        },
+      err(e) => (errno(e), p),
       ok(path) => {
         let n = vfs.node(p.tree, path) ?? vfs.root_node()
         let dir = n.kind == vfs.directory()
-        if int.band(flags, 16384) != 0 and not dir then (errno(20), p)
-        else if writing then (errno(if dir then 21 else 30), p)
+        if creating and int.band(flags, 128) != 0 then (errno(17), p)
+        else if int.band(flags, 16384) != 0 and not dir then (errno(20), p)
+        else if dir and (writing or creating) then (errno(21), p)
         else if n.kind == vfs.symlink() then (errno(40), p)
-        else (fd, { ...p, files: map.set(p.files, fd, { path: path, at: 0, kind: if dir then dir_kind() else file_kind(), flags: flags }) })
+        else {
+          let tree = if int.band(flags, 512) != 0 and n.kind == vfs.regular() and (writing or creating) then vfs.resize(p.tree, path, 0, now) else p.tree
+          (fd, set_fd({ ...p, tree: tree }, fd, { path: path, at: 0, kind: if dir then dir_kind() else file_kind(), flags: flags }))
+        }
       },
     },
   }
@@ -429,6 +702,17 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
       if give(m, buf, got) then (bytes.len(got), p) else (errno(14), p)
     }
     else if o.kind == null_kind() then (0, p)
+    else if o.kind == pipe_in() then {
+      let data = map.get(p.pipes, o.at) ?? bytes.new()
+      if bytes.len(data) == 0 then {
+        let (_, writers) = map.get(p.refs, o.at) ?? (0, 0)
+        if writers <= 0 then (0, p) else if int.band(o.flags, 2048) != 0 then (errno(11), p) else (blocked(), p)
+      } else {
+        let n = if bytes.len(data) < count then bytes.len(data) else count
+        if give(m, buf, bytes.slice(data, 0, n)) then (n, { ...p, pipes: map.set(p.pipes, o.at, bytes.slice(data, n, bytes.len(data))) })
+        else (errno(14), p)
+      }
+    }
     else if o.kind == dir_kind() then (errno(21), p)
     else if o.kind != file_kind() then (errno(9), p)
     else {
@@ -436,7 +720,7 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
       let len = if o.at >= n.size then 0 else if n.size - o.at < count then n.size - o.at else count
       if buf < 4096 or buf + len > bytes.len(m) then (errno(14), p)
       else {
-        bytes.copy_from(m, vfs.data(p.tree, n), buf, n.at + o.at, len)
+        bytes.copy_from(m, vfs.data(p.tree, n), buf, vfs.start(n) + o.at, len)
         (len, { ...p, files: map.set(p.files, fd, { ...o, at: o.at + len }) })
       }
     }
@@ -457,6 +741,20 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
         (count, p)
       }
       else if o.kind == null_kind() then (count, p)
+      else if o.kind == file_kind() then {
+        if int.band(o.flags, 3) == 0 then (errno(9), p)
+        else {
+          let size = (vfs.node(p.tree, o.path) ?? vfs.root_node()).size
+          let off = if int.band(o.flags, 1024) != 0 then size else o.at
+          let tree = vfs.write_at(p.tree, o.path, off, b, datetime.now_ms() / 1000)
+          (count, { ...p, tree: tree, files: map.set(p.files, fd, { ...o, at: off + count }) })
+        }
+      }
+      else if o.kind == pipe_out() then {
+        let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
+        if readers <= 0 then (errno(32), { ...p, pending: int.bor(p.pending, sig_bit(13)) })
+        else (count, { ...p, pipes: map.set(p.pipes, o.at, (map.get(p.pipes, o.at) ?? bytes.new()) + b) })
+      }
       else (errno(9), p)
     },
   },
@@ -494,7 +792,7 @@ effect fn send_file(mut m: Bytes, p: Proc, out: Int, input: Int, offset_at: Int,
       let n = vfs.node(p.tree, o.path) ?? vfs.root_node()
       let from = if offset_at != 0 then bytes.get_i64_le(m, offset_at) ?? 0 else o.at
       let len = if from >= n.size then 0 else if n.size - from < count then n.size - from else count
-      let chunk = bytes.slice(vfs.data(p.tree, n), n.at + from, n.at + from + len)
+      let chunk = bytes.slice(vfs.data(p.tree, n), vfs.start(n) + from, vfs.start(n) + from + len)
       match map.get(p.files, out) {
         none => (errno(9), p),
         some(w) => {
@@ -549,7 +847,7 @@ fn map_memory(mut m: Bytes, p: Proc, want: Int, len: Int, flags: Int, fd: Int, o
       err(e) => (errno(e), p),
       ok(n) => {
         let avail = if off >= n.size then 0 else if n.size - off < len then n.size - off else len
-        bytes.copy_from(m, vfs.data(p.tree, n), addr, n.at + off, avail)
+        bytes.copy_from(m, vfs.data(p.tree, n), addr, vfs.start(n) + off, avail)
         (addr, next)
       },
     }
@@ -568,90 +866,41 @@ fn strings(m: Bytes, at: Int, k: Int, acc: List[String]) -> Option[List[String]]
     },
   }
 
-effect fn execute(mut m: Bytes, mut regs: Bytes, p: Proc, path_at: Int, argv: Int, envp: Int) -> (Int, Proc) =
+type Exec = { real: String, path: String, args: List[String], envs: List[String], file: Bytes }
+
+fn prepare_exec(m: Bytes, p: Proc, path_at: Int, argv: Int, envp: Int) -> Result[Exec, Int] =
   match (cstring(m, path_at), strings(m, argv, 0, []), strings(m, envp, 0, [])) {
     (some(path), some(args), some(envs)) => match lookup(p, m, -100, path_at, true) {
-      err(e) => (errno(e), p),
+      err(e) => err(e),
       ok(real) => {
         let node = vfs.node(p.tree, real) ?? vfs.root_node()
-        if node.kind != vfs.regular() then (errno(13), p)
+        if node.kind == vfs.directory() then err(13)
+        else if node.kind != vfs.regular() then err(13)
+        else if int.band(node.mode, 73) == 0 then err(13)
         else {
-          let file = bytes.slice(vfs.data(p.tree, node), node.at, node.at + node.size)
-          let magic = bytes.get_u32_le(file, 0) ?? 0
-          if magic != 1179403647 then (errno(8), p)
-          else {
-            bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
-            match load_elf(m, file) {
-              err(_) => (errno(8), { ...p, status: some(127) }),
-              ok(img) => {
-                let sp = prepare_stack(m, img, args, envs, path)!
-                bytes.copy_from(regs, cpu.fresh(), 0, 0, cpu.size())
-                cpu.set_xs(regs, 31, sp)
-                cpu.set_pc(regs, img.entry)
-                let start = page(img.end)
-                let kept = map.keys(p.files) |> list.filter((k) => int.band((map.get(p.files, k) ?? { path: "", at: 0, kind: 0, flags: 0 }).flags, 524288) == 0)
-                let files = kept |> list.fold(map.new(), (acc, k) => map.set(acc, k, map.get(p.files, k) ?? { path: "", at: 0, kind: 0, flags: 0 }))
-                (0, { ...p, files: files, brk: start, floor: start, top: bytes.len(m) - stack_room(), exe: path })
-              },
-            }
+          let file = vfs.contents(p.tree, node)
+          match check_elf(file) {
+            some(e) => err(e),
+            none => ok({ real: real, path: path, args: args, envs: envs, file: file }),
           }
         }
       },
     },
-    _ => (errno(14), p),
+    _ => err(14),
   }
 
-fn burst(mut m: Bytes, mut regs: Bytes) -> Unit =
+fn check_elf(file: Bytes) -> Option[Int] = {
+  let magic = bytes.get_u32_le(file, 0) ?? 0
+  let kind = bytes.get_u16_le(file, 16) ?? 0
+  let machine = bytes.get_u16_le(file, 18) ?? 0
+  if magic != 1179403647 or machine != 183 or (kind != 2 and kind != 3) then some(8) else none
+}
+
+fn burst(mut m: Bytes, mut regs: Bytes, budget: Int) -> Unit = {
+  var left = budget
   while cpu.stop(regs) == cpu.running() {
     cpu.step(m, regs)
-  }
-
-effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] = {
-  let exe = vfs.resolve(tree, "/", path, true)
-  match exe {
-    err(e) => err("${path}: not found (${e})"),
-    ok(real) => {
-      let node = vfs.node(tree, real) ?? vfs.root_node()
-      let file = bytes.slice(vfs.data(tree, node), node.at, node.at + node.size)
-      var m = bytes.zeros(memory)
-      let img = load_elf(m, file)!
-      var regs = cpu.fresh()
-      let sp = prepare_stack(m, img, args, envs, path)!
-      cpu.set_xs(regs, 31, sp)
-      cpu.set_pc(regs, img.entry)
-      let start = page(img.end)
-      var p = { tree: tree, files: console(), brk: start, floor: start, top: memory - stack_room(), cwd: "/", exe: path, status: none, missing: map.new() }
-      var result: Result[Int, String] = err("")
-      var going = true
-      while going {
-        burst(m, regs)
-        let why = cpu.stop(regs)
-        if why == cpu.system_call() then {
-          p = syscall(m, regs, p)!
-          match p.status {
-            some(code) => {
-              result = ok(code)
-              going = false
-            },
-            none => cpu.resume(regs),
-          }
-        } else if why == cpu.counter_read() then {
-          cpu.set_x(regs, cpu.detail(regs), datetime.monotonic_ns())
-          cpu.resume(regs)
-        } else {
-          let at = int.to_hex(cpu.pc(regs) - 4)
-          let what = int.to_hex(cpu.detail(regs))
-          result = err(match why {
-            1 => "segmentation fault at 0x${what} (pc 0x${at})",
-            2 => "unknown instruction 0x${what} at 0x${at}",
-            _ => "breakpoint ${what} at 0x${at}",
-          })
-          going = false
-        }
-      }
-      let unanswered = map.keys(p.missing) |> list.map((k) => "${k}x${map.get(p.missing, k) ?? 0}") |> list.join(" ")
-      if unanswered != "" then io.write(io.stderr()!, bytes.from_string("nautra: system calls not answered: ${unanswered}\n")) ?? ()
-      result
-    },
+    left = left - 1
+    if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
   }
 }

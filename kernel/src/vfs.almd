@@ -1,6 +1,6 @@
 type Node = { kind: Int, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, link: String, layer: Int, at: Int, ino: Int }
 
-type Tree = { nodes: Map[String, Node], children: Map[String, List[String]], layers: List[Bytes] }
+type Tree = { nodes: Map[String, Node], children: Map[String, List[String]], layers: List[Bytes], written: Map[Int, Bytes], next_id: Int }
 
 fn regular() -> Int = 32768
 fn directory() -> Int = 16384
@@ -15,7 +15,7 @@ fn eloop() -> Int = 40
 
 fn root_node() -> Node = { kind: directory(), mode: 493, uid: 0, gid: 0, size: 0, mtime: 0, link: "", layer: -1, at: 0, ino: 1 }
 
-fn empty() -> Tree = { nodes: map.set(map.new(), "/", root_node()), children: map.set(map.new(), "/", []), layers: [] }
+fn empty() -> Tree = { nodes: map.set(map.new(), "/", root_node()), children: map.set(map.new(), "/", []), layers: [], written: map.new(), next_id: 1 }
 
 fn text(b: Bytes, at: Int, n: Int) -> String = {
   let raw = bytes.slice(b, at, at + n)
@@ -160,7 +160,120 @@ fn node(t: Tree, path: String) -> Option[Node] = map.get(t.nodes, path)
 
 fn listing(t: Tree, path: String) -> List[String] = map.get(t.children, path) ?? []
 
-fn data(t: Tree, n: Node) -> Bytes = list.get(t.layers, n.layer) ?? bytes.new()
+fn data(t: Tree, n: Node) -> Bytes = if n.layer == -2 then map.get(t.written, n.at) ?? bytes.new() else list.get(t.layers, n.layer) ?? bytes.new()
+
+fn start(n: Node) -> Int = if n.layer == -2 then 0 else n.at
+
+fn contents(t: Tree, n: Node) -> Bytes = bytes.slice(data(t, n), start(n), start(n) + n.size)
+
+fn eexist() -> Int = 17
+fn enotempty() -> Int = 39
+fn eisdir() -> Int = 21
+
+fn create(t: Tree, path: String, kind: Int, mode: Int, link: String, now: Int) -> Result[Tree, Int] =
+  if map.contains(t.nodes, path) then err(eexist())
+  else match map.get(t.nodes, parent(path)) {
+    none => err(enoent()),
+    some(up) => if up.kind != directory() then err(enotdir())
+      else {
+        let id = t.next_id
+        let node = { kind: kind, mode: int.band(mode, 4095), uid: 0, gid: 0, size: if kind == symlink() then string.len(link) else 0, mtime: now, link: link, layer: if kind == regular() then -2 else -1, at: id, ino: 1000000 + id }
+        let written = if kind == regular() then map.set(t.written, id, bytes.new()) else t.written
+        ok(touch(place({ ...t, written: written, next_id: id + 1 }, path, node), parent(path), now))
+      }
+  }
+
+fn touch(t: Tree, path: String, now: Int) -> Tree = match map.get(t.nodes, path) {
+  some(n) => { ...t, nodes: map.set(t.nodes, path, { ...n, mtime: now }) },
+  none => t,
+}
+
+fn writable(t: Tree, path: String) -> Tree = match map.get(t.nodes, path) {
+  none => t,
+  some(n) => if n.layer == -2 or n.kind != regular() then t
+    else {
+      let id = t.next_id
+      { ...t, written: map.set(t.written, id, contents(t, n)), next_id: id + 1, nodes: map.set(t.nodes, path, { ...n, layer: -2, at: id }) }
+    },
+}
+
+fn write_at(t: Tree, path: String, off: Int, b: Bytes, now: Int) -> Tree = {
+  let t1 = writable(t, path)
+  match map.get(t1.nodes, path) {
+    none => t1,
+    some(n) => {
+      let old = map.get(t1.written, n.at) ?? bytes.new()
+      let rest = map.remove(t1.written, n.at)
+      let end = off + bytes.len(b)
+      var buf = if end > bytes.len(old) then old + bytes.zeros(end - bytes.len(old)) else old
+      bytes.copy_from(buf, b, off, 0, bytes.len(b))
+      let size = if end > n.size then end else n.size
+      { ...t1, written: map.set(rest, n.at, buf), nodes: map.set(t1.nodes, path, { ...n, size: size, mtime: now }) }
+    },
+  }
+}
+
+fn resize(t: Tree, path: String, size: Int, now: Int) -> Tree = {
+  let t1 = writable(t, path)
+  match map.get(t1.nodes, path) {
+    none => t1,
+    some(n) => {
+      let old = map.get(t1.written, n.at) ?? bytes.new()
+      let buf = if size <= bytes.len(old) then bytes.slice(old, 0, size) else old + bytes.zeros(size - bytes.len(old))
+      { ...t1, written: map.set(t1.written, n.at, buf), nodes: map.set(t1.nodes, path, { ...n, size: size, mtime: now }) }
+    },
+  }
+}
+
+fn unlink(t: Tree, path: String, dir: Bool, now: Int) -> Result[Tree, Int] = match map.get(t.nodes, path) {
+  none => err(enoent()),
+  some(n) => if path == "/" then err(16)
+    else if dir and n.kind != directory() then err(enotdir())
+    else if not dir and n.kind == directory() then err(eisdir())
+    else if dir and list.len(listing(t, path)) > 0 then err(enotempty())
+    else {
+      let gone = remove(t, path)
+      let written = if n.layer == -2 then map.remove(gone.written, n.at) else gone.written
+      ok(touch({ ...gone, written: written }, parent(path), now))
+    },
+}
+
+fn rename(t: Tree, from: String, to: String, now: Int) -> Result[Tree, Int] = match map.get(t.nodes, from) {
+  none => err(enoent()),
+  some(n) => if from == to then ok(t)
+    else if string.starts_with(to, from + "/") then err(22)
+    else match map.get(t.nodes, parent(to)) {
+      none => err(enoent()),
+      some(up) => if up.kind != directory() then err(enotdir())
+        else {
+          let cleared = match map.get(t.nodes, to) {
+            some(old) => if old.kind == directory() and n.kind != directory() then err(eisdir())
+              else if old.kind != directory() and n.kind == directory() then err(enotdir())
+              else if old.kind == directory() and list.len(listing(t, to)) > 0 then err(enotempty())
+              else ok(remove(t, to)),
+            none => ok(t),
+          }
+          match cleared {
+            err(e) => err(e),
+            ok(t1) => {
+              let moving = map.keys(t1.nodes) |> list.filter((k) => k == from or string.starts_with(k, from + "/")) |> list.sort
+              let carried = moving |> list.map((k) => (to + string.slice(k, string.len(from), string.len(k)), map.get(t1.nodes, k) ?? n))
+              let without = remove(t1, from)
+              let placed = carried |> list.fold(without, (acc, kv) => {
+                let (k, node) = kv
+                place(acc, k, node)
+              })
+              ok(touch(touch(placed, parent(from), now), parent(to), now))
+            },
+          }
+        }
+    },
+}
+
+fn change(t: Tree, path: String, f: (Node) -> Node) -> Tree = match map.get(t.nodes, path) {
+  some(n) => { ...t, nodes: map.set(t.nodes, path, f(n)) },
+  none => t,
+}
 
 fn resolve(t: Tree, cwd: String, path: String, follow: Bool) -> Result[String, Int] = {
   let start = if string.starts_with(path, "/") then "/" else cwd
