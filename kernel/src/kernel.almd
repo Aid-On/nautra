@@ -217,6 +217,14 @@ fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Image =
     },
   }
 
+fn push_text(mut m: Bytes, at: Int, s: String) -> Int = {
+  let b = bytes.from_string(s)
+  let start = at - bytes.len(b) - 1
+  bytes.copy_from(m, b, start, 0, bytes.len(b))
+  bytes.put_u8(m, start + bytes.len(b), 0)
+  start
+}
+
 fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List[String], exe: String, seed16: Bytes) -> Int = {
   var at = bytes.len(m) - 16
   at = push_text(m, at, exe)

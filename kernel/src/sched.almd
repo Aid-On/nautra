@@ -36,10 +36,7 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       var m = bytes.zeros(memory)
       let img = kernel.load_program(m, tree, file)
       guard img.problem == "" else err(img.problem)
-      let seed16 = match random.bytes(16) {
-        ok(b) => b,
-        err(_) => bytes.zeros(16),
-      }
+      let seed16 = random.bytes(16)
       var regs = cpu.fresh()
       let sp = kernel.prepare_stack(m, img, args, envs, path, seed16)
       cpu.set_xs(regs, 31, sp)
@@ -230,10 +227,7 @@ p = { ...p, status: some(11) }
                   if img.problem != "" then {
                     p = { ...p, status: some(int.bshl(127, 8)) }
                   } else {
-                      let exec_seed = match random.bytes(16) {
-                        ok(b) => b,
-                        err(_) => bytes.zeros(16),
-                      }
+                      let exec_seed = random.bytes(16)
                       let sp2 = kernel.prepare_stack(m, img, ex.args, ex.envs, ex.path, exec_seed)
                       bytes.copy_from(regs, cpu.fresh(), 0, 0, cpu.size())
                       cpu.set_xs(regs, 31, sp2)
