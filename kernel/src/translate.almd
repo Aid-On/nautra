@@ -1,4 +1,5 @@
 import self.bits
+import self.simd
 import self.wasm
 
 type Built = { body: Bytes, starts: List[Int], spans: List[(Int, Int)], lo: Int, hi: Int, count: Int }
@@ -435,6 +436,8 @@ fn emit(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = match
   14 => memory(out, st, i, here, j),
   5 => register(out, st, i),
   13 => register(out, st, i),
+  7 => vector(out, st, i),
+  15 => vector(out, st, i),
   _ => 0,
 }
 
@@ -761,7 +764,7 @@ fn system(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
 
 fn memory(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int =
   if bits.field(i, 27, 3) == 3 and bits.field(i, 24, 2) == 0 then literal(out, st, i, here, j)
-  else if bits.field(i, 24, 6) == 8 then 0
+  else if bits.field(i, 24, 6) == 8 then exclusive(out, st, i, here, j)
   else if bits.field(i, 27, 3) == 5 then pair(out, st, i, here, j)
   else if bits.field(i, 27, 3) == 7 then single(out, st, i, here, j)
   else 0
@@ -1637,4 +1640,287 @@ fn bundle(regions: List[Built]) -> (Bytes, Bytes, Bytes) = {
     }
   }
   (wasm.assemble(extra_locals(), list.map(regions, (r) => r.body)), heads, spans)
+}
+
+fn vlo(mut out: Bytes, n: Int) -> Unit = regload(out, vat(n))
+
+fn vhi(mut out: Bytes, n: Int) -> Unit = regload(out, vat(n) + 8)
+
+fn wvlo(mut out: Bytes, n: Int) -> Unit = regstore(out, vat(n))
+
+fn wvhi(mut out: Bytes, n: Int) -> Unit = regstore(out, vat(n) + 8)
+
+fn lane_high(w: Int) -> Int = bits.replicate(int.bshl(1, w - 1), w, 64)
+
+fn lane_ones(w: Int) -> Int = if w >= 64 then -1 else int.bshl(1, w) - 1
+
+fn swar_add(mut out: Bytes, w: Int, sub: Bool) -> Unit = {
+  let h = lane_high(w)
+  if w == 64 then o(out, if sub then 125 else 124)
+  else {
+    s(out, l_q())
+    s(out, l_p())
+    if sub then {
+      g(out, l_p())
+      k(out, h)
+      o(out, 132)
+      g(out, l_q())
+      k(out, int.bnot(h))
+      o(out, 131)
+      o(out, 125)
+      g(out, l_p())
+      g(out, l_q())
+      k(out, -1)
+      o(out, 133)
+      o(out, 133)
+      k(out, h)
+      o(out, 131)
+      o(out, 133)
+    } else {
+      g(out, l_p())
+      k(out, int.bnot(h))
+      o(out, 131)
+      g(out, l_q())
+      k(out, int.bnot(h))
+      o(out, 131)
+      o(out, 124)
+      g(out, l_p())
+      g(out, l_q())
+      o(out, 133)
+      k(out, h)
+      o(out, 131)
+      o(out, 133)
+    }
+  }
+}
+
+fn swar_zero(mut out: Bytes, w: Int, nonzero: Bool) -> Unit = {
+  if w == 64 then {
+    o(out, 80)
+    if nonzero then o(out, 69)
+    o(out, 173)
+    s(out, l_p())
+    k(out, 0)
+    g(out, l_p())
+    o(out, 125)
+  } else {
+    let h = lane_high(w)
+    s(out, l_p())
+    g(out, l_p())
+    k(out, int.bnot(h))
+    o(out, 131)
+    k(out, int.bnot(h))
+    o(out, 124)
+    g(out, l_p())
+    o(out, 132)
+    if not nonzero then {
+      k(out, -1)
+      o(out, 133)
+    }
+    k(out, h)
+    o(out, 131)
+    k(out, w - 1)
+    o(out, 136)
+    k(out, lane_ones(w))
+    o(out, 126)
+  }
+}
+
+fn half(mut out: Bytes, n: Int, hi: Bool) -> Unit = if hi then vhi(out, n) else vlo(out, n)
+
+fn vector(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  let u = bits.bit(i, 29)
+  let size = bits.field(i, 22, 2)
+  let w = int.bshl(8, size)
+  let three = bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1
+  let opcode = bits.field(i, 11, 5)
+  let copy = bits.bit(i, 31) == 0 and bits.field(i, 21, 8) == 112 and bits.bit(i, 15) == 0 and bits.bit(i, 10) == 1
+  let imm5 = bits.field(i, 16, 5)
+  let lane = if imm5 == 0 then -1 else int.count_trailing_zeros(imm5)
+  if three and opcode == 3 and (u == 0 or size == 0) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        if u == 0 and (size == 1 or size == 3) then {
+          k(out, -1)
+          o(out, 133)
+        }
+        o(out, match (u, size) {
+          (1, _) => 133,
+          (_, 0) => 131,
+          (_, 1) => 131,
+          _ => 132,
+        })
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if three and opcode == 16 and (q == 1 or size != 3) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        swar_add(out, w, u == 1)
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if three and opcode == 17 and (q == 1 or size != 3) then {
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        half(out, mm, hi)
+        o(out, if u == 1 then 133 else 131)
+        swar_zero(out, w, u == 0)
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 1 and lane >= 0 and lane <= 3 and (q == 1 or lane < 3) then {
+    rx(out, st, n)
+    k(out, lane_ones(int.bshl(8, lane)))
+    o(out, 131)
+    k(out, bits.replicate(1, int.bshl(8, lane), 64))
+    o(out, 126)
+    s(out, l_u())
+    g(out, l_u())
+    wvlo(out, d)
+    if q == 1 then g(out, l_u()) else k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 7 and lane >= 0 and lane <= 3 and (lane == 3) == (q == 1) then {
+    let index = int.bshr_logical(imm5, lane + 1)
+    let bit = index * int.bshl(8, lane)
+    half(out, n, bit >= 64)
+    if bit % 64 > 0 then {
+      k(out, bit % 64)
+      o(out, 136)
+    }
+    if lane < 3 then {
+      k(out, lane_ones(int.bshl(8, lane)))
+      o(out, 131)
+    }
+    wx(out, st, d)
+    1
+  }
+  else if copy and u == 0 and bits.field(i, 11, 4) == 0 and lane == 3 and q == 1 then {
+    half(out, n, int.bshr_logical(imm5, 4) == 1)
+    s(out, l_u())
+    g(out, l_u())
+    wvlo(out, d)
+    if q == 1 then g(out, l_u()) else k(out, 0)
+    wvhi(out, d)
+    1
+  }
+  else if bits.field(i, 29, 3) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 16, 5) >= 6 and bits.field(i, 16, 5) <= 7 and (bits.field(i, 22, 2) == 0 or bits.field(i, 22, 2) == 1) and (bits.bit(i, 31) == 1) == (bits.field(i, 22, 2) == 1) then {
+    let to_fp = bits.bit(i, 16) == 1
+    let wide = bits.bit(i, 31) == 1
+    if to_fp then {
+      rx(out, st, n)
+      if not wide then fit32(out)
+      wvlo(out, d)
+      k(out, 0)
+      wvhi(out, d)
+    } else {
+      vlo(out, n)
+      if not wide then fit32(out)
+      wx(out, st, d)
+    }
+    1
+  }
+  else constant(out, i)
+}
+
+fn immediate_form(i: Int) -> Bool = {
+  let modified = bits.bit(i, 31) == 0 and bits.field(i, 19, 10) == 480 and bits.bit(i, 10) == 1
+  let cmode = bits.field(i, 12, 4)
+  let reads_d = int.band(cmode, 1) == 1 and cmode < 12
+  let scalar = bits.field(i, 29, 3) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 5, 8) == 128
+  (modified and not reads_d) or scalar
+}
+
+fn constant(mut out: Bytes, i: Int) -> Int = if not immediate_form(i) then 0 else {
+  var a = bytes.zeros(1024)
+  var b = bytes.zeros(1024)
+  for x in list.range(0, 128) {
+    bytes.put_i64_le(b, x * 8, -1 - x)
+  }
+  let fa = simd.execute(a, i, 0)
+  let fb = simd.execute(b, i, 15)
+  let d = bits.field(i, 0, 5)
+  let changed = list.range(0, 128) |> list.filter((x) => bytes.get_i64_le(a, x * 8) != some(0) or bytes.get_i64_le(b, x * 8) != some(-1 - x))
+  let only_d = list.all(changed, (x) => x == vat(d) / 8 or x == vat(d) / 8 + 1)
+  let same = bytes.get_i64_le(a, vat(d)) == bytes.get_i64_le(b, vat(d)) and bytes.get_i64_le(a, vat(d) + 8) == bytes.get_i64_le(b, vat(d) + 8)
+  let stopped = bytes.get_i64_le(a, 280) != some(0) or bytes.get_i64_le(b, 280) != some(-36)
+  if fa != 0 or fb != 15 or not only_d or not same or stopped then 0
+  else {
+    k(out, bytes.get_i64_le(a, vat(d)) ?? 0)
+    wvlo(out, d)
+    k(out, bytes.get_i64_le(a, vat(d) + 8) ?? 0)
+    wvhi(out, d)
+    1
+  }
+}
+
+fn exclusive(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let n = int.bshl(1, bits.field(i, 30, 2))
+  let ordered = bits.bit(i, 23) == 1
+  let loading = bits.bit(i, 22) == 1
+  let two = bits.bit(i, 21) == 1
+  let status = bits.field(i, 16, 5)
+  let t2 = bits.field(i, 10, 5)
+  let t = bits.field(i, 0, 5)
+  if ordered and two then 0
+  else if two and n < 4 then 0
+  else {
+    rxs(out, st, bits.field(i, 5, 5))
+    s(out, l_a())
+    within(out, st, if two then n * 2 else n, here, j)
+    if loading then {
+      gload(out, n, false, 0)
+      s(out, l_u())
+      if two then {
+        gload(out, n, false, n)
+        s(out, l_v())
+      }
+      g(out, l_u())
+      wx(out, st, t)
+      if two then {
+        g(out, l_v())
+        wx(out, st, t2)
+      }
+    } else {
+      ea(out)
+      rx(out, st, t)
+      wasm.access(out, store_op(n), 0, 0)
+      if two then {
+        ea(out)
+        rx(out, st, t2)
+        wasm.access(out, store_op(n), 0, n)
+      }
+      if not ordered then {
+        k(out, 0)
+        wx(out, st, status)
+      }
+    }
+    1
+  }
 }
