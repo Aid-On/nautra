@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+import collections, pathlib, random, re, subprocess, sys
+
+native, ours = sys.argv[1], sys.argv[2]
+binaries = sys.argv[3:]
+skip_names = re.compile(r"^(b|bl|br|blr|ret|cbz|cbnz|tbz|tbnz|b\..*|ld.*|st.*|prfm.*|cas.*|swp.*|mrs|msr|svc|hint|nop|dmb|dsb|isb|dc|ic|brk|hlt|udf|yield|bti|pac.*|aut.*|xpac.*|adr|adrp|sys|sysl|tlbi|at|clrex|sev.*|wf.*|esb|csdb|ssbb|pssbb|sb|retaa|retab|eret.*)$")
+skip_operands = re.compile(r"\b(sp|wsp|x18|w18)\b")
+
+words = {}
+for b in binaries:
+    out = subprocess.run(["objdump", "-d", b], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        m = re.match(r"\s*[0-9a-f]+:\s+([0-9a-f]{8})\s+(\S+)\s*(.*)", line)
+        if not m:
+            continue
+        word, name, operands = int(m.group(1), 16), m.group(2), m.group(3)
+        if skip_names.match(name) or skip_operands.search(operands) or name.startswith("."):
+            continue
+        words.setdefault(word, f"{name} {operands}".strip())
+
+rng = random.Random(20261212)
+edges = [0, 1, 2, 31, 32, 63, 64, 255, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF]
+floats = [0x3FF0000000000000, 0xBFF8000000000000, 0x7FF0000000000000, 0x0000000000000001, 0x4045000000000000, 0x3F800000, 0x40490FDB, 0xC0000000BF800000]
+
+def value(kind):
+    r = rng.random()
+    if kind == "v" and r < 0.3:
+        return rng.choice(floats)
+    if r < 0.35:
+        return rng.choice(edges)
+    if r < 0.6:
+        return rng.getrandbits(8)
+    return rng.getrandbits(64)
+
+lines = []
+for word in sorted(words):
+    for _ in range(3):
+        state = [value("x") for _ in range(31)] + [rng.getrandbits(4)] + [value("v") for _ in range(64)]
+        lines.append(" ".join(str(n - (1 << 64) if n >= (1 << 63) else n) for n in [word] + state))
+text = "\n".join(lines) + "\n"
+hw = subprocess.run([native], input=text, capture_output=True, text=True).stdout.splitlines()
+mine = subprocess.run([ours], input=text, capture_output=True, text=True).stdout.splitlines()
+
+def norm(line):
+    p = line.split()
+    if len(p) > 2 and p[1] == "stop":
+        return p
+    return [str(int(n) % (1 << 64)) for n in p]
+
+bad = collections.OrderedDict()
+names = ["x%d" % k for k in range(31)] + ["nzcv"] + ["v%d.%s" % (k // 2, "lo" if k % 2 == 0 else "hi") for k in range(64)]
+for given, a, b in zip(lines, hw, mine):
+    a, b = norm(a), norm(b)
+    if a == b:
+        continue
+    if len(b) == 3 and b[1] == "stop":
+        diff = f"stopped ({b[2]})"
+    else:
+        diffs = [f"{names[k]}: cpu {a[k + 1]} ours {b[k + 1]}" for k in range(len(names)) if k != 18 and a[k + 1] != b[k + 1]]
+        if not diffs:
+            continue
+        diff = "; ".join(diffs[:3])
+    word = int(given.split()[0])
+    bad.setdefault(word, (words[word], diff))
+known = {}
+for line in (pathlib.Path(__file__).parent / "known.txt").read_text().splitlines():
+    if line.strip():
+        word, reason = line.split(" ", 1)
+        known[int(word, 16)] = reason
+stale = [w for w in known if w in words and w not in bad]
+for w in stale:
+    print(f"{w:08x} agrees now: remove it from known.txt")
+bad = collections.OrderedDict((w, v) for w, v in bad.items() if w not in known)
+by_name = collections.Counter(text.split()[0] for text, _ in bad.values())
+for word, (asm, diff) in list(bad.items())[:80]:
+    print(f"{word:08x} {asm:40} {diff}")
+print(f"{len(words) - len(bad)} of {len(words)} instruction words agree with the processor, or are known")
+print("disagreeing by name:", ", ".join(f"{n} {c}" for n, c in by_name.most_common(40)))
+print(f"{len([w for w in known if w in words])} known differences, listed in known.txt")
+sys.exit(1 if bad or stale else 0)

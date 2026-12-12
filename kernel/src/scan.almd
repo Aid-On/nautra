@@ -1,0 +1,12 @@
+import self.coverage
+import env
+import fs
+
+effect fn main() -> Unit = {
+  for path in env.args() {
+    let file = fs.read_bytes(path)!
+    for w in coverage.unknown_words(file) {
+      println("${path} ${int.to_hex(w)}")
+    }
+  }
+}
