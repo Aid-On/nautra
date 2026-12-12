@@ -126,7 +126,7 @@ impl Translated {
     }
 }
 
-pub(super) static PROBE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+pub(super) static PROBE: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 fn probe(i: usize) {
     PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -136,7 +136,7 @@ impl Drop for Translated {
     fn drop(&mut self) {
         if std::env::var_os("NAUTRA_TRANSLATED_PROBE").is_some() {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
-            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
         }
     }
 }
@@ -644,6 +644,12 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let digest = compiled::digest_hex(&wasm);
                     let guest = &data[gbase..gbase + glen];
                     let mut learned = Vec::new();
+                    for &(pc, _) in &starts {
+                        probe(8);
+                        if caller.data().translated.entries.contains_key(&(space, pc)) {
+                            probe(9);
+                        }
+                    }
                     let ks: HashSet<i64> = starts.iter().map(|&(_, k)| k).collect();
                     for k in ks {
                         let spans: Vec<(i64, i64)> = triples.chunks(3).filter(|c| c.len() == 3 && c[0] == k).map(|c| (c[1], c[2])).collect();
@@ -718,6 +724,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let state = &caller.data().translated;
                     state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone())
                 };
+                probe(11);
                 let run = match found {
                     Some(run) => run,
                     None => {
@@ -731,6 +738,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 };
                 let total = run.call_async(&mut caller, (mbase as i32, msize as i64, rbase as i32, budget, done)).await?;
                 if total <= done {
+                    probe(10);
                     break;
                 }
                 done = total;
