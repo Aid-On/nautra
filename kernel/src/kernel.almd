@@ -1,4 +1,5 @@
 import self.cpu
+import self.jit
 import self.vfs
 import datetime
 import env
@@ -31,6 +32,7 @@ type Proc = {
   restore_mask: Int,
   umask: Int,
   waiting_in: Int,
+  code: jit.Jit,
 }
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
@@ -78,6 +80,7 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   restore_mask: -1,
   umask: 18,
   waiting_in: 0,
+  code: jit.fresh(0),
 }
 
 fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }
@@ -999,14 +1002,5 @@ fn remap(mut m: Bytes, p: Proc, old: Int, old_size: Int, new_size: Int, flags: I
       bytes.copy_from(m, bytes.slice(m, old, old + had), addr, 0, had)
       (addr, { ...p, top: addr })
     }
-  }
-}
-
-fn burst(mut m: Bytes, mut regs: Bytes, budget: Int) -> Unit = {
-  var left = budget
-  while cpu.stop(regs) == cpu.running() {
-    cpu.step(m, regs)
-    left = left - 1
-    if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
   }
 }

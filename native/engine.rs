@@ -72,6 +72,8 @@ mod spawn;
 mod tools;
 #[path = "engine/trees.rs"]
 mod trees;
+#[path = "engine/translated.rs"]
+mod translated;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
@@ -318,6 +320,7 @@ impl WasiHttpView for ComponentCtx {
 struct ModuleCtx {
     wasi: WasiP1Ctx,
     limits: StoreLimits,
+    translated: translated::Translated,
 }
 
 /// A run whose standard streams are memory instead of this process's: what
@@ -799,7 +802,7 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: Default::default() });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;
@@ -816,6 +819,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
 fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
+    translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }
 

@@ -1,4 +1,5 @@
 import self.cpu
+import self.jit
 import self.kernel
 import self.vfs
 import datetime
@@ -38,11 +39,12 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
-      var p = kernel.fresh_proc(tree, path, start, img.top)
+      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(1) }
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0
       var next_pid = 2
+      var next_space = 2
       var result: Option[Int] = none
       var quiet = 0
       let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
@@ -80,12 +82,24 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
         }
         if p.restore_mask >= 0 then p = { ...p, mask: p.restore_mask, restore_mask: -1 }
         if p.status == none then {
-          kernel.burst(m, regs, 200000)
+          p = { ...p, code: jit.burst(m, regs, 200000, p.code) }
           let why = cpu.stop(regs)
           if why == cpu.system_call() then {
             let nr = cpu.x(regs, 8)
             let a0 = cpu.x(regs, 0)
+            let a1 = cpu.x(regs, 1)
+            let a2 = cpu.x(regs, 2)
             p = kernel.syscall(m, regs, p)!
+            let r0 = cpu.x(regs, 0)
+            p = match nr {
+              63 => { ...p, code: jit.touched(p.code, a1, a1 + a2) },
+              67 => { ...p, code: jit.touched(p.code, a1, a1 + a2) },
+              215 => { ...p, code: jit.touched(p.code, a0, a0 + a1) },
+              216 => { ...p, code: jit.touched(jit.touched(p.code, a0, a0 + a1), r0, r0 + a2) },
+              222 => { ...p, code: jit.touched(p.code, r0, r0 + a1) },
+              226 => { ...p, code: jit.touched(p.code, a0, a0 + a1) },
+              _ => p,
+            }
             if tracing then say("${cur} ${nr}(${a0}) = ${cpu.x(regs, 0)} wants ${p.wants} mask ${p.mask} pending ${p.pending}")!
             let wants = p.wants
             p = { ...p, wants: 0, waiting_in: if wants == -1 then nr else 0 }
@@ -218,7 +232,8 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(next_space) }
+                      next_space = next_space + 1
                     },
                   }
                   quiet = 0
