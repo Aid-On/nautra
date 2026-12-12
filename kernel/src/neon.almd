@@ -104,6 +104,11 @@ fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   }
 }
 
+fn lane_of(regs: Bytes, v: Int, eb: Int, k: Int, u: Int) -> Int = {
+  let x = get(regs, v, eb, k)
+  if u == 1 then x else signed(x, eb)
+}
+
 fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let q = bits.bit(i, 30)
   let u = bits.bit(i, 29)
@@ -115,25 +120,17 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let half = 8 / eb
   let from = if q == 1 then half else 0
-  let narrow = (v: Int, k: Int) => {
-    let x = get(regs, v, eb, from + k)
-    if u == 1 then x else signed(x, eb)
-  }
-  let whole = (v: Int, k: Int) => {
-    let x = get(regs, v, wide, k)
-    if u == 1 then x else signed(x, wide)
-  }
   if eb == 8 then -1
   else {
     var out = bytes.zeros(16)
     var known = true
     for k in list.range(0, half) {
       let v = match opcode {
-        0 => some(narrow(n, k) + narrow(mm, k)),
-        1 => some(whole(n, k) + narrow(mm, k)),
-        2 => some(narrow(n, k) - narrow(mm, k)),
-        3 => some(whole(n, k) - narrow(mm, k)),
-        12 => some(int.wrap_mul(narrow(n, k), narrow(mm, k))),
+        0 => some(lane_of(regs, n, eb, from + k, u) + lane_of(regs, mm, eb, from + k, u)),
+        1 => some(lane_of(regs, n, wide, k, u) + lane_of(regs, mm, eb, from + k, u)),
+        2 => some(lane_of(regs, n, eb, from + k, u) - lane_of(regs, mm, eb, from + k, u)),
+        3 => some(lane_of(regs, n, wide, k, u) - lane_of(regs, mm, eb, from + k, u)),
+        12 => some(int.wrap_mul(lane_of(regs, n, eb, from + k, u), lane_of(regs, mm, eb, from + k, u))),
         _ => none,
       }
       match v {
