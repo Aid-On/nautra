@@ -1830,7 +1830,7 @@ fn vector(mut out: Bytes, mut st: Bytes, i: Int) -> Int = {
     wvhi(out, d)
     1
   }
-  else if bits.field(i, 29, 3) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 16, 5) >= 6 and bits.field(i, 16, 5) <= 7 and (bits.field(i, 22, 2) == 0 or bits.field(i, 22, 2) == 1) and (bits.bit(i, 31) == 1) == (bits.field(i, 22, 2) == 1) then {
+  else if bits.field(i, 29, 2) == 0 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 0 and bits.field(i, 16, 5) >= 6 and bits.field(i, 16, 5) <= 7 and (bits.field(i, 22, 2) == 0 or bits.field(i, 22, 2) == 1) and (bits.bit(i, 31) == 1) == (bits.field(i, 22, 2) == 1) then {
     let to_fp = bits.bit(i, 16) == 1
     let wide = bits.bit(i, 31) == 1
     if to_fp then {
