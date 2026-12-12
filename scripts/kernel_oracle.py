@@ -32,6 +32,30 @@ cases = [
     ["/usr/bin/printf", "%5.2f|%x|%s\\n", "3.14159", "255", "end"],
 ]
 
+shell = [
+    "echo a | cat; echo $?",
+    "x=$(echo sub); echo \"got $x\"",
+    "sh -c 'exit 7'; echo $?; (exit 3); echo $?",
+    "sleep 0 & wait $!; echo $?",
+    "for i in 1 2 3; do echo $i; done | tac",
+    "cat <<EOF\nhere $((6*7))\nEOF",
+    "trap 'echo trapped' USR1; kill -USR1 $$; echo after",
+    "sh -c 'kill -TERM $$'; echo $?",
+    "false | true; echo $?; set -o pipefail; false | true; echo $?",
+    "mkdir /tmp/w && cd /tmp/w && echo one > a && echo two >> a && cat a && wc -l < a && mkdir -p d/e && mv a d/e/b && ls -R d && rm -r d && ls -A",
+    "echo x > /etc/hostname; cat /etc/hostname; sed -i s/x/y/ /etc/hostname; cat /etc/hostname",
+    "ln -s /etc/os-release /tmp/l; head -1 /tmp/l; touch /tmp/t; chmod 600 /tmp/t; ls -l /tmp/t | cut -c1-10",
+    "ls /etc | head -3 | wc -l",
+    "echo 'a b c' | awk '{print $2}'",
+    "seq 1 100 | sort -rn | head -2",
+    "echo hello | tr a-z A-Z",
+    "echo 1 2 3 | xargs -n1 echo n",
+    "find /etc/apk -type f | sort",
+    "i=0; while [ $i -lt 50 ]; do i=$((i+1)); done; echo $i",
+    "exit 42",
+]
+cases += [["/bin/sh", "-c", line] for line in shell]
+
 
 def fetch_busybox():
     raw = urllib.request.urlopen(busybox_apk, timeout=60).read()

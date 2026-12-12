@@ -127,6 +127,7 @@ fn execute(mut regs: Bytes, i: Int, flags: Int) -> Int =
   else if bits.field(i, 30, 2) == 1 and bits.field(i, 23, 6) == 62 and bits.bit(i, 10) == 1 then shift(regs, i, flags, 0, true)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 2070 then count(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 3182 then add_across(regs, i, flags)
+  else if bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 then scalar_misc(regs, i, flags)
   else -1
 
 fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
@@ -314,6 +315,28 @@ fn fused(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   else {
     put_scalar(regs, bits.field(i, 0, 5), v, double)
     flags
+  }
+}
+
+fn scalar_misc(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let unsigned = bits.bit(i, 29) == 1
+  let double = bits.bit(i, 22) == 1
+  let size = if double then 64 else 32
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let raw = if double then bytes.get_i64_le(regs, vat(n)) ?? 0 else bytes.get_u32_le(regs, vat(n)) ?? 0
+  match (bits.bit(i, 23), bits.field(i, 12, 5)) {
+    (1, 27) => {
+      let v = scalar(regs, n, double)
+      set_pair(regs, d, bits.fit(if unsigned then to_unsigned(v, size) else to_signed(v, size), if double then 1 else 0), 0)
+      flags
+    },
+    (0, 29) => {
+      let v = if unsigned then from_unsigned(raw) else float.from(if double then raw else bits.sx(raw, 32))
+      put_scalar(regs, d, v, double)
+      flags
+    },
+    _ => -1,
   }
 }
 

@@ -9,4 +9,4 @@ repository = "https://github.com/Aid-On/nautra"
 [permissions]
 allow = ["FS.read", "IO.stdin", "IO.stdout", "IO.stderr", "Env.read", "Time", "Rand"]
 fs = { read = ["/"] }
-env = []
+env = ["NAUTRA_KERNEL_TRACE"]

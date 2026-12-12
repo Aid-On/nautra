@@ -1,4 +1,4 @@
-import self.kernel
+import self.sched
 import self.vfs
 import env
 import fs
@@ -35,7 +35,7 @@ effect fn main() -> Unit = {
     [program, ..] => {
       let shown = [vfs.base(program)] + list.drop(command, 1)
       let envs = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"]
-      match kernel.run(tree, program, shown, envs, 67108864) {
+      match sched.run(tree, program, shown, envs, 67108864) {
         ok(code) => io.eprint("nautra_kernel: exit ${code}\n"),
         err(e) => io.eprint("nautra_kernel: ${e}\n"),
       }

@@ -18,6 +18,7 @@ fn bad_instruction() -> Int = 2
 fn system_call() -> Int = 3
 fn breakpoint() -> Int = 4
 fn counter_read() -> Int = 5
+fn slice_over() -> Int = 6
 
 fn fresh() -> Bytes = bytes.zeros(size())
 
