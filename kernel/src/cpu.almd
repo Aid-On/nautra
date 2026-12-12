@@ -59,11 +59,11 @@ fn vat(n: Int) -> Int = at_v() + n * 16
 
 fn inside(m: Bytes, a: Int, n: Int) -> Bool = a >= 4096 and a <= bytes.len(m) - n
 
-fn load(mut m: Bytes, a: Int, n: Int) -> Int =
-  if not inside(m, a, n) then {
-    halt(m, bad_address(), a)
-    0
-  } else match n {
+fn touch(mut m: Bytes, a: Int, n: Int) -> Unit = if not inside(m, a, n) then halt(m, bad_address(), a)
+
+fn peek(m: Bytes, a: Int, n: Int) -> Int =
+  if not inside(m, a, n) then 0
+  else match n {
     1 => bits.byte(m, a),
     2 => bytes.get_u16_le(m, a) ?? 0,
     4 => bytes.get_u32_le(m, a) ?? 0,
@@ -110,7 +110,8 @@ fn step(mut m: Bytes, mut regs: Bytes) -> Unit = {
 
 fn advance(mut m: Bytes) -> Unit = {
   let here = pc(m)
-  let i = load(m, here, 4)
+  touch(m, here, 4)
+  let i = peek(m, here, 4)
   if stop(m) == running() then {
     set_pc(m, here + 4)
     put(m, at_count(), word(m, at_count()) + 1)
@@ -299,9 +300,18 @@ fn literal(mut m: Bytes, i: Int, here: Int) -> Unit = {
   if bits.bit(i, 26) == 1 then {
     if opc == 3 then undefined(m, i) else vload(m, t, a, int.bshl(4, opc))
   } else match opc {
-    0 => set_x(m, t, load(m, a, 4)),
-    1 => set_x(m, t, load(m, a, 8)),
-    2 => set_x(m, t, bits.sx(load(m, a, 4), 32)),
+    0 => {
+      touch(m, a, 4)
+      set_x(m, t, peek(m, a, 4))
+    },
+    1 => {
+      touch(m, a, 8)
+      set_x(m, t, peek(m, a, 8))
+    },
+    2 => {
+      touch(m, a, 4)
+      set_x(m, t, bits.sx(peek(m, a, 4), 32))
+    },
     _ => (),
   }
 }
@@ -316,7 +326,8 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
   let t = bits.field(i, 0, 5)
   let a = xs(m, bits.field(i, 5, 5))
   if acquire_release and two and bits.field(i, 10, 5) == 31 then {
-    let old = load(m, a, n)
+    touch(m, a, n)
+    let old = peek(m, a, n)
     let expected = bits.fit(x(m, s), if n == 8 then 1 else 0)
     let masked_expected = if n < 4 then int.band(expected, bits.ones(n * 8)) else expected
     if stop(m) == running() then {
@@ -326,8 +337,10 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
   }
   else if acquire_release and two then undefined(m, i)
   else if loading then {
-    let v = load(m, a, n)
-    let v2 = if two then load(m, a + n, n) else 0
+    touch(m, a, n)
+    let v = peek(m, a, n)
+    if two then touch(m, a + n, n)
+    let v2 = if two then peek(m, a + n, n) else 0
     set_x(m, t, v)
     if two then set_x(m, t2, v2)
   } else {
@@ -359,8 +372,10 @@ fn pair(mut m: Bytes, i: Int) -> Unit = {
       vstore(m, t2, a + w, w)
     }
   } else if loading then {
-    let v1 = load(m, a, w)
-    let v2 = load(m, a + w, w)
+    touch(m, a, w)
+    let v1 = peek(m, a, w)
+    touch(m, a + w, w)
+    let v2 = peek(m, a + w, w)
     set_x(m, t, if opc == 1 then bits.sx(v1, 32) else v1)
     set_x(m, t2, if opc == 1 then bits.sx(v2, 32) else v2)
   } else {
@@ -396,9 +411,18 @@ fn single(mut m: Bytes, i: Int) -> Unit = {
       if bits.bit(i, 22) == 1 then vload(m, t, a, w) else vstore(m, t, a, w)
     } else match opc {
       0 => store(m, a, w, x(m, t)),
-      1 => set_x(m, t, load(m, a, w)),
-      2 => if sz != 3 then set_x(m, t, bits.sx(load(m, a, w), w * 8)),
-      _ => if sz == 2 then undefined(m, i) else set_x(m, t, bits.lo32(bits.sx(load(m, a, w), w * 8))),
+      1 => {
+        touch(m, a, w)
+        set_x(m, t, peek(m, a, w))
+      },
+      2 => if sz != 3 then {
+        touch(m, a, w)
+        set_x(m, t, bits.sx(peek(m, a, w), w * 8))
+      },
+      _ => if sz == 2 then undefined(m, i) else {
+        touch(m, a, w)
+        set_x(m, t, bits.lo32(bits.sx(peek(m, a, w), w * 8)))
+      },
     }
     if kind == 1 or kind == 3 then set_xs(m, n, bits.add(base, imm9))
   }
@@ -413,7 +437,8 @@ fn atomic(mut m: Bytes, i: Int, a: Int) -> Unit = {
   let w = n * 8
   if bits.bit(i, 26) == 1 or (o3 == 1 and opc != 0) then undefined(m, i)
   else {
-    let old = load(m, a, n)
+    touch(m, a, n)
+    let old = peek(m, a, n)
     let operand = if n == 8 then x(m, s) else int.band(x(m, s), bits.ones(w))
     let sold = bits.sx(old, w)
     let sop = bits.sx(operand, w)
@@ -503,7 +528,8 @@ fn lane(mut m: Bytes, i: Int) -> Unit = {
   if opcode == 6 then {
     if not loading then undefined(m, i)
     else {
-      let v = load(m, base, eb)
+      touch(m, base, eb)
+      let v = peek(m, base, eb)
       var out = bytes.zeros(16)
       for k in list.range(0, (if q == 1 then 16 else 8) / eb) {
         match eb {
