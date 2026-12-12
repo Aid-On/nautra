@@ -33,6 +33,17 @@ impl Translated {
     }
 }
 
+static SPENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl Drop for Translated {
+    fn drop(&mut self) {
+        if std::env::var_os("NAUTRA_TRANSLATED_TIMING").is_some() && !self.modules.is_empty() {
+            eprintln!("translated: {} loads, {} ms making or reading code", LOADS.load(std::sync::atomic::Ordering::Relaxed), SPENT.load(std::sync::atomic::Ordering::Relaxed) / 1000);
+        }
+    }
+}
+
 const PAYLOAD: usize = 12;
 const AT_PC: usize = 256;
 const AT_STOP: usize = 280;
@@ -156,7 +167,11 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 if let Some(dir) = &kept {
                     private_dir(dir);
                 }
-                let _ = sent.send(super::compiled::code::<Module>(kept.as_deref(), &engine, &wasm).map_err(|error| error.to_string()));
+                let began = std::time::Instant::now();
+                let made = super::compiled::code::<Module>(kept.as_deref(), &engine, &wasm).map_err(|error| error.to_string());
+                SPENT.fetch_add(began.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+                LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = sent.send(made);
             });
             caller.data_mut().translated.waiting.push(Waiting { space, first, count, starts, made });
             settle(&mut caller, memory).await?;
