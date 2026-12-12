@@ -88,7 +88,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
         }
       }
       if exited then {
-        let word = int.bshr_logical(bytes.get_u32_le(m, here) ?? 0, 21)
+        let word = bytes.get_u32_le(m, here) ?? 0
         missed[word] = (map.get(missed, word) ?? 0) + 1
       }
       exited = false
@@ -121,6 +121,6 @@ fn missed_most(j: Jit) -> String =
     |> list.map((k) => (map.get(j.missed, k) ?? 0, k))
     |> list.sort
     |> list.reverse
-    |> list.take(12)
-    |> list.map(((c, k)) => "${int.to_hex(int.bshl(k, 21))}x${c}")
+    |> list.take(40)
+    |> list.map(((c, k)) => "${int.to_hex(k)}x${c}")
     |> list.join(" ")
