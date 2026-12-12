@@ -264,7 +264,7 @@ p = { ...p, status: some(int.bshl(127, 8)) }
         }
         match p.status {
           some(code) => {
-            if counting then say("pid ${cur}: ${p.code.ran} instructions translated, ${p.code.stepped} interpreted, ${p.code.entered} entries, ${list.len(p.code.regions)} regions of ${p.code.static} instructions in ${p.code.wasm} bytes")!
+            if counting then say("pid ${cur}: ${p.code.ran} instructions translated, ${p.code.stepped} interpreted, ${p.code.entered} entries, ${list.len(p.code.regions)} regions of ${p.code.static} instructions in ${p.code.wasm} bytes; left to the interpreter: ${jit.missed_most(p.code)}")!
             if cur == 1 then result = some(if int.band(code, 255) == 0 then int.band(int.bshr(code, 8), 255) else 128 + int.band(code, 127))
             else {
               let closed = kernel.drop_all(p, (o) => false)
