@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 import collections, pathlib, random, re, subprocess, sys
 
-native, ours = sys.argv[1], sys.argv[2]
-binaries = sys.argv[3:]
+only_lines = sys.argv[1] == "--lines"
+native, ours = (None, None) if only_lines else (sys.argv[1], sys.argv[2])
+binaries = sys.argv[2:] if only_lines else sys.argv[3:]
 skip_names = re.compile(r"^(b|bl|br|blr|ret|cbz|cbnz|tbz|tbnz|b\..*|ld.*|st.*|prfm.*|cas.*|swp.*|mrs|msr|svc|hint|nop|dmb|dsb|isb|dc|ic|brk|hlt|udf|yield|bti|pac.*|aut.*|xpac.*|adr|adrp|sys|sysl|tlbi|at|clrex|sev.*|wf.*|esb|csdb|ssbb|pssbb|sb|retaa|retab|eret.*)$")
 skip_operands = re.compile(r"\b(sp|wsp|x18|w18)\b")
 
@@ -41,6 +42,9 @@ for word in sorted(words):
         state = [value("x") for _ in range(31)] + [rng.getrandbits(4)] + [value("v") for _ in range(64)]
         lines.append(" ".join(str(n - (1 << 64) if n >= (1 << 63) else n) for n in [word] + state))
 text = "\n".join(lines) + "\n"
+if only_lines:
+    sys.stdout.write(text)
+    sys.exit(0)
 hw = subprocess.run([native], input=text, capture_output=True, text=True).stdout.splitlines()
 mine = subprocess.run([ours], input=text, capture_output=True, text=True).stdout.splitlines()
 

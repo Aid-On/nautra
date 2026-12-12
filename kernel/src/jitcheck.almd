@@ -1,0 +1,95 @@
+import self.cpu
+import self.jit
+import self.translate
+import io
+
+fn spot(k: Int) -> Int = 65536 + k * 8
+
+fn state(nums: List[Int], at: Int) -> Bytes = {
+  var regs = cpu.fresh()
+  for k in list.range(0, 31) {
+    cpu.set_x(regs, k, list.get(nums, 1 + k) ?? 0)
+  }
+  cpu.set_flags(regs, list.get(nums, 32) ?? 0)
+  for k in list.range(0, 64) {
+    bytes.put_i64_le(regs, cpu.at_v() + k * 8, list.get(nums, 33 + k) ?? 0)
+  }
+  cpu.set_pc(regs, at)
+  regs
+}
+
+fn shown(regs: Bytes) -> List[Int] =
+  (list.range(0, 31) |> list.map((k) => cpu.x(regs, k)))
+    + [cpu.flags(regs), cpu.pc(regs), cpu.stop(regs)]
+    + (list.range(0, 64) |> list.map((k) => bytes.get_i64_le(regs, cpu.at_v() + k * 8) ?? 0))
+
+fn label(k: Int) -> String =
+  if k < 31 then "x${k}"
+  else if k == 31 then "nzcv"
+  else if k == 32 then "pc"
+  else if k == 33 then "stop"
+  else "v${(k - 34) / 2}.${if (k - 34) % 2 == 0 then "lo" else "hi"}"
+
+fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
+  var m = bytes.zeros(1048576)
+  for (k, nums) in list.enumerate(lines) {
+    bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
+  }
+  let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
+  let base = if built == [] then -1 else {
+    let (code, heads) = translate.bundle(built)
+    jit.load(space, code, heads)
+  }
+  var translated = 0
+  var differ: List[String] = []
+  for (k, nums) in list.enumerate(lines) {
+    var expected = state(nums, spot(k))
+    var got = state(nums, spot(k))
+    cpu.step(m, expected)
+    let ran = if base < 0 then 0 else jit.enter(space, m, got, 1)
+    if ran > 0 then {
+      translated = translated + 1
+      let a = shown(expected)
+      let b = shown(got)
+      let bad = list.range(0, list.len(a)) |> list.filter((x) => list.get(a, x) != list.get(b, x))
+      if bad != [] then {
+        let word = int.to_hex(list.get(nums, 0) ?? 0)
+        let what = bad |> list.take(4) |> list.map((x) => "${label(x)} ${int.to_hex(list.get(a, x) ?? 0)} != ${int.to_hex(list.get(b, x) ?? 0)}") |> list.join(", ")
+        differ = differ + ["${word}: ${what}"]
+      }
+    }
+  }
+  (list.len(lines), translated, differ)
+}
+
+effect fn main() -> Unit = {
+  var group: List[List[Int]] = []
+  var checked = 0
+  var translated = 0
+  var differ: List[String] = []
+  var space = 1000000
+  var going = true
+  while going {
+    let line = io.read_line()
+    match line {
+      none => {
+        going = false
+      },
+      some(text) => {
+        group = group + [string.split(string.trim(text), " ") |> list.map((t) => int.parse(t) ?? 0)]
+      },
+    }
+    if list.len(group) >= 64 or (not going and group != []) then {
+      let (c, t, d) = chunk(group, space)
+      checked = checked + c
+      translated = translated + t
+      differ = differ + d
+      space = space + 1
+      group = []
+    }
+  }
+  for d in list.take(differ, 60) {
+    println(d)
+  }
+  println("checked ${checked}, translated ${translated}, differ ${list.len(differ)}")
+}
