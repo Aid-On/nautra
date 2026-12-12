@@ -14,6 +14,18 @@ fn waiting() -> Int = 1
 fn zombie() -> Int = 2
 fn lent() -> Int = 3
 
+fn can_run(tasks: Map[Int, Task], k: Int) -> Bool = {
+  let st = state_of(tasks, k)
+  st == ready() or (st == waiting() and deliverable((map.get(tasks, k) ?? nobody()).proc) != 0)
+}
+
+fn state_of(tasks: Map[Int, Task], k: Int) -> Int = (map.get(tasks, k) ?? nobody()).state
+
+fn woken(tasks: Map[Int, Task], k: Int) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, state: ready() }),
+  none => tasks,
+}
+
 fn nobody() -> Task = { proc: kernel.fresh_proc(vfs.empty(), "", 0, 0), mem: bytes.new(), regs: bytes.new(), state: zombie(), code: 0, lender: 0 }
 
 fn ignored_by_default(sig: Int) -> Bool = sig == 17 or sig == 18 or sig == 23 or sig == 28
@@ -295,10 +307,7 @@ p = { ...p, status: some(11) }
         }
         var others_ready = false
         for k in map.keys(tasks) {
-          if k != cur then {
-            let t = map.get(tasks, k) ?? nobody()
-            if t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0) then others_ready = true
-          }
+          if k != cur and can_run(tasks, k) then others_ready = true
         }
         let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none and not others_ready
         if alone then cpu.resume(regs)
@@ -314,11 +323,10 @@ p = { ...p, status: some(11) }
           var before: List[Int] = []
           var sleepers: List[Int] = []
           for k in order {
-            let t = map.get(tasks, k) ?? nobody()
-            if t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0) then {
+            if can_run(tasks, k) then {
               if k > cur then after = after + [k] else before = before + [k]
             }
-            if t.state == waiting() then sleepers = sleepers + [k]
+            if state_of(tasks, k) == waiting() then sleepers = sleepers + [k]
           }
           let pick = match list.get(after + before, 0) {
             some(k) => some(k),
@@ -326,8 +334,7 @@ p = { ...p, status: some(11) }
               if list.len(sleepers) == 0 or quiet > 4 * (list.len(order) + 1) then none
               else {
                 for k in sleepers {
-                  let t = map.get(tasks, k) ?? nobody()
-                  tasks = map.set(tasks, k, { ...t, state: ready() })
+                  tasks = woken(tasks, k)
                 }
                 var after2: List[Int] = []
                 for k in sleepers {
@@ -343,14 +350,13 @@ p = { ...p, status: some(11) }
               result = some(124)
             },
             some(k) => {
-              let t = map.get(tasks, k) ?? nobody()
               let shared = (map.get(tasks, cur) ?? nobody()).proc
+              p = kernel.share(shared, (map.get(tasks, k) ?? nobody()).proc)
+              m = (map.get(tasks, k) ?? nobody()).mem
+              regs = (map.get(tasks, k) ?? nobody()).regs
+              lender = (map.get(tasks, k) ?? nobody()).lender
               tasks = map.remove(tasks, k)
               tasks = if map.contains(tasks, cur) then map.set(tasks, cur, { ...(map.get(tasks, cur) ?? nobody()), proc: shared }) else tasks
-              p = kernel.share(shared, t.proc)
-              m = t.mem
-              regs = t.regs
-              lender = t.lender
               cur = k
               cpu.resume(regs)
             },
