@@ -35,7 +35,9 @@ def value(kind):
 
 lines = []
 for word in sorted(words):
-    for _ in range(3):
+    rng.seed(word * 2654435761 + 20261212)
+    fused = words[word].split()[0] in ("fmadd", "fmsub", "fnmadd", "fnmsub")
+    for _ in range(200 if fused else 3):
         state = [value("x") for _ in range(31)] + [rng.getrandbits(4)] + [value("v") for _ in range(64)]
         lines.append(" ".join(str(n - (1 << 64) if n >= (1 << 63) else n) for n in [word] + state))
 text = "\n".join(lines) + "\n"

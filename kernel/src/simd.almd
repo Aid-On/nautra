@@ -153,17 +153,29 @@ fn split(x: Float) -> (Float, Float) = {
   (hi, x - hi)
 }
 
+fn two_sum(a: Float, b: Float) -> (Float, Float) = {
+  let s = a + b
+  let bb = s - a
+  (s, (a - (s - bb)) + (b - bb))
+}
+
+fn odd_sum(x: Float, y: Float) -> Float = {
+  let (u, e) = two_sum(x, y)
+  let ub = float.to_bits(u)
+  if e == 0.0 or int.band(ub, 1) == 1 or u == 0.0 or float.is_nan(u) then u
+  else if (e > 0.0) == (u > 0.0) then float.from_bits(ub + 1)
+  else float.from_bits(ub - 1)
+}
+
 fn fma(a: Float, b: Float, c: Float) -> Float = {
   let p = a * b
-  if float.is_nan(p) or float.abs(p) > 1.0e300 or float.abs(a) > 1.0e300 or float.abs(b) > 1.0e300 then p + c
+  if float.is_nan(p) or float.is_nan(c) or float.abs(p) > 1.0e300 or float.abs(c) > 1.0e300 or float.abs(a) > 1.0e300 or float.abs(b) > 1.0e300 or p == 0.0 then p + c
   else {
     let (ah, al) = split(a)
     let (bh, bl) = split(b)
     let pe = ((ah * bh - p) + ah * bl + al * bh) + al * bl
-    let s = p + c
-    let bb = s - p
-    let se = (p - (s - bb)) + (c - bb)
-    s + (se + pe)
+    let (th, tl) = two_sum(c, p)
+    th + odd_sum(tl, pe)
   }
 }
 
@@ -424,7 +436,11 @@ fn fused(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let a = scalar(regs, bits.field(i, 10, 5), double)
   let n = scalar(regs, bits.field(i, 5, 5), double)
   let m = scalar(regs, bits.field(i, 16, 5), double)
-  let inputs = [raw(regs, bits.field(i, 10, 5), double), raw(regs, bits.field(i, 5, 5), double), raw(regs, bits.field(i, 16, 5), double)]
+  let flip_a = bits.bit(i, 21) == 1
+  let flip_n = bits.bit(i, 21) != bits.bit(i, 15)
+  let ra = raw(regs, bits.field(i, 10, 5), double)
+  let rn = raw(regs, bits.field(i, 5, 5), double)
+  let inputs = [if flip_a then int.bxor(ra, sign_mask(double)) else ra, if flip_n then int.bxor(rn, sign_mask(double)) else rn, raw(regs, bits.field(i, 16, 5), double)]
   let v = match (bits.bit(i, 21), bits.bit(i, 15)) {
     (0, 0) => fma(n, m, a),
     (0, 1) => fma(negate(n), m, a),

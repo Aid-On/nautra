@@ -1,4 +1,0 @@
-1f437f3f fmadd: the fused rounding is computed in double-double, not exactly
-1f5c7fdf fmadd: the fused rounding is computed in double-double, not exactly
-1f62fb3e fnmsub: the fused rounding is computed in double-double, not exactly
-1f7cfc21 fnmsub: the sign of the default NaN when the product is invalid
