@@ -481,6 +481,9 @@ fn config_for(fuel: bool, epoch: bool) -> Config {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }
     config.compiler_inlining(wasmtime::Inlining::Yes);
+    if std::env::var_os("NAUTRA_SERIAL_COMPILE").is_some() {
+        config.parallel_compilation(false);
+    }
     if std::env::var_os("NAUTRA_PERFMAP").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
