@@ -1,7 +1,7 @@
 import self.bits
 import self.wasm
 
-type Built = { body: Bytes, starts: List[Int], lo: Int, hi: Int, count: Int }
+type Built = { body: Bytes, starts: List[Int], spans: List[(Int, Int)], lo: Int, hi: Int, count: Int }
 
 type Piece = { head: Int, code: Bytes, stub: Bytes, len: Int, tail: Bool, next: List[Int], end: Int }
 
@@ -1563,7 +1563,6 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     g(code, l_rb())
     g(code, l_pc())
     wasm.access(code, 55, 3, 256)
-    k(code, space)
     g(code, l_pc())
     o(code, 16)
     wasm.uleb(code, 0)
@@ -1589,17 +1588,23 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     wasm.uleb(code, 0)
     o(code, 11)
     o(code, 0)
-    some({ body: code, starts: heads, lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
+    some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
   }
 }
 
-fn bundle(regions: List[Built]) -> (Bytes, Bytes) = {
+fn bundle(regions: List[Built]) -> (Bytes, Bytes, Bytes) = {
   var heads = bytes.new()
+  var spans = bytes.new()
   for (k, r) in list.enumerate(regions) {
     for h in r.starts {
       bytes.append_i64_le(heads, h)
       bytes.append_i64_le(heads, k)
     }
+    for (lo, hi) in r.spans {
+      bytes.append_i64_le(spans, k)
+      bytes.append_i64_le(spans, lo)
+      bytes.append_i64_le(spans, hi)
+    }
   }
-  (wasm.assemble(extra_locals(), list.map(regions, (r) => r.body)), heads)
+  (wasm.assemble(extra_locals(), list.map(regions, (r) => r.body)), heads, spans)
 }

@@ -46,8 +46,6 @@ impl Code for Module {
     }
 }
 
-/// A module small enough to read whole: loaded from memory, so that no file
-/// stays open for as long as it lives, as thousands of them do.
 pub(super) struct Small(pub(super) Module);
 
 impl Code for Small {
@@ -85,6 +83,21 @@ fn file_for<C: Code>(dir: &Path, engine: &Engine, bytes: &[u8]) -> PathBuf {
     std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
     let engine_id = hex(&made_by.finalize()[..8]);
     dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&Sha256::digest(bytes))))
+}
+
+pub(super) fn kept_small(dir: &Path, engine: &Engine, digest: &str) -> Option<Small> {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    if !(trusted(dir) && trusted(&file)) {
+        return None;
+    }
+    unsafe { Small::load(engine, &file) }.ok()
+}
+
+pub(super) fn digest_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The guest compiled for `engine`: loaded from `dir` when it was kept
