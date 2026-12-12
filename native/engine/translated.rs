@@ -199,7 +199,7 @@ impl Translated {
     }
 }
 
-pub(super) static PROBE: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub(super) static PROBE: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
 fn probe(i: usize) {
     PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -209,7 +209,7 @@ impl Drop for Translated {
     fn drop(&mut self) {
         if std::env::var_os("NAUTRA_TRANSLATED_PROBE").is_some() {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
-            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
         }
         self.pool.finish();
         if self.wants_bundles {
@@ -776,6 +776,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         "load",
         |mut caller: Caller<'_, ModuleCtx>, (space, mem, code, heads, spans): (i64, i32, i32, i32, i32)| {
             Box::new(async move {
+                probe(15);
                 let memory = memory(&mut caller)?;
                 let (wasm, starts, learned) = {
                     let data = memory.data(&caller);
@@ -819,7 +820,11 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         private_dir(dir);
                         keep_wasm(dir, &digest, &wasm);
                     }
+                    let begun = std::time::Instant::now();
                     let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
+                    probe(12);
+                    PROBE[13].fetch_add(wasm.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    PROBE[14].fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
                     let _ = sent.send(made);
                 });
                 caller.data_mut().translated.pool.submit(true, job);
