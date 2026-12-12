@@ -126,6 +126,21 @@ impl Translated {
     }
 }
 
+pub(super) static PROBE: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+fn probe(i: usize) {
+    PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+impl Drop for Translated {
+    fn drop(&mut self) {
+        if std::env::var_os("NAUTRA_TRANSLATED_PROBE").is_some() {
+            let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]);
+        }
+    }
+}
+
 impl Translated {
     pub(super) fn kept_in(dir: Option<&Path>) -> Self {
         let mut made = Translated::default();
@@ -530,6 +545,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
                 let (table, _) = shared(caller)?;
                 let first = reserve(caller, table, count)?;
                 link(caller, memory, &module.0, first).await?;
+                probe(6);
                 loaded = Some(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect::<Vec<_>>());
             }
         }
@@ -537,6 +553,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
         let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
         if known.len() > have && caller.data_mut().translated.building.insert(sh) {
             let (dir, engine) = (dir.to_path_buf(), caller.engine().clone());
+            probe(7);
             std::thread::spawn(move || build_bundle(dir, engine, sh, known));
         }
         caller.data_mut().translated.bundles.insert(sh, loaded);
@@ -549,6 +566,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
             data.get(base..base + len).and_then(|bytes| guest_digest(bytes, &region.spans)) == Some(region.guest.clone())
         };
         if matches {
+            probe(5);
             let state = &mut caller.data_mut().translated;
             for &head in &region.heads {
                 if !state.entries.contains_key(&(space, head)) {
@@ -570,7 +588,11 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
     if !caller.data_mut().translated.tried.insert((space, pc)) {
         return Ok(false);
     }
+    probe(0);
     let candidates: Vec<Known> = shard(&mut caller.data_mut().translated, &dir, shard_of(pc)).iter().filter(|known| known.heads.contains(&pc)).cloned().collect();
+    if candidates.is_empty() {
+        probe(1);
+    }
     for known in candidates {
         let matches = {
             let data = memory.data(&caller);
@@ -578,9 +600,13 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
             data.get(base..base + len).and_then(|bytes| guest_digest(bytes, &known.spans)) == Some(known.guest.clone())
         };
         if !matches {
+            probe(2);
             continue;
         }
-        let Some(module) = compiled::kept_small(&dir, caller.engine(), &known.wasm) else { continue };
+        let Some(module) = compiled::kept_small(&dir, caller.engine(), &known.wasm) else {
+            probe(3);
+            continue;
+        };
         let count = module.0.exports().count() as u64;
         if known.k < 0 || known.k as u64 >= count {
             continue;
@@ -592,6 +618,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
         for &head in &known.heads {
             state.enter(space, head, first + known.k as u64, &known.spans);
         }
+        probe(4);
         return Ok(true);
     }
     Ok(false)
