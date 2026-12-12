@@ -29,7 +29,9 @@ pub(super) struct Translated {
 
 impl Translated {
     pub(super) fn kept_in(dir: Option<&std::path::Path>) -> Self {
-        Translated { kept: dir.map(|dir| dir.join("translated")), ..Default::default() }
+        let mut made = Translated::default();
+        made.kept = dir.map(|dir| dir.join("translated"));
+        made
     }
 }
 
