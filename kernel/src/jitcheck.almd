@@ -47,7 +47,12 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
   let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
   let base = if built == [] then -1 else {
     let (code, heads) = translate.bundle(built)
-    jit.load(space, code, heads)
+    let first = jit.load(space, code, heads)
+    var waiting = first >= 0
+    while waiting {
+      waiting = jit.ready(first) == 0
+    }
+    first
   }
   var translated = 0
   var differ: List[String] = []

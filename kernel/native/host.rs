@@ -11,3 +11,7 @@ pub fn nk_enter(_space: i64, _m: &[u8], _regs: &[u8], _budget: i64) -> i64 {
 pub fn nk_drop(_id: i64) -> i64 {
     -1
 }
+
+pub fn nk_ready(_id: i64) -> i64 {
+    -1
+}

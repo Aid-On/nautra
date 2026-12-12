@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 use wasmtime::{Caller, Error, Extern, Func, Linker, Memory, Module, Ref, RefType, Table, TableType, TypedFunc};
 
@@ -8,12 +9,22 @@ use super::ModuleCtx;
 
 type Entry = TypedFunc<(i32, i64, i32, i64, i64), i64>;
 
+struct Waiting {
+    space: i64,
+    first: u64,
+    count: u64,
+    starts: Vec<(i64, i64)>,
+    made: Receiver<Result<Module, String>>,
+}
+
 #[derive(Default)]
 pub(super) struct Translated {
     entries: HashMap<(i64, i64), u64>,
     modules: Vec<Option<Entry>>,
     shared: Option<(Table, Func)>,
     kept: Option<std::path::PathBuf>,
+    waiting: Vec<Waiting>,
+    dropped: HashSet<u64>,
 }
 
 impl Translated {
@@ -75,6 +86,49 @@ fn shared(caller: &mut Caller<'_, ModuleCtx>) -> Result<(Table, Func), Error> {
     Ok((table, find))
 }
 
+async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<(), Error> {
+    if caller.data().translated.waiting.is_empty() {
+        return Ok(());
+    }
+    let mut ready = Vec::new();
+    let mut still = Vec::new();
+    for waiting in std::mem::take(&mut caller.data_mut().translated.waiting) {
+        match waiting.made.try_recv() {
+            Ok(made) => ready.push((waiting, made)),
+            Err(TryRecvError::Empty) => still.push(waiting),
+            Err(TryRecvError::Disconnected) => {}
+        }
+    }
+    caller.data_mut().translated.waiting = still;
+    let (table, find) = shared(caller)?;
+    for (waiting, made) in ready {
+        let Ok(module) = made else { continue };
+        let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
+        linker.define(&mut *caller, "env", "memory", memory)?;
+        linker.define(&mut *caller, "env", "code", table)?;
+        linker.define(&mut *caller, "env", "find", find)?;
+        let instance = linker.instantiate_async(&mut *caller, &module).await?;
+        let count = module.exports().count() as u64;
+        for k in 0..count {
+            let slot = waiting.first + k;
+            if caller.data().translated.dropped.contains(&slot) {
+                continue;
+            }
+            let run = instance.get_typed_func::<(i32, i64, i32, i64, i64), i64>(&mut *caller, &k.to_string())?;
+            table.set(&mut *caller, slot, Ref::Func(Some(*run.func())))?;
+            caller.data_mut().translated.modules[slot as usize] = Some(run);
+        }
+        let state = &mut caller.data_mut().translated;
+        for (pc, k) in waiting.starts {
+            let slot = waiting.first + k as u64;
+            if (0..count as i64).contains(&k) && !state.dropped.contains(&slot) {
+                state.entries.insert((waiting.space, pc), slot);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error> {
     linker.func_wrap_async("nautra_kernel", "load", |mut caller: Caller<'_, ModuleCtx>, (space, code, heads): (i64, i32, i32)| {
         Box::new(async move {
@@ -87,36 +141,25 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let starts: Vec<(i64, i64)> = (0..hlen / 16).filter_map(|k| Some((long(data, hbase + k * 16)?, long(data, hbase + k * 16 + 8)?))).collect();
                 (wasm, starts)
             };
-            let (table, find) = shared(&mut caller)?;
-            let kept = caller.data().translated.kept.clone();
-            if let Some(dir) = &kept {
-                private_dir(dir);
-            }
-            let module = super::compiled::code::<Module>(kept.as_deref(), caller.engine(), &wasm)?;
-            let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
-            linker.define(&mut caller, "env", "memory", memory)?;
-            linker.define(&mut caller, "env", "code", table)?;
-            linker.define(&mut caller, "env", "find", find)?;
-            let instance = linker.instantiate_async(&mut caller, &module).await?;
-            let count = module.exports().count();
-            let mut runs = Vec::with_capacity(count);
-            for k in 0..count {
-                runs.push(instance.get_typed_func::<(i32, i64, i32, i64, i64), i64>(&mut caller, &k.to_string())?);
-            }
-            let first = caller.data().translated.modules.len() as u64;
-            for run in &runs {
-                table.grow(&mut caller, 1, Ref::Func(Some(*run.func())))?;
-            }
-            if table.size(&caller) != first + count as u64 {
+            let count = starts.iter().map(|&(_, k)| k + 1).max().unwrap_or(0).max(0) as u64;
+            let (table, _) = shared(&mut caller)?;
+            let first = table.grow(&mut caller, count, Ref::Func(None))?;
+            let state = &mut caller.data_mut().translated;
+            if state.modules.len() as u64 != first {
                 return Err(Error::msg("the table of translated code is out of step"));
             }
-            let state = &mut caller.data_mut().translated;
-            state.modules.extend(runs.into_iter().map(Some));
-            for (pc, k) in starts {
-                if (0..count as i64).contains(&k) {
-                    state.entries.insert((space, pc), first + k as u64);
+            state.modules.extend((0..count).map(|_| None));
+            let kept = state.kept.clone();
+            let engine = caller.engine().clone();
+            let (sent, made) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if let Some(dir) = &kept {
+                    private_dir(dir);
                 }
-            }
+                let _ = sent.send(super::compiled::code::<Module>(kept.as_deref(), &engine, &wasm).map_err(|error| error.to_string()));
+            });
+            caller.data_mut().translated.waiting.push(Waiting { space, first, count, starts, made });
+            settle(&mut caller, memory).await?;
             Ok(first as i64)
         })
     })?;
@@ -131,6 +174,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 }
                 (mbase as i32, msize as i64, rbase)
             };
+            settle(&mut caller, memory).await?;
             let mut done = 0i64;
             while done < budget {
                 let (pc, stop) = {
@@ -151,6 +195,19 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             Ok(done)
         })
     })?;
+    linker.func_wrap_async("nautra_kernel", "ready", |mut caller: Caller<'_, ModuleCtx>, (id,): (i64,)| {
+        Box::new(async move {
+            let memory = memory(&mut caller)?;
+            settle(&mut caller, memory).await?;
+            let state = &caller.data().translated;
+            let Some(slot) = usize::try_from(id).ok().filter(|&slot| slot < state.modules.len()) else { return Ok(-1i64) };
+            if state.modules[slot].is_some() || state.dropped.contains(&(slot as u64)) {
+                return Ok(1);
+            }
+            let waits = state.waiting.iter().any(|w| w.first <= slot as u64 && (slot as u64) < w.first + w.count);
+            Ok(if waits { 0 } else { -1 })
+        })
+    })?;
     linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
         let table = caller.data().translated.shared.map(|(table, _)| table);
         let found = usize::try_from(id).ok().filter(|&id| id < caller.data().translated.modules.len());
@@ -160,6 +217,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         }
         let state = &mut caller.data_mut().translated;
         state.modules[slot] = None;
+        state.dropped.insert(slot as u64);
         state.entries.retain(|_, held| *held != slot as u64);
         0
     })?;

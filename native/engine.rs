@@ -772,7 +772,7 @@ fn range_rule(entry: &Value) -> Result<NetRule, String> {
 }
 
 fn store_limits(limits: &Limits) -> StoreLimits {
-    let builder = StoreLimitsBuilder::new();
+    let builder = StoreLimitsBuilder::new().instances(1 << 20);
     if limits.memory_bytes > 0 { builder.memory_size(limits.memory_bytes).build() } else { builder.build() }
 }
 
