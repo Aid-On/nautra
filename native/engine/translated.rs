@@ -554,7 +554,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
             }
         }
         let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
-        if known.len() > considered && caller.data_mut().translated.building.insert(sh) {
+        if known.len() >= considered + (considered / 8).max(8) && caller.data_mut().translated.building.insert(sh) {
             let (dir, engine) = (dir.to_path_buf(), caller.engine().clone());
             probe(7);
             let thread = std::thread::spawn(move || build_bundle(dir, engine, sh, known));
