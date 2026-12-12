@@ -66,6 +66,7 @@ pub(super) struct Translated {
     spans: Fast<u64, Vec<(i64, i64)>>,
     pages: Fast<(i64, i64), Vec<u64>>,
     heads: Fast<u64, Vec<(i64, i64)>>,
+    cache: Option<(Memory, usize, usize, i64)>,
 }
 
 impl Translated {
@@ -131,6 +132,8 @@ impl Translated {
 }
 
 const PAYLOAD: usize = 12;
+const AT_CACHE: usize = 400;
+const CACHE_SLOTS: usize = 65536;
 const AT_PC: usize = 256;
 const AT_STOP: usize = 280;
 
@@ -245,15 +248,30 @@ fn shared(caller: &mut Caller<'_, ModuleCtx>) -> Result<(Table, Func), Error> {
         return Ok(both);
     }
     let table = Table::new(&mut *caller, TableType::new(RefType::FUNCREF, 0, None), Ref::Func(None))?;
-    let find = Func::wrap(&mut *caller, |caller: Caller<'_, ModuleCtx>, pc: i64| -> i32 {
+    let find = Func::wrap(&mut *caller, |mut caller: Caller<'_, ModuleCtx>, pc: i64| -> i32 {
         let state = &caller.data().translated;
-        match state.entries.get(&(state.space, pc)) {
-            Some(&slot) => slot as i32,
-            None => -1,
+        let Some(&slot) = state.entries.get(&(state.space, pc)) else { return -1 };
+        if let Some((memory, base, len, _)) = state.cache {
+            let at = base + (((pc as u64 >> 2) as usize) & (CACHE_SLOTS - 1)) * 16;
+            if at + 16 <= base + len {
+                if let Some(cell) = memory.data_mut(&mut caller).get_mut(at..at + 16) {
+                    cell[..8].copy_from_slice(&pc.to_le_bytes());
+                    cell[8..].copy_from_slice(&(slot as i64).to_le_bytes());
+                }
+            }
         }
+        slot as i32
     });
     caller.data_mut().translated.shared = Some((table, find));
     Ok((table, find))
+}
+
+fn wipe(caller: &mut Caller<'_, ModuleCtx>) {
+    if let Some((memory, base, len, _)) = caller.data().translated.cache {
+        if let Some(area) = memory.data_mut(&mut *caller).get_mut(base..base + len) {
+            area.fill(0);
+        }
+    }
 }
 
 fn reserve(caller: &mut Caller<'_, ModuleCtx>, table: Table, count: u64) -> Result<u64, Error> {
@@ -412,10 +430,22 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             })
         },
     )?;
-    linker.func_wrap_async("nautra_kernel", "enter", |mut caller: Caller<'_, ModuleCtx>, (space, mem, regs, budget): (i64, i32, i32, i64)| {
+    linker.func_wrap_async("nautra_kernel", "enter", |mut caller: Caller<'_, ModuleCtx>, (space, mem, regs, cache, budget): (i64, i32, i32, i32, i64)| {
         Box::new(async move {
             let memory = memory(&mut caller)?;
             caller.data_mut().translated.space = space;
+            let area = block(memory.data(&caller), cache).filter(|&(_, len)| len >= CACHE_SLOTS * 16);
+            let had = caller.data().translated.cache;
+            match area {
+                Some((base, len)) if base <= i32::MAX as usize => {
+                    let same = had.is_some_and(|(_, b, l, s)| b == base && l == len && s == space);
+                    caller.data_mut().translated.cache = Some((memory, base, len, space));
+                    if !same {
+                        wipe(&mut caller);
+                    }
+                }
+                _ => caller.data_mut().translated.cache = None,
+            }
             settle(&mut caller, memory).await?;
             let (mbase, msize, rbase) = {
                 let data = memory.data(&caller);
@@ -425,6 +455,10 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 }
                 (mbase, msize, rbase)
             };
+            let at = caller.data().translated.cache.map(|(_, base, _, _)| base as u32).unwrap_or(0);
+            if let Some(cell) = memory.data_mut(&mut caller).get_mut(rbase + AT_CACHE..rbase + AT_CACHE + 4) {
+                cell.copy_from_slice(&at.to_le_bytes());
+            }
             let mut done = 0i64;
             while done < budget {
                 let (pc, stop) = {
@@ -472,7 +506,11 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         })
     })?;
     linker.func_wrap("nautra_kernel", "clear", |mut caller: Caller<'_, ModuleCtx>, space: i64, lo: i64, hi: i64| -> i64 {
-        caller.data_mut().translated.clear(space, lo, hi)
+        let gone = caller.data_mut().translated.clear(space, lo, hi);
+        if gone > 0 {
+            wipe(&mut caller);
+        }
+        gone
     })?;
     linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
         let table = caller.data().translated.shared.map(|(table, _)| table);
@@ -490,6 +528,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             }
         }
         state.tried.clear();
+        wipe(&mut caller);
         0
     })?;
     Ok(())

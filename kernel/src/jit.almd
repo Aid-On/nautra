@@ -7,7 +7,7 @@ fn load(space: Int, m: Bytes, code: Bytes, heads: Bytes, spans: Bytes) -> Int
 
 @extern(rs, "host", "nk_enter")
 @extern(wasm, "nautra_kernel", "enter")
-fn enter(space: Int, m: Bytes, regs: Bytes, budget: Int) -> Int
+fn enter(space: Int, m: Bytes, regs: Bytes, cache: Bytes, budget: Int) -> Int
 
 @extern(rs, "host", "nk_ready")
 @extern(wasm, "nautra_kernel", "ready")
@@ -23,9 +23,9 @@ fn forget(id: Int) -> Int
 
 type Region = { id: Int, lo: Int, hi: Int }
 
-type Jit = { space: Int, on: Bool, hot: Int, heat: Map[Int, Int], done: Map[Int, Int], missed: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
+type Jit = { space: Int, on: Bool, hot: Int, heat: Map[Int, Int], done: Map[Int, Int], missed: Map[Int, Int], cache: Bytes, regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
 
-fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot, heat: map.new(), done: map.new(), missed: map.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
+fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot, heat: map.new(), done: map.new(), missed: map.new(), cache: if space > 0 then bytes.zeros(1048576) else bytes.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
 
 fn hot() -> Int = 50
 
@@ -64,7 +64,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   while cpu.stop(regs) == cpu.running() {
     let here = cpu.pc(regs)
     let fresh_head = here != expect
-    let ran = if on and fresh_head then enter(j.space, m, regs, left) else 0
+    let ran = if on and fresh_head then enter(j.space, m, regs, j.cache, left) else 0
     if ran < 0 then on = false
     else if ran > 0 then {
       cpu.put(regs, cpu.at_count(), cpu.word(regs, cpu.at_count()) + ran)
@@ -113,7 +113,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       pending = []
     }
   }
-  { space: j.space, on: on, hot: j.hot, heat: heat, done: done, missed: missed, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
+  { space: j.space, on: on, hot: j.hot, heat: heat, done: done, missed: missed, cache: j.cache, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
 }
 
 fn missed_most(j: Jit) -> String =

@@ -44,6 +44,7 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
     bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
   }
   var theirs = bytes.slice(m, 0, bytes.len(m))
+  let cache = bytes.zeros(1048576)
   let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
   let base = if built == [] then -1 else {
     let (code, heads, spans) = translate.bundle(built)
@@ -60,7 +61,7 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
     var expected = state(nums, spot(k))
     var got = state(nums, spot(k))
     cpu.step(m, expected)
-    let ran = if base < 0 then 0 else jit.enter(space, theirs, got, 1)
+    let ran = if base < 0 then 0 else jit.enter(space, theirs, got, cache, 1)
     if ran == 0 then cpu.step(theirs, got)
     if ran > 0 then {
       translated = translated + 1
