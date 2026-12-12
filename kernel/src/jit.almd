@@ -31,9 +31,9 @@ fn hot() -> Int = 50
 
 fn batch() -> Int = 16
 
-fn touched(j: Jit, lo: Int, hi: Int) -> Jit = {
-  let gone = list.filter(j.regions, (r) => r.lo < hi and lo < r.hi)
-  let cleared = if j.on then clear(j.space, lo, hi) else 0
+fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
+  let cleared = clear(j.space, lo, hi)
+  let gone = if cleared == 0 then [] else list.filter(j.regions, (r) => r.lo < hi and lo < r.hi)
   if gone == [] or cleared < -1 then j
   else {
     let dropped = list.fold(gone, 0, (acc, r) => acc + forget(r.id))

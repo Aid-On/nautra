@@ -183,6 +183,18 @@ impl Translated {
                 }
             }
         }
+        for waiting in &self.waiting {
+            if waiting.space != space {
+                continue;
+            }
+            for known in &waiting.learned {
+                if known.spans.iter().any(|&(a, b)| a < hi && lo < b) {
+                    let slot = waiting.first + known.k as u64;
+                    self.dropped.insert(slot);
+                    gone.insert(slot);
+                }
+            }
+        }
         for slot in &gone {
             for key in self.heads.remove(slot).unwrap_or_default() {
                 if key.0 == space && self.entries.get(&key) == Some(slot) {
