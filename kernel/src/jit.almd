@@ -15,9 +15,9 @@ fn forget(id: Int) -> Int
 
 type Region = { id: Int, lo: Int, hi: Int }
 
-type Jit = { space: Int, on: Bool, heat: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
+type Jit = { space: Int, on: Bool, heat: Map[Int, Int], done: Map[Int, Int], regions: List[Region], ran: Int, stepped: Int, entered: Int, wasm: Int, static: Int }
 
-fn fresh(space: Int) -> Jit = { space: space, on: space > 0, heat: map.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
+fn fresh(space: Int) -> Jit = { space: space, on: space > 0, heat: map.new(), done: map.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
 
 fn hot() -> Int = 50
 
@@ -30,6 +30,7 @@ fn touched(j: Jit, lo: Int, hi: Int) -> Jit = {
       ...j,
       regions: list.filter(j.regions, (r) => not (r.lo < hi and lo < r.hi)),
       heat: if dropped >= 0 then map.filter(j.heat, (pc, _) => pc < lo or pc >= hi) else j.heat,
+      done: map.filter(j.done, (_, id) => not list.any(gone, (r) => r.id == id)),
     }
   }
 }
@@ -39,6 +40,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   var on = j.on
   var heat = j.heat
   var regions = j.regions
+  var done = j.done
   var expect = -1
   var ran_total = 0
   var stepped = 0
@@ -60,13 +62,19 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       if on and fresh_head then {
         let h = (map.get(heat, here) ?? 0) + 1
         heat[here] = h
-        if h == hot() then match translate.region(m, here, j.space) {
+        if h == hot() then match translate.region(m, here, j.space, heat, done) {
           none => (),
           some(r) => {
             let id = load(j.space, r.code, r.heads)
             size = size + bytes.len(r.code)
             static = static + r.count
-            if id < 0 then on = false else regions = regions + [{ id: id, lo: r.lo, hi: r.hi }]
+            if id < 0 then on = false
+            else {
+              regions = regions + [{ id: id, lo: r.lo, hi: r.hi }]
+              for h in r.starts {
+                done[h] = id
+              }
+            }
           },
         }
       }
@@ -77,5 +85,5 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
     }
     if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
   }
-  { space: j.space, on: on, heat: heat, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
+  { space: j.space, on: on, heat: heat, done: done, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
 }
