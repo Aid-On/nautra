@@ -1448,7 +1448,7 @@ fn block(m: Bytes, head: Int, preset: Bytes) -> Option[Piece] = {
   if p.len == 0 then none else some({ ...p, used: st })
 }
 
-fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool = true
+fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool = h == start or not map.contains(done, h)
 
 fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], found: List[Piece]) -> List[Piece] =
   if list.len(found) >= most_blocks() then found
