@@ -2139,11 +2139,11 @@ fn structures(mut out: Bytes, mut st: Bytes, i: Int, here: Int, j: Int) -> Int =
     g(out, l_p())
     s(out, l_a())
     within(out, st, total, here, j)
-    for (word, local) in list.enumerate([l_p(), l_q(), l_r1(), l_r2()]) {
+    for (word, slot) in list.enumerate([l_p(), l_q(), l_r1(), l_r2()]) {
       if word < total / 8 then {
         ea(out)
         wasm.access(out, 41, 0, word * 8)
-        s(out, local)
+        s(out, slot)
       }
     }
     if bits.bit(i, 23) == 1 then {
