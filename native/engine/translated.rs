@@ -70,13 +70,18 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 (wasm, starts)
             };
             let (table, find) = shared(&mut caller)?;
+            let began = std::time::Instant::now();
             let module = Module::new(caller.engine(), &wasm)?;
+            let compiled = began.elapsed();
             let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
             linker.define(&mut caller, "env", "memory", memory)?;
             linker.define(&mut caller, "env", "code", table)?;
             linker.define(&mut caller, "env", "find", find)?;
             let instance = linker.instantiate_async(&mut caller, &module).await?;
             let run: Entry = instance.get_typed_func(&mut caller, "run")?;
+            if std::env::var_os("NAUTRA_TRANSLATED_TIMING").is_some() {
+                eprintln!("load {} bytes: compile {:?}, total {:?}", wasm.len(), compiled, began.elapsed());
+            }
             let slot = table.grow(&mut caller, 1, Ref::Func(Some(*run.func())))?;
             let state = &mut caller.data_mut().translated;
             if state.modules.len() as u64 != slot {
