@@ -39,7 +39,9 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
-      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(1) }
+      let translating = env.get("NAUTRA_KERNEL_JIT") != some("off")
+      let counting = env.get("NAUTRA_KERNEL_STATS") != none
+      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0) }
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0
@@ -232,7 +234,7 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(next_space) }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translating then next_space else 0) }
                       next_space = next_space + 1
                     },
                   }
@@ -262,6 +264,7 @@ p = { ...p, status: some(int.bshl(127, 8)) }
         }
         match p.status {
           some(code) => {
+            if counting then say("pid ${cur}: ${p.code.ran} instructions translated, ${p.code.stepped} interpreted, ${list.len(p.code.regions)} regions")!
             if cur == 1 then result = some(if int.band(code, 255) == 0 then int.band(int.bshr(code, 8), 255) else 128 + int.band(code, 127))
             else {
               let closed = kernel.drop_all(p, (o) => false)
