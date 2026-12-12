@@ -16,7 +16,7 @@ fn lent() -> Int = 3
 
 fn can_run(tasks: Map[Int, Task], k: Int) -> Bool = {
   let st = state_of(tasks, k)
-  st == ready() or (st == waiting() and deliverable((map.get(tasks, k) ?? nobody()).proc) != 0)
+  st == ready() or (st == waiting() and deliverable(proc_of(tasks, k)) != 0)
 }
 
 fn mem_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
@@ -29,7 +29,25 @@ fn regs_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
   none => bytes.new(),
 }
 
-fn state_of(tasks: Map[Int, Task], k: Int) -> Int = (map.get(tasks, k) ?? nobody()).state
+fn state_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.state,
+  none => zombie(),
+}
+
+fn proc_of(tasks: Map[Int, Task], k: Int) -> kernel.Proc = match map.get(tasks, k) {
+  some(t) => t.proc,
+  none => nobody().proc,
+}
+
+fn lender_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
+  some(t) => t.lender,
+  none => 0,
+}
+
+fn with_proc(tasks: Map[Int, Task], k: Int, proc: kernel.Proc) -> Map[Int, Task] = match map.get(tasks, k) {
+  some(t) => map.set(tasks, k, { ...t, proc: proc }),
+  none => tasks,
+}
 
 fn woken(tasks: Map[Int, Task], k: Int) -> Map[Int, Task] = match map.get(tasks, k) {
   some(t) => map.set(tasks, k, { ...t, state: ready() }),
@@ -323,7 +341,7 @@ p = { ...p, status: some(11) }
         if alone then cpu.resume(regs)
         if result == none and cpu.stop(regs) == cpu.slice_over() then {
           let blocked_now = cpu.detail(regs) == 1
-          let exited = (map.get(tasks, cur) ?? nobody()).state == zombie() and map.contains(tasks, cur)
+          let exited = map.contains(tasks, cur) and state_of(tasks, cur) == zombie()
           if not exited then {
             cpu.resume(regs)
             tasks = map.set(tasks, cur, { proc: p, mem: m, regs: regs, state: if blocked_now then waiting() else ready(), code: 0, lender: lender })
@@ -360,13 +378,13 @@ p = { ...p, status: some(11) }
               result = some(124)
             },
             some(k) => {
-              let shared = (map.get(tasks, cur) ?? nobody()).proc
-              p = kernel.share(shared, (map.get(tasks, k) ?? nobody()).proc)
+              let shared = proc_of(tasks, cur)
+              p = kernel.share(shared, proc_of(tasks, k))
               m = mem_of(tasks, k)
               regs = regs_of(tasks, k)
-              lender = (map.get(tasks, k) ?? nobody()).lender
+              lender = lender_of(tasks, k)
               tasks = map.remove(tasks, k)
-              tasks = if map.contains(tasks, cur) then map.set(tasks, cur, { ...(map.get(tasks, cur) ?? nobody()), proc: shared }) else tasks
+              tasks = with_proc(tasks, cur, shared)
               cur = k
               cpu.resume(regs)
             },
