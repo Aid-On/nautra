@@ -253,10 +253,6 @@ fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   else if bits.field(i, 10, 5) == 16 then {
     let a = scalar(regs, n, double)
     let ra = raw(regs, n, double)
-    let rounded = (mode: Int) => {
-      put_result(regs, d, round_to(a, mode), double, [ra])
-      flags
-    }
     match bits.field(i, 15, 6) {
       0 => {
         set_pair(regs, d, ra, 0)
@@ -282,13 +278,13 @@ fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
         set_pair(regs, d, if is_nan(ra, false) then widened_nan(int.bor(ra, quiet_mask(false))) else float.to_bits(a), 0)
         flags
       },
-      8 => rounded(0),
-      9 => rounded(1),
-      10 => rounded(2),
-      11 => rounded(3),
-      12 => rounded(4),
-      14 => rounded(0),
-      15 => rounded(0),
+      8 => rounded(regs, d, a, 0, double, ra, flags),
+      9 => rounded(regs, d, a, 1, double, ra, flags),
+      10 => rounded(regs, d, a, 2, double, ra, flags),
+      11 => rounded(regs, d, a, 3, double, ra, flags),
+      12 => rounded(regs, d, a, 4, double, ra, flags),
+      14 => rounded(regs, d, a, 0, double, ra, flags),
+      15 => rounded(regs, d, a, 0, double, ra, flags),
       _ => -1,
     }
   }
@@ -600,28 +596,34 @@ fn copy(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   }
 }
 
+fn rounded(mut regs: Bytes, d: Int, a: Float, mode: Int, double: Bool, ra: Int, flags: Int) -> Int = {
+  put_result(regs, d, round_to(a, mode), double, [ra])
+  flags
+}
+
+fn pick(regs: Bytes, i: Int, n: Int, mm: Int, d: Int, k: Int) -> Int = {
+  let a = bytes.get_i64_le(regs, vat(n) + k) ?? 0
+  let b = bytes.get_i64_le(regs, vat(mm) + k) ?? 0
+  let c = bytes.get_i64_le(regs, vat(d) + k) ?? 0
+  match (bits.bit(i, 29), bits.field(i, 22, 2)) {
+    (0, 0) => int.band(a, b),
+    (0, 1) => int.band(a, int.bnot(b)),
+    (0, 2) => int.bor(a, b),
+    (0, 3) => int.bor(a, int.bnot(b)),
+    (1, 0) => int.bxor(a, b),
+    (1, 1) => int.bor(int.band(a, c), int.band(b, int.bnot(c))),
+    (1, 2) => int.bor(int.band(a, b), int.band(c, int.bnot(b))),
+    _ => int.bor(int.band(a, int.bnot(b)), int.band(c, b)),
+  }
+}
+
 fn logical(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let q = bits.bit(i, 30)
   let d = bits.field(i, 0, 5)
   let n = bits.field(i, 5, 5)
   let mm = bits.field(i, 16, 5)
-  let pick = (k: Int) => {
-    let a = bytes.get_i64_le(regs, vat(n) + k) ?? 0
-    let b = bytes.get_i64_le(regs, vat(mm) + k) ?? 0
-    let c = bytes.get_i64_le(regs, vat(d) + k) ?? 0
-    match (bits.bit(i, 29), bits.field(i, 22, 2)) {
-      (0, 0) => int.band(a, b),
-      (0, 1) => int.band(a, int.bnot(b)),
-      (0, 2) => int.bor(a, b),
-      (0, 3) => int.bor(a, int.bnot(b)),
-      (1, 0) => int.bxor(a, b),
-      (1, 1) => int.bor(int.band(a, c), int.band(b, int.bnot(c))),
-      (1, 2) => int.bor(int.band(a, b), int.band(c, int.bnot(b))),
-      _ => int.bor(int.band(a, int.bnot(b)), int.band(c, b)),
-    }
-  }
-  let lo = pick(0)
-  let hi = if q == 1 then pick(8) else 0
+  let lo = pick(regs, i, n, mm, d, 0)
+  let hi = if q == 1 then pick(regs, i, n, mm, d, 8) else 0
   set_pair(regs, d, lo, hi)
   flags
 }
@@ -710,7 +712,10 @@ fn add_across(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let eb = int.bshl(1, bits.field(i, 22, 2))
   if bits.bit(i, 29) == 1 or eb == 8 then -1
   else {
-    let total = list.range(0, lanes(eb, q)) |> list.fold(0, (acc, k) => acc + lane(regs, bits.field(i, 5, 5), eb, k))
+    var total = 0
+    for k in list.range(0, lanes(eb, q)) {
+      total = total + lane(regs, bits.field(i, 5, 5), eb, k)
+    }
     set_pair(regs, bits.field(i, 0, 5), int.band(total, bits.ones(eb * 8)), 0)
     flags
   }
