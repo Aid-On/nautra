@@ -44,7 +44,7 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
     bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
   }
   var theirs = bytes.slice(m, 0, bytes.len(m))
-  let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, spot(k), space, map.new(), map.new()))
+  let built = list.enumerate(lines) |> list.filter_map(((k, _)) => translate.region(m, [spot(k)], space, map.new(), map.new()))
   let base = if built == [] then -1 else {
     let (code, heads) = translate.bundle(built)
     jit.load(space, code, heads)

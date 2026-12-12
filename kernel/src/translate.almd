@@ -29,9 +29,9 @@ fn l_xj() -> Int = 52
 fn extra_locals() -> Int = 48
 fn cached_flags() -> Int = 32
 
-fn most_blocks() -> Int = 32
+fn most_blocks() -> Int = 64
 fn longest_block() -> Int = 64
-fn reach() -> Int = 8192
+fn reach() -> Int = 12288
 
 fn low32() -> Int = 4294967295
 
@@ -1474,24 +1474,35 @@ fn block(m: Bytes, head: Int) -> Option[Piece] = {
   }
 }
 
-fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
-  h == start or ((map.get(heat, h) ?? 0) > 0 and not map.contains(done, h))
+fn wanted(h: Int, starts: List[Int], heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
+  list.contains(starts, h) or ((map.get(heat, h) ?? 0) > 0 and not map.contains(done, h))
 
-fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], found: List[Piece]) -> List[Piece] =
+fn near(h: Int, start: Int) -> Bool = h >= start - 4096 and h < start + reach()
+
+fn gather(m: Bytes, start: Int, starts: List[Int], heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], found: List[Piece]) -> List[Piece] =
   if list.len(found) >= most_blocks() then found
   else match queue {
     [] => found,
     [h, ..rest] => {
-      if list.contains(seen, h) or not readable(m, h) or int.abs(h - start) >= reach() or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, found)
+      if list.contains(seen, h) or not readable(m, h) or not near(h, start) or not wanted(h, starts, heat, done) then gather(m, start, starts, heat, done, rest, seen, found)
       else match block(m, h) {
-        none => gather(m, start, heat, done, rest, seen + [h], found),
-        some(p) => gather(m, start, heat, done, rest + p.next, seen + [h], found + [p]),
+        none => gather(m, start, starts, heat, done, rest, seen + [h], found),
+        some(p) => gather(m, start, starts, heat, done, rest + p.next, seen + [h], found + [p]),
       }
     },
   }
 
-fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Option[Built] = {
-  let pieces = gather(m, start, heat, done, [start], [], [])
+fn clusters(sorted: List[Int]) -> List[List[Int]] = match sorted {
+  [] => [],
+  [first, ..] => {
+    let mine = list.filter(sorted, (h) => near(h, first))
+    [mine] + clusters(list.filter(sorted, (h) => not near(h, first)))
+  },
+}
+
+fn region(m: Bytes, starts: List[Int], space: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Option[Built] = {
+  let start = list.get(starts, 0) ?? 0
+  let pieces = gather(m, start, starts, heat, done, starts, [], [])
   if pieces == [] then none
   else {
     let heads = list.map(pieces, (p) => p.head)

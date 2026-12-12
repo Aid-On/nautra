@@ -21,7 +21,7 @@ fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot,
 
 fn hot() -> Int = 50
 
-fn batch() -> Int = 16
+fn batch() -> Int = 64
 
 fn touched(j: Jit, lo: Int, hi: Int) -> Jit = {
   let gone = list.filter(j.regions, (r) => r.lo < hi and lo < r.hi)
@@ -45,7 +45,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   var done = j.done
   var missed = j.missed
   var exited = false
-  var pending: List[translate.Built] = []
+  var hotlist: List[Int] = []
   var expect = -1
   var ran_total = 0
   var stepped = 0
@@ -68,15 +68,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       if on and fresh_head then {
         let h = (map.get(heat, here) ?? 0) + 1
         heat[here] = h
-        if h == j.hot then match translate.region(m, here, j.space, heat, done) {
-          none => (),
-          some(r) => {
-            pending = pending + [r]
-            for h2 in r.starts {
-              done[h2] = -1
-            }
-          },
-        }
+        if h == j.hot then hotlist = hotlist + [here]
       }
       if exited then {
         let word = int.bshr_logical(bytes.get_u32_le(m, here) ?? 0, 21)
@@ -89,19 +81,22 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       expect = here + 4
     }
     if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
-    if list.len(pending) >= batch() or (pending != [] and cpu.stop(regs) != cpu.running()) then {
-      let (code, heads) = translate.bundle(pending)
-      let base = load(j.space, code, heads)
-      size = size + bytes.len(code)
-      if base < 0 then on = false
-      else for (k, r) in list.enumerate(pending) {
-        regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi }]
-        static = static + r.count
-        for h2 in r.starts {
-          done[h2] = base + k
+    if list.len(hotlist) >= batch() or (hotlist != [] and cpu.stop(regs) != cpu.running()) then {
+      let pending = translate.clusters(list.sort(hotlist)) |> list.filter_map((c) => translate.region(m, c, j.space, heat, done))
+      hotlist = []
+      if pending != [] then {
+        let (code, heads) = translate.bundle(pending)
+        let base = load(j.space, code, heads)
+        size = size + bytes.len(code)
+        if base < 0 then on = false
+        else for (k, r) in list.enumerate(pending) {
+          regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi }]
+          static = static + r.count
+          for h2 in r.starts {
+            done[h2] = base + k
+          }
         }
       }
-      pending = []
     }
   }
   { space: j.space, on: on, hot: j.hot, heat: heat, done: done, missed: missed, regions: regions, ran: j.ran + ran_total, stepped: j.stepped + stepped, entered: j.entered + entered, wasm: j.wasm + size, static: j.static + static }
