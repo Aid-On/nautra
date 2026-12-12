@@ -106,7 +106,7 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
         let job = {
             let Ok(mut queue) = lock.lock() else { return };
             loop {
-                if let Some(job) = queue.urgent.pop_front().or_else(|| queue.later.pop_front()) {
+                if let Some(job) = queue.urgent.pop_back().or_else(|| queue.later.pop_front()) {
                     break job;
                 }
                 if queue.closed {

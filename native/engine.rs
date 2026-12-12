@@ -455,6 +455,12 @@ fn engine_config(limits: &Limits) -> Config {
     config.consume_fuel(limits.fuel > 0);
     config.epoch_interruption(limits.timeout_ms > 0);
     config.wasm_tail_call(true);
+    if std::env::var("NAUTRA_REGALLOC").as_deref() == Ok("single") {
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+    }
+    if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
+        config.cranelift_opt_level(wasmtime::OptLevel::None);
+    }
     if std::env::var_os("NAUTRA_PERFMAP").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
