@@ -59,7 +59,7 @@ fn regstore(mut out: Bytes, at: Int) -> Unit = {
 fn home(n: Int) -> Int = if n == cached_flags() then 264 else n * 8
 
 fn cached(mut out: Bytes, mut st: Bytes, n: Int) -> Unit =
-  if (bytes.get_u8(st, n) ?? 0) != 0 then g(out, l_cache(n))
+  if (bits.byte(st, n)) != 0 then g(out, l_cache(n))
   else {
     regload(out, home(n))
     wasm.tee(out, l_cache(n))
@@ -73,7 +73,7 @@ fn cache(mut out: Bytes, mut st: Bytes, n: Int) -> Unit = {
 
 fn flush(mut out: Bytes, st: Bytes) -> Unit =
   for n in list.range(0, 33) {
-    if (bytes.get_u8(st, n) ?? 0) == 3 then {
+    if (bits.byte(st, n)) == 3 then {
       g(out, l_rb())
       g(out, l_cache(n))
       wasm.access(out, 55, 3, home(n))
@@ -111,7 +111,7 @@ fn mark(mut out: Bytes, pc: Int, j: Int) -> Unit = {
   s(out, l_xj())
 }
 
-fn exit_depth(st: Bytes) -> Int = bytes.get_u8(st, 40) ?? 0
+fn exit_depth(st: Bytes) -> Int = bits.byte(st, 40)
 
 fn leave(mut out: Bytes, mut st: Bytes, pc: Int, j: Int) -> Unit = {
   mark(out, pc, j)
@@ -1485,7 +1485,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     o(code, 125)
     s(code, l_lim())
     for r in list.range(0, 33) {
-      if (bytes.get_u8(preset, r) ?? 0) != 0 then {
+      if (bits.byte(preset, r)) != 0 then {
         regload(code, home(r))
         s(code, l_cache(r))
       }
@@ -1533,13 +1533,13 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       o(code, 11)
       var written = bytes.zeros(48)
       for r in list.range(0, 33) {
-        if (bytes.get_u8(p.used, r) ?? 0) == 3 then bytes.put_u8(written, r, 3)
+        if (bits.byte(p.used, r)) == 3 then bytes.put_u8(written, r, 3)
       }
       o(code, 2)
       o(code, 64)
       var st = bytes.zeros(48)
       for r in list.range(0, 33) {
-        if (bytes.get_u8(written, r) ?? 0) == 3 then {
+        if (bits.byte(written, r)) == 3 then {
           regload(code, home(r))
           s(code, l_cache(r))
           bytes.put_u8(st, r, 1)

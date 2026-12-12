@@ -64,7 +64,7 @@ fn load(mut m: Bytes, a: Int, n: Int) -> Int =
     halt(m, bad_address(), a)
     0
   } else match n {
-    1 => bytes.get_u8(m, a) ?? 0,
+    1 => bits.byte(m, a),
     2 => bytes.get_u16_le(m, a) ?? 0,
     4 => bytes.get_u32_le(m, a) ?? 0,
     _ => bytes.get_i64_le(m, a) ?? 0,

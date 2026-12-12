@@ -10,7 +10,7 @@ fn set_gx(mut regs: Bytes, n: Int, v: Int) -> Unit = if n != 31 then bytes.put_i
 fn lane(regs: Bytes, v: Int, eb: Int, k: Int) -> Int = {
   let at = vat(v) + k * eb
   match eb {
-    1 => bytes.get_u8(regs, at) ?? 0,
+    1 => bits.byte(regs, at),
     2 => bytes.get_u16_le(regs, at) ?? 0,
     4 => bytes.get_u32_le(regs, at) ?? 0,
     _ => bytes.get_i64_le(regs, at) ?? 0,
