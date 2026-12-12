@@ -19,6 +19,16 @@ fn can_run(tasks: Map[Int, Task], k: Int) -> Bool = {
   st == ready() or (st == waiting() and deliverable((map.get(tasks, k) ?? nobody()).proc) != 0)
 }
 
+fn mem_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
+  some(t) => t.mem,
+  none => bytes.new(),
+}
+
+fn regs_of(tasks: Map[Int, Task], k: Int) -> Bytes = match map.get(tasks, k) {
+  some(t) => t.regs,
+  none => bytes.new(),
+}
+
 fn state_of(tasks: Map[Int, Task], k: Int) -> Int = (map.get(tasks, k) ?? nobody()).state
 
 fn woken(tasks: Map[Int, Task], k: Int) -> Map[Int, Task] = match map.get(tasks, k) {
@@ -352,8 +362,8 @@ p = { ...p, status: some(11) }
             some(k) => {
               let shared = (map.get(tasks, cur) ?? nobody()).proc
               p = kernel.share(shared, (map.get(tasks, k) ?? nobody()).proc)
-              m = (map.get(tasks, k) ?? nobody()).mem
-              regs = (map.get(tasks, k) ?? nobody()).regs
+              m = mem_of(tasks, k)
+              regs = regs_of(tasks, k)
               lender = (map.get(tasks, k) ?? nobody()).lender
               tasks = map.remove(tasks, k)
               tasks = if map.contains(tasks, cur) then map.set(tasks, cur, { ...(map.get(tasks, cur) ?? nobody()), proc: shared }) else tasks
