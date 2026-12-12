@@ -328,14 +328,15 @@ fn bundle_file(dir: &Path, shard: i64) -> PathBuf {
     dir.join("index").join(format!("{shard:x}.bundle"))
 }
 
-fn read_bundle(dir: &Path, shard: i64) -> Option<(String, Vec<Known>)> {
+fn read_bundle(dir: &Path, shard: i64) -> Option<(String, usize, Vec<Known>)> {
     let text = std::fs::read_to_string(bundle_file(dir, shard)).ok()?;
     let mut lines = text.lines();
-    let digest = lines.next()?.to_string();
-    Some((digest, lines.filter_map(parse).collect()))
+    let (digest, considered) = lines.next()?.split_once(' ')?;
+    Some((digest.to_string(), considered.parse().ok()?, lines.filter_map(parse).collect()))
 }
 
 fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<Known>) {
+    let considered = known.len();
     let mut parts = Vec::new();
     let mut listed = Vec::new();
     let mut model = None;
@@ -355,7 +356,7 @@ fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<K
     if compiled::code::<compiled::Small>(Some(&dir), &engine, &combined).is_err() {
         return;
     }
-    let mut text = format!("{digest}\n");
+    let mut text = format!("{digest} {considered}\n");
     for region in &listed {
         text.push_str(&line(&Known { wasm: digest.clone(), ..region.clone() }));
     }
@@ -525,9 +526,6 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
                 }
             }
         }
-        if let Some(dir) = state.kept.clone() {
-            remember(state, &dir, &waiting.learned);
-        }
     }
     Ok(())
 }
@@ -539,7 +537,9 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
     }
     if !caller.data().translated.bundles.contains_key(&sh) {
         let mut loaded = None;
-        if let Some((digest, regions)) = read_bundle(dir, sh) {
+        let mut considered = 0;
+        if let Some((digest, seen, regions)) = read_bundle(dir, sh) {
+            considered = seen;
             if let Some(module) = compiled::kept_small(dir, caller.engine(), &digest) {
                 let count = module.0.exports().count() as u64;
                 let (table, _) = shared(caller)?;
@@ -549,9 +549,8 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
                 loaded = Some(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect::<Vec<_>>());
             }
         }
-        let have = loaded.as_ref().map(|regions| regions.len()).unwrap_or(0);
         let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
-        if known.len() > have && caller.data_mut().translated.building.insert(sh) {
+        if known.len() > considered && caller.data_mut().translated.building.insert(sh) {
             let (dir, engine) = (dir.to_path_buf(), caller.engine().clone());
             probe(7);
             std::thread::spawn(move || build_bundle(dir, engine, sh, known));
@@ -676,6 +675,9 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
                     let _ = sent.send(made);
                 });
+                if let Some(dir) = caller.data().translated.kept.clone() {
+                    remember(&mut caller.data_mut().translated, &dir, &learned);
+                }
                 caller.data_mut().translated.waiting.push(Waiting { space, first, count, learned, made });
                 settle(&mut caller, memory).await?;
                 Ok(first as i64)
