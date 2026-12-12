@@ -480,9 +480,7 @@ fn config_for(fuel: bool, epoch: bool) -> Config {
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }
-    if std::env::var_os("NAUTRA_INLINE").is_some() {
-        config.compiler_inlining(wasmtime::Inlining::Yes);
-    }
+    config.compiler_inlining(wasmtime::Inlining::Yes);
     if std::env::var_os("NAUTRA_PERFMAP").is_some() {
         config.profiler(wasmtime::ProfilingStrategy::PerfMap);
     }
