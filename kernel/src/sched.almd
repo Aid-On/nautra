@@ -290,6 +290,12 @@ p = { ...p, status: some(int.bshl(127, 8)) }
           },
           none => (),
         }
+        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none
+          and not list.any(map.keys(tasks), (k) => {
+            let t = map.get(tasks, k) ?? nobody()
+            k != cur and (t.state == ready() or (t.state == waiting() and deliverable(t.proc) != 0))
+          })
+        if alone then cpu.resume(regs)
         if result == none and cpu.stop(regs) == cpu.slice_over() then {
           let blocked_now = cpu.detail(regs) == 1
           let exited = (map.get(tasks, cur) ?? nobody()).state == zombie() and map.contains(tasks, cur)
