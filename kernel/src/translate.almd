@@ -1477,13 +1477,6 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     let targets = list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? n)
     let index_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, p.head, idx))
     var preset = bytes.zeros(48)
-    for p in pieces {
-      for r in list.range(0, 33) {
-        let now = bytes.get_u8(preset, r) ?? 0
-        let here = bytes.get_u8(p.used, r) ?? 0
-        if here > now then bytes.put_u8(preset, r, here)
-      }
-    }
     var code = bytes.new()
     regload(code, 256)
     s(code, l_pc())
@@ -1538,13 +1531,26 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     wasm.br_table(code, targets, n)
     for (idx, p) in list.enumerate(pieces) {
       o(code, 11)
-      var st = bytes.slice(preset, 0, 48)
-      bytes.put_u8(st, 40, n - idx + 1)
+      var written = bytes.zeros(48)
+      for r in list.range(0, 33) {
+        if (bytes.get_u8(p.used, r) ?? 0) == 3 then bytes.put_u8(written, r, 3)
+      }
+      o(code, 2)
+      o(code, 64)
+      var st = bytes.zeros(48)
+      for r in list.range(0, 33) {
+        if (bytes.get_u8(written, r) ?? 0) == 3 then {
+          regload(code, home(r))
+          s(code, l_cache(r))
+          bytes.put_u8(st, r, 1)
+        }
+      }
       match block(m, p.head, st) {
         some(again) => {
           bytes.append_bytes(code, again.code)
           if again.tail then {
             s(code, l_pc())
+            flush(code, written)
             g(code, l_done())
             k(code, again.len)
             o(code, 124)
@@ -1555,17 +1561,20 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
                 g(code, l_pc())
                 k(code, t)
                 o(code, 81)
-                wasm.br_if(code, jdx - idx - 1)
+                wasm.br_if(code, jdx - idx)
               }
             }
-            wasm.br(code, n - idx)
+            wasm.br(code, n - idx + 1)
           }
         },
         none => {
           mark(code, p.head, 0)
-          wasm.br(code, n - idx + 1)
+          wasm.br(code, 0)
         },
       }
+      o(code, 11)
+      flush(code, written)
+      wasm.br(code, n - idx + 1)
     }
     o(code, 11)
     flush(code, preset)
