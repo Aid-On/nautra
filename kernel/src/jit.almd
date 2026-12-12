@@ -47,6 +47,13 @@ fn touched(j: Jit, lo: Int, hi: Int) -> Jit = {
 }
 
 fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
+  bytes.copy_from(m, regs, 0, 0, cpu.size())
+  let after = run(m, budget, j)
+  bytes.copy_from(regs, m, 0, 0, cpu.size())
+  after
+}
+
+fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
   var left = budget
   var on = j.on
   var heat = j.heat
@@ -61,13 +68,13 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   var entered = 0
   var size = 0
   var static = 0
-  while cpu.stop(regs) == cpu.running() {
-    let here = cpu.pc(regs)
+  while cpu.stop(m) == cpu.running() {
+    let here = cpu.pc(m)
     let fresh_head = here != expect
-    let ran = if on and fresh_head then enter(j.space, m, regs, j.cache, left) else 0
+    let ran = if on and fresh_head then enter(j.space, m, m, j.cache, left) else 0
     if ran < 0 then on = false
     else if ran > 0 then {
-      cpu.put(regs, cpu.at_count(), cpu.word(regs, cpu.at_count()) + ran)
+      cpu.put(m, cpu.at_count(), cpu.word(m, cpu.at_count()) + ran)
       left = left - ran
       ran_total = ran_total + ran
       entered = entered + 1
@@ -92,13 +99,13 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
         missed[word] = (map.get(missed, word) ?? 0) + 1
       }
       exited = false
-      cpu.step(m, regs)
+      cpu.advance(m)
       stepped = stepped + 1
       left = left - 1
       expect = here + 4
     }
-    if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
-    if list.len(pending) >= batch() or (pending != [] and cpu.stop(regs) != cpu.running()) then {
+    if left <= 0 and cpu.stop(m) == cpu.running() then cpu.halt(m, cpu.slice_over(), 0)
+    if list.len(pending) >= batch() or (pending != [] and cpu.stop(m) != cpu.running()) then {
       let (code, heads, spans) = translate.bundle(pending)
       let base = load(j.space, m, code, heads, spans)
       size = size + bytes.len(code)
