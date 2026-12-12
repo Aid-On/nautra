@@ -1485,11 +1485,6 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       }
     }
     var code = bytes.new()
-    g(code, l_rb())
-    regload(code, 416)
-    k(code, 1)
-    o(code, 124)
-    wasm.access(code, 55, 3, 416)
     regload(code, 256)
     s(code, l_pc())
     g(code, l_msize())
@@ -1506,11 +1501,6 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     o(code, 64)
     o(code, 3)
     o(code, 64)
-    g(code, l_rb())
-    regload(code, 440)
-    k(code, 1)
-    o(code, 124)
-    wasm.access(code, 55, 3, 440)
     g(code, l_done())
     g(code, l_budget())
     o(code, 89)
@@ -1578,11 +1568,6 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       }
     }
     o(code, 11)
-    g(code, l_rb())
-    regload(code, 424)
-    k(code, 1)
-    o(code, 124)
-    wasm.access(code, 55, 3, 424)
     flush(code, preset)
     g(code, l_rb())
     g(code, l_pc())
