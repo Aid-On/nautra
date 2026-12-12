@@ -2,16 +2,17 @@
 
 use std::collections::HashMap;
 
-use wasmtime::{Caller, Error, Extern, Linker, Memory, Module, TypedFunc};
+use wasmtime::{Caller, Error, Extern, Func, Linker, Memory, Module, Ref, RefType, Table, TableType, TypedFunc};
 
 use super::ModuleCtx;
 
-type Entry = TypedFunc<(i32, i64, i32, i64), i64>;
+type Entry = TypedFunc<(i32, i64, i32, i64, i64), i64>;
 
 #[derive(Default)]
 pub(super) struct Translated {
-    entries: HashMap<(i64, i64), usize>,
+    entries: HashMap<(i64, i64), u64>,
     modules: Vec<Option<Entry>>,
+    shared: Option<(Table, Func)>,
 }
 
 const PAYLOAD: usize = 12;
@@ -41,6 +42,21 @@ fn block(data: &[u8], handle: i32) -> Option<(usize, usize)> {
     Some((base, len))
 }
 
+fn shared(caller: &mut Caller<'_, ModuleCtx>) -> Result<(Table, Func), Error> {
+    if let Some(both) = caller.data().translated.shared {
+        return Ok(both);
+    }
+    let table = Table::new(&mut *caller, TableType::new(RefType::FUNCREF, 0, None), Ref::Func(None))?;
+    let find = Func::wrap(&mut *caller, |caller: Caller<'_, ModuleCtx>, space: i64, pc: i64| -> i32 {
+        match caller.data().translated.entries.get(&(space, pc)) {
+            Some(&slot) => slot as i32,
+            None => -1,
+        }
+    });
+    caller.data_mut().translated.shared = Some((table, find));
+    Ok((table, find))
+}
+
 pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error> {
     linker.func_wrap_async("nautra_kernel", "load", |mut caller: Caller<'_, ModuleCtx>, (space, code, heads): (i64, i32, i32)| {
         Box::new(async move {
@@ -53,18 +69,24 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let starts: Vec<i64> = (0..hlen / 8).filter_map(|k| long(data, hbase + k * 8)).collect();
                 (wasm, starts)
             };
+            let (table, find) = shared(&mut caller)?;
             let module = Module::new(caller.engine(), &wasm)?;
             let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
             linker.define(&mut caller, "env", "memory", memory)?;
+            linker.define(&mut caller, "env", "code", table)?;
+            linker.define(&mut caller, "env", "find", find)?;
             let instance = linker.instantiate_async(&mut caller, &module).await?;
             let run: Entry = instance.get_typed_func(&mut caller, "run")?;
+            let slot = table.grow(&mut caller, 1, Ref::Func(Some(*run.func())))?;
             let state = &mut caller.data_mut().translated;
-            let id = state.modules.len();
+            if state.modules.len() as u64 != slot {
+                return Err(Error::msg("the table of translated code is out of step"));
+            }
             state.modules.push(Some(run));
             for pc in starts {
-                state.entries.insert((space, pc), id);
+                state.entries.insert((space, pc), slot);
             }
-            Ok(id as i64)
+            Ok(slot as i64)
         })
     })?;
     linker.func_wrap_async("nautra_kernel", "enter", |mut caller: Caller<'_, ModuleCtx>, (space, mem, regs, budget): (i64, i32, i32, i64)| {
@@ -88,27 +110,27 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     break;
                 }
                 let state = &caller.data().translated;
-                let Some(run) = state.entries.get(&(space, pc)).and_then(|&id| state.modules[id].clone()) else { break };
-                let ran = run.call_async(&mut caller, (mbase, msize, rbase as i32, budget - done)).await?;
-                done += ran;
-                if ran == 0 {
+                let Some(run) = state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone()) else { break };
+                let total = run.call_async(&mut caller, (mbase, msize, rbase as i32, budget, done)).await?;
+                if total <= done {
                     break;
                 }
+                done = total;
             }
             Ok(done)
         })
     })?;
     linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
-        let state = &mut caller.data_mut().translated;
-        match usize::try_from(id).ok().and_then(|id| state.modules.get_mut(id)) {
-            Some(slot) => {
-                *slot = None;
-                let gone = id as usize;
-                state.entries.retain(|_, held| *held != gone);
-                0
-            }
-            None => -1,
+        let table = caller.data().translated.shared.map(|(table, _)| table);
+        let found = usize::try_from(id).ok().filter(|&id| id < caller.data().translated.modules.len());
+        let Some(slot) = found else { return -1 };
+        if let Some(table) = table {
+            let _ = table.set(&mut caller, slot as u64, Ref::Func(None));
         }
+        let state = &mut caller.data_mut().translated;
+        state.modules[slot] = None;
+        state.entries.retain(|_, held| *held != slot as u64);
+        0
     })?;
     Ok(())
 }

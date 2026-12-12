@@ -58,7 +58,7 @@ fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
       if on and fresh_head then {
         let h = (map.get(heat, here) ?? 0) + 1
         heat[here] = h
-        if h == hot() then match translate.region(m, here) {
+        if h == hot() then match translate.region(m, here, j.space) {
           none => (),
           some(r) => {
             let id = load(j.space, r.code, r.heads)

@@ -9,8 +9,8 @@ fn l_mb() -> Int = 0
 fn l_msize() -> Int = 1
 fn l_rb() -> Int = 2
 fn l_budget() -> Int = 3
-fn l_pc() -> Int = 4
-fn l_done() -> Int = 5
+fn l_done() -> Int = 4
+fn l_pc() -> Int = 5
 fn l_a() -> Int = 6
 fn l_t() -> Int = 7
 fn l_u() -> Int = 8
@@ -23,7 +23,7 @@ fn l_p() -> Int = 14
 fn l_q() -> Int = 15
 fn l_r1() -> Int = 16
 fn l_r2() -> Int = 17
-fn extra_locals() -> Int = 14
+fn extra_locals() -> Int = 13
 
 fn most_blocks() -> Int = 32
 fn longest_block() -> Int = 64
@@ -1367,7 +1367,7 @@ fn gather(m: Bytes, start: Int, queue: List[Int], seen: List[Int], found: List[P
     },
   }
 
-fn region(m: Bytes, start: Int) -> Option[Built] = {
+fn region(m: Bytes, start: Int, space: Int) -> Option[Built] = {
   let pieces = gather(m, start, [start], [], [])
   if pieces == [] then none
   else {
@@ -1382,8 +1382,6 @@ fn region(m: Bytes, start: Int) -> Option[Built] = {
     var code = bytes.new()
     regload(code, 256)
     s(code, l_pc())
-    k(code, 0)
-    s(code, l_done())
     g(code, l_msize())
     k(code, 4096)
     o(code, 125)
@@ -1441,8 +1439,30 @@ fn region(m: Bytes, start: Int) -> Option[Built] = {
     g(code, l_rb())
     g(code, l_pc())
     wasm.access(code, 55, 3, 256)
+    k(code, space)
+    g(code, l_pc())
+    o(code, 16)
+    wasm.uleb(code, 0)
+    o(code, 172)
+    s(code, l_a())
+    g(code, l_a())
+    k(code, 0)
+    o(code, 83)
+    o(code, 4)
+    o(code, 64)
     g(code, l_done())
     o(code, 15)
+    o(code, 11)
+    g(code, l_mb())
+    g(code, l_msize())
+    g(code, l_rb())
+    g(code, l_budget())
+    g(code, l_done())
+    g(code, l_a())
+    o(code, 167)
+    o(code, 19)
+    wasm.uleb(code, 0)
+    wasm.uleb(code, 0)
     o(code, 11)
     o(code, 0)
     var packed = bytes.new()
