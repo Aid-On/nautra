@@ -1,6 +1,6 @@
 # ADR-0013: Nautra is the guest's kernel
 
-Status: proposed, 2026-12-12. Follows ADR-0010.
+Status: accepted, 2026-12-12; steps 1 and 2 are done. Follows ADR-0010.
 
 ADR-0010 runs a Linux image on a Linux kernel compiled to Wasm, unkernel's.
 Every program of the guest then asks that kernel for what it does, and the
@@ -53,18 +53,32 @@ instruction set, the floating point and SIMD instructions, and the
 cryptographic extensions OpenSSL uses. A system register or an instruction
 of a higher level is an illegal instruction, as on hardware.
 
-## 3. A process is a memory of its own
+Some programs write code and run it: V8, a JVM, .NET, LuaJIT. A translation
+belongs to the page it was read from, and it is dropped when that page is
+written, unmapped or made executable again, and when the program says it
+changed code (`ic ivau`). What runs is always what is in memory.
 
-Each process has its own linear memory, and every address it uses is an
-offset into it. Nautra chooses every address a program is given: where a
-position-independent program is loaded, its stack, its heap and each
-`mmap`. They are all below 4 GiB, so an address is checked by the bound of
-the memory and nothing else. A program that must be loaded at a fixed
-address above that is refused.
+## 3. A process is an address space of its own
 
-`fork` copies a memory; `execve` replaces it. Threads share one. Files,
-pipes, signals and waiting are nautra's own tables, per run, and nothing in
-them is a resource of this machine but what a grant names.
+A process has the address space a Linux program expects, 48 bits wide, and
+it is a table of pages, as Linux keeps it. Reserving room costs nothing; a
+page has memory only once it is touched, and only a page that is mapped can
+be reached. A V8 that reserves a 4 GiB cage, or a JVM that reserves its
+heap, gets the room it asks for, and the run's memory is what it uses.
+
+An access is checked against the table: the page must be mapped, and
+readable, writable or executable as the access needs. A translated block
+looks a page up once and keeps it while it stays on it, and it runs on Wasm
+memory64, so an address is never cut to 32 bits.
+
+Steps 1 to 3 run on a first form of this: one flat memory, every address
+below 4 GiB, chosen by nautra. It is replaced by the table before step 6,
+and nothing outside the memory module knows which one it is.
+
+`fork` copies an address space, page by page, when a page is first written;
+`execve` replaces it. Threads share one. Files, pipes, signals and waiting are
+nautra's own tables, per run, and nothing in them is a resource of this
+machine but what a grant names.
 
 ## 4. Files are the image's layers
 
@@ -100,7 +114,9 @@ runs in CI from then on.
    replaced, and an ungranted one is not found.
 5. The translator: every benchmark of the current path runs at least as fast,
    and against go-linux as it is measured today.
-6. glibc and threads: `python:3.13-slim` and `node`.
+6. glibc, threads, the address space as a table, and code written at run
+   time: `python:3.13-slim`, `node`, `eclipse-temurin` running `java`, and a
+   Go program.
 7. The page: the playground boots no kernel and fetches nothing from
    unkernel.
 
@@ -116,3 +132,6 @@ pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
   loads a module or makes a namespace.
 - The translator has to reach the speed of a kernel with a JIT before it
   replaces it.
+- A language whose runtime writes code is translated twice, by its own JIT
+  and by nautra's. Until step 5 such a program runs on the interpreter, far
+  slower than it should.
