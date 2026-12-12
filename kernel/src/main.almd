@@ -16,26 +16,30 @@ effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match s
   none => err("--file wants INSIDE=OUTSIDE"),
 }
 
-effect fn setup(args: List[String], t: vfs.Tree) -> Result[(vfs.Tree, List[String]), String] = {
+type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int }
+
+effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   let flag = list.get(args, 0) ?? ""
   let value = list.get(args, 1) ?? ""
   let rest = list.drop(args, 2)
   match flag {
-    "--layer" => setup(rest, layer(t, value)!),
-    "--file" => setup(rest, place(t, value)!),
-    "--" => ok((t, list.drop(args, 1))),
-    _ => ok((t, args)),
+    "--layer" => setup(rest, { ...c, tree: layer(c.tree, value)! }),
+    "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
+    "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
+    "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
+    "--" => ok({ ...c, command: list.drop(args, 1) }),
+    _ => ok({ ...c, command: args }),
   }
 }
 
 effect fn main() -> Unit = {
-  let (tree, command) = setup(env.args(), vfs.empty())!
-  match command {
-    [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] -- PROGRAM ARGS..."),
+  let c = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  match c.command {
+    [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {
-      let shown = [vfs.base(program)] + list.drop(command, 1)
-      let envs = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"]
-      match sched.run(tree, program, shown, envs, 67108864) {
+      let shown = [vfs.base(program)] + list.drop(c.command, 1)
+      let envs = if c.envs == [] then ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"] else c.envs
+      match sched.run(c.tree, program, shown, envs, c.memory) {
         ok(code) => io.eprint("nautra_kernel: exit ${code}\n"),
         err(e) => io.eprint("nautra_kernel: ${e}\n"),
       }

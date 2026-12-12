@@ -6,11 +6,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 nautra = pathlib.Path(sys.argv[1]).resolve()
 kernel = pathlib.Path(sys.argv[2]).resolve()
 work = pathlib.Path(tempfile.mkdtemp())
-home = work / "home"
 image = "docker.io/library/alpine:3.22"
 busybox_apk = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-static-1.37.0-r21.apk"
 busybox_sha256 = "0abd6363fa000084690b08e3df5500c3ea890a641d6807666c06ad2b0fa60541"
-env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_HELPER": str(HERE.parent / "target/linux")}
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_LINUX_HELPER": str(HERE.parent / "target/linux")}
 
 cases = [
     ["/bin/echo", "hello", "from", "nautra"],
@@ -68,43 +67,60 @@ def fetch_busybox():
     return path
 
 
-def unkernel(args):
-    done = subprocess.run([str(nautra), "run", "--linux", image, *args], env=env, capture_output=True, text=True, timeout=600)
+python_lines = [
+    "print(6 * 7)",
+    "import json, re, hashlib, _sha2, math, collections\nprint(json.dumps({'a': [1, 2, 3], 'b': math.sqrt(2)}))\nprint(re.sub(r'(\\w+)@(\\w+)', r'\\2 at \\1', 'user@example'))\nprint(hashlib.sha256(b'nautra').hexdigest(), _sha2.sha256(b'nautra').hexdigest(), hashlib.sha512(b'nautra').hexdigest()[:32], hashlib.md5(b'nautra').hexdigest())\nprint(sorted(collections.Counter('mississippi').items()))\nprint(sum(i * i for i in range(10000)))",
+    "import subprocess, sqlite3, zlib, base64\nfrom decimal import Decimal\nprint(subprocess.run(['echo', 'from a child'], capture_output=True, text=True).stdout.strip())\nprint(sqlite3.connect(':memory:').execute('select 6 * 7').fetchone()[0])\nprint(Decimal(1) / Decimal(7))\nprint(base64.b64encode(zlib.compress(b'nautra' * 10)).decode())",
+    "open('/tmp/x', 'w').write('kept\\n'); import os; print(open('/tmp/x').read().strip(), os.path.getsize('/tmp/x'), os.uname().machine)",
+    "import sys; sys.exit(3)",
+    "1 / 0",
+]
+python_cases = [["/usr/local/bin/python3", "-c", line] for line in python_lines]
+
+
+def unkernel(image, home, args):
+    done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home)}, capture_output=True, text=True, timeout=600)
     return done.returncode, done.stdout
 
 
-def layers():
+def layers(home):
     blobs = home / "store/blobs/sha256"
     index = json.loads((home / "store/index.json").read_text())
     manifest = json.loads((blobs / index["manifests"][0]["digest"][7:]).read_text())
-    return [blobs / layer["digest"][7:] for layer in manifest["layers"]]
+    config = json.loads((blobs / manifest["config"]["digest"][7:]).read_text())
+    return [blobs / layer["digest"][7:] for layer in manifest["layers"]], config["config"].get("Env", [])
 
 
-def ours(args, parts, busybox):
+def ours(args, parts, extra):
     command = [str(kernel)]
     for part in parts:
         command += ["--layer", str(part)]
-    command += ["--file", f"/bin/busybox={busybox}", "--", *args]
-    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    command += [*extra, "--", *args]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=900)
     said = re.findall(r"^nautra_kernel: exit (\d+)$", done.stderr, re.M)
     return (int(said[-1]) if said else -1), done.stdout, done.stderr
 
 
 busybox = fetch_busybox()
-code, out = unkernel(["/bin/true"])
-if code != 0:
-    sys.exit(f"the image did not run on the current path: {code}")
-parts = layers()
 failed = 0
-for args in cases:
-    expected = unkernel(args)
-    got_code, got_out, got_err = ours(args, parts, busybox)
-    same = expected == (got_code, got_out)
-    print(("ok   " if same else "FAIL ") + " ".join(args), flush=True)
-    if not same:
-        failed += 1
-        print(f"     unkernel: {expected!r}")
-        print(f"     nautra:   {(got_code, got_out)!r}")
-        print(f"     stderr:   {got_err[-600:]!r}")
-print(f"{len(cases) - failed} of {len(cases)} agree")
+total = 0
+for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybox}"]), ("docker.io/library/python:3.13-alpine", python_cases, ["--memory", "256"])]:
+    home = work / image.replace("/", "_").replace(":", "_")
+    code, out = unkernel(image, home, ["/bin/true"])
+    if code != 0:
+        sys.exit(f"{image} did not run on the current path: {code}")
+    parts, image_env = layers(home)
+    extra = own + [x for e in image_env for x in ("--env", e)]
+    for args in image_cases:
+        total += 1
+        expected = unkernel(image, home, args)
+        got_code, got_out, got_err = ours(args, parts, extra)
+        same = expected == (got_code, got_out)
+        print(("ok   " if same else "FAIL ") + image.split("/")[-1] + " " + " ".join(args).replace("\n", "; ")[:120], flush=True)
+        if not same:
+            failed += 1
+            print(f"     unkernel: {expected!r}")
+            print(f"     nautra:   {(got_code, got_out)!r}")
+            print(f"     stderr:   {got_err[-600:]!r}")
+print(f"{total - failed} of {total} agree")
 sys.exit(1 if failed else 0)

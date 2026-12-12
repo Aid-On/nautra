@@ -282,6 +282,7 @@ fn memory(mut m: Bytes, mut regs: Bytes, i: Int, here: Int) -> Unit =
   else if bits.field(i, 27, 3) == 5 then pair(m, regs, i)
   else if bits.field(i, 27, 3) == 7 then single(m, regs, i)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(m, regs, i)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 and bits.bit(i, 21) == 0 and bits.bit(i, 13) == 0 then lane(m, regs, i)
   else undefined(regs, i)
 
 fn literal(m: Bytes, mut regs: Bytes, i: Int, here: Int) -> Unit = {
@@ -307,7 +308,16 @@ fn exclusive(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let t2 = bits.field(i, 10, 5)
   let t = bits.field(i, 0, 5)
   let a = xs(regs, bits.field(i, 5, 5))
-  if acquire_release and two then undefined(regs, i)
+  if acquire_release and two and bits.field(i, 10, 5) == 31 then {
+    let old = load(m, regs, a, n)
+    let expected = bits.fit(x(regs, s), if n == 8 then 1 else 0)
+    let masked_expected = if n < 4 then int.band(expected, bits.ones(n * 8)) else expected
+    if stop(regs) == running() then {
+      if old == masked_expected then store(m, regs, a, n, x(regs, t))
+      set_x(regs, s, old)
+    }
+  }
+  else if acquire_release and two then undefined(regs, i)
   else if loading then {
     let v = load(m, regs, a, n)
     let v2 = if two then load(m, regs, a + n, n) else 0
@@ -372,7 +382,7 @@ fn single(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
     5 => bits.add(base, bits.extended(x(regs, bits.field(i, 16, 5)), bits.field(i, 13, 3), if bits.bit(i, 12) == 1 then scale else 0)),
     _ => bits.add(base, imm9),
   }
-  if kind == 6 then undefined(regs, i)
+  if kind == 6 then atomic(m, regs, i, base)
   else {
     let w = int.bshl(1, scale)
     if vector then {
@@ -387,31 +397,126 @@ fn single(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   }
 }
 
+fn atomic(mut m: Bytes, mut regs: Bytes, i: Int, a: Int) -> Unit = {
+  let n = int.bshl(1, bits.field(i, 30, 2))
+  let s = bits.field(i, 16, 5)
+  let t = bits.field(i, 0, 5)
+  let o3 = bits.bit(i, 15)
+  let opc = bits.field(i, 12, 3)
+  let w = n * 8
+  if bits.bit(i, 26) == 1 or (o3 == 1 and opc != 0) then undefined(regs, i)
+  else {
+    let old = load(m, regs, a, n)
+    let operand = if n == 8 then x(regs, s) else int.band(x(regs, s), bits.ones(w))
+    let sold = bits.sx(old, w)
+    let sop = bits.sx(operand, w)
+    let next = if o3 == 1 then operand else match opc {
+      0 => old + operand,
+      1 => int.band(old, int.bnot(operand)),
+      2 => int.bxor(old, operand),
+      3 => int.bor(old, operand),
+      4 => if sold > sop then old else operand,
+      5 => if sold < sop then old else operand,
+      6 => if bits.ult(operand, old) then old else operand,
+      _ => if bits.ult(old, operand) then old else operand,
+    }
+    if stop(regs) == running() then {
+      store(m, regs, a, n, next)
+      set_x(regs, t, old)
+    }
+  }
+}
+
 fn structures(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let q = bits.bit(i, 30)
   let loading = bits.bit(i, 22) == 1
   let post = bits.bit(i, 23) == 1
-  let count = match bits.field(i, 12, 4) {
-    7 => 1,
-    10 => 2,
-    6 => 3,
-    2 => 4,
-    _ => 0,
+  let (regs_count, interleave) = match bits.field(i, 12, 4) {
+    7 => (1, 1),
+    10 => (2, 1),
+    6 => (3, 1),
+    2 => (4, 1),
+    8 => (2, 2),
+    4 => (3, 3),
+    0 => (4, 4),
+    _ => (0, 0),
   }
+  let eb = int.bshl(1, bits.field(i, 10, 2))
   let n = bits.field(i, 5, 5)
   let t = bits.field(i, 0, 5)
   let w = if q == 1 then 16 else 8
   let base = xs(regs, n)
-  if count == 0 then undefined(regs, i)
+  let total = regs_count * w
+  if regs_count == 0 or (interleave > 1 and eb == 8 and q == 0) then undefined(regs, i)
+  else if not inside(m, base, total) then halt(regs, bad_address(), base)
   else {
-    for k in list.range(0, count) {
-      let reg = int.band(t + k, 31)
-      if loading then vload(m, regs, reg, base + k * w, w) else vstore(m, regs, reg, base + k * w, w)
+    if interleave == 1 then {
+      for k in list.range(0, regs_count) {
+        let reg = int.band(t + k, 31)
+        if loading then vload(m, regs, reg, base + k * w, w) else vstore(m, regs, reg, base + k * w, w)
+      }
+    } else {
+      let lanes = w / eb
+      if loading then for k in list.range(0, regs_count) {
+        bytes.put_i64_le(regs, vat(int.band(t + k, 31)), 0)
+        bytes.put_i64_le(regs, vat(int.band(t + k, 31)) + 8, 0)
+      }
+      for e in list.range(0, lanes) {
+        for k in list.range(0, interleave) {
+          let reg = int.band(t + k, 31)
+          let at = base + (e * interleave + k) * eb
+          if loading then bytes.copy_from(regs, m, vat(reg) + e * eb, at, eb)
+          else bytes.copy_from(m, regs, at, vat(reg) + e * eb, eb)
+        }
+      }
     }
     if post then {
       let mm = bits.field(i, 16, 5)
-      set_xs(regs, n, bits.add(base, if mm == 31 then count * w else x(regs, mm)))
+      set_xs(regs, n, bits.add(base, if mm == 31 then total else x(regs, mm)))
     }
+  }
+}
+
+fn lane(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+  let q = bits.bit(i, 30)
+  let loading = bits.bit(i, 22) == 1
+  let post = bits.bit(i, 23) == 1
+  let opcode = bits.field(i, 13, 3)
+  let s = bits.bit(i, 12)
+  let sz = bits.field(i, 10, 2)
+  let n = bits.field(i, 5, 5)
+  let t = bits.field(i, 0, 5)
+  let (eb, index) = match opcode {
+    0 => (1, q * 8 + s * 4 + sz),
+    2 => (2, q * 4 + s * 2 + int.bshr(sz, 1)),
+    4 => if sz == 0 then (4, q * 2 + s) else (8, q),
+    _ => (int.bshl(1, sz), -1),
+  }
+  let base = xs(regs, n)
+  if opcode == 6 then {
+    if not loading then undefined(regs, i)
+    else {
+      let v = load(m, regs, base, eb)
+      var out = bytes.zeros(16)
+      for k in list.range(0, (if q == 1 then 16 else 8) / eb) {
+        match eb {
+          1 => bytes.put_u8(out, k, v),
+          2 => bytes.put_u16_le(out, k * 2, v),
+          4 => bytes.put_u32_le(out, k * 4, v),
+          _ => bytes.put_i64_le(out, k * 8, v),
+        }
+      }
+      bytes.copy_from(regs, out, vat(t), 0, 16)
+    }
+  } else if index < 0 then undefined(regs, i)
+  else if loading then {
+    if inside(m, base, eb) then bytes.copy_from(regs, m, vat(t) + index * eb, base, eb) else halt(regs, bad_address(), base)
+  } else {
+    if inside(m, base, eb) then bytes.copy_from(m, regs, base, vat(t) + index * eb, eb) else halt(regs, bad_address(), base)
+  }
+  if post then {
+    let mm = bits.field(i, 16, 5)
+    set_xs(regs, n, bits.add(base, if mm == 31 then eb else x(regs, mm)))
   }
 }
 

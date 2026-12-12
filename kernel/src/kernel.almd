@@ -35,7 +35,9 @@ type Proc = {
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
 
-type Image = { entry: Int, phdr: Int, phnum: Int, end: Int }
+type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int }
+
+type Loaded = { entry: Int, phdr: Int, phnum: Int, low: Int, end: Int }
 
 fn file_kind() -> Int = 0
 fn stdin_kind() -> Int = 1
@@ -128,42 +130,86 @@ fn console() -> Map[Int, Open] =
     |> map.set(1, { path: "/dev/stdout", at: 0, kind: stdout_kind(), flags: 1 })
     |> map.set(2, { path: "/dev/stderr", at: 0, kind: stderr_kind(), flags: 1 })
 
-fn load_elf(mut m: Bytes, file: Bytes) -> Result[Image, String] = {
-  let magic = bytes.get_u32_le(file, 0) ?? 0
-  let kind = bytes.get_u16_le(file, 16) ?? 0
-  let machine = bytes.get_u16_le(file, 18) ?? 0
-  if magic != 1179403647 then err("not an ELF file")
-  else if machine != 183 then err("not an arm64 program")
-  else if kind != 2 and kind != 3 then err("not an executable")
-  else {
-    let base = if kind == 3 then 2097152 else 0
-    let phoff = bytes.get_i64_le(file, 32) ?? 0
-    let phnum = bytes.get_u16_le(file, 56) ?? 0
-    let heads = list.range(0, phnum) |> list.map((k) => phoff + k * 56)
-    let interp = heads |> list.any((h) => (bytes.get_u32_le(file, h) ?? 0) == 3)
-    if interp then err("a dynamically linked program is not run yet")
+fn heads(file: Bytes) -> List[Int] = {
+  let phoff = bytes.get_i64_le(file, 32) ?? 0
+  list.range(0, bytes.get_u16_le(file, 56) ?? 0) |> list.map((k) => phoff + k * 56)
+}
+
+fn segment_kind(file: Bytes, h: Int) -> Int = bytes.get_u32_le(file, h) ?? 0
+
+fn interpreter(file: Bytes) -> Option[String] =
+  heads(file) |> list.find((h) => segment_kind(file, h) == 3) |> option.map((h) => {
+    let off = bytes.get_i64_le(file, h + 8) ?? 0
+    let size = bytes.get_i64_le(file, h + 32) ?? 0
+    bytes.to_string_lossy(bytes.slice(file, off, off + size - 1))
+  })
+
+fn span(file: Bytes) -> (Int, Int) = {
+  let loads = heads(file) |> list.filter((h) => segment_kind(file, h) == 1)
+  let low = loads |> list.fold(-1, (acc, h) => {
+    let va = bytes.get_i64_le(file, h + 16) ?? 0
+    if acc < 0 or va < acc then va else acc
+  })
+  let high = loads |> list.fold(0, (acc, h) => {
+    let e = (bytes.get_i64_le(file, h + 16) ?? 0) + (bytes.get_i64_le(file, h + 40) ?? 0)
+    if e > acc then e else acc
+  })
+  (int.band(low, int.bnot(4095)), page(high))
+}
+
+fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Result[Loaded, String] = {
+  let all = heads(file)
+  let loads = all |> list.filter((h) => segment_kind(file, h) == 1)
+  let phoff = bytes.get_i64_le(file, 32) ?? 0
+  var end = 0
+  var low = -1
+  var phdr = 0
+  var bad = ""
+  for h in loads {
+    let off = bytes.get_i64_le(file, h + 8) ?? 0
+    let va = base + (bytes.get_i64_le(file, h + 16) ?? 0)
+    let filesz = bytes.get_i64_le(file, h + 32) ?? 0
+    let memsz = bytes.get_i64_le(file, h + 40) ?? 0
+    if va < 4096 or va + memsz > limit or off + filesz > bytes.len(file) then bad = "a segment does not fit"
     else {
-      let loads = heads |> list.filter((h) => (bytes.get_u32_le(file, h) ?? 0) == 1)
-      var end = 0
-      var phdr = 0
-      var bad = ""
-      for h in loads {
-        let off = bytes.get_i64_le(file, h + 8) ?? 0
-        let va = base + (bytes.get_i64_le(file, h + 16) ?? 0)
-        let filesz = bytes.get_i64_le(file, h + 32) ?? 0
-        let memsz = bytes.get_i64_le(file, h + 40) ?? 0
-        if va < 4096 or va + memsz > bytes.len(m) - stack_room() or off + filesz > bytes.len(file) then bad = "a segment does not fit"
-        else {
-          bytes.copy_from(m, file, va, off, filesz)
-          if off == 0 then phdr = va + phoff
-          if va + memsz > end then end = va + memsz
-        }
-      }
-      if bad != "" then err(bad)
-      else ok({ entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr, phnum: phnum, end: end })
+      bytes.copy_from(m, file, va, off, filesz)
+      if off <= phoff and phoff < off + filesz then phdr = va + phoff - off
+      if va + memsz > end then end = va + memsz
+      if low < 0 or va < low then low = va
     }
   }
+  let declared = all |> list.find((h) => segment_kind(file, h) == 6)
+  let phdr_at = match declared {
+    some(h) => base + (bytes.get_i64_le(file, h + 16) ?? 0),
+    none => phdr,
+  }
+  if bad != "" then err(bad)
+  else ok({ entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr_at, phnum: list.len(all), low: low, end: end })
 }
+
+fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Result[Image, String] =
+  match check_elf(file) {
+    some(_) => err("not an arm64 executable"),
+    none => {
+      let kind = bytes.get_u16_le(file, 16) ?? 0
+      let base = if kind == 3 then 4194304 else 0
+      let ceiling = bytes.len(m) - stack_room()
+      let main = place_elf(m, file, base, ceiling)!
+      match interpreter(file) {
+        none => ok({ entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling }),
+        some(path) => match vfs.resolve(tree, "/", path, true) {
+          err(_) => err("${path}: the program's interpreter is not in the image"),
+          ok(real) => {
+            let ld = vfs.contents(tree, vfs.node(tree, real) ?? vfs.root_node())
+            let (low, high) = span(ld)
+            let at = int.band(ceiling - (high - low) - 65536, int.bnot(65535))
+            let placed = place_elf(m, ld, at - low, ceiling)!
+            ok({ entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at - low })
+          },
+        },
+      }
+    },
+  }
 
 fn push_text(mut m: Bytes, at: Int, s: String) -> Int = {
   let b = bytes.from_string(s)
@@ -190,7 +236,7 @@ effect fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List
   at = at - 16
   bytes.copy_from(m, random.bytes(16), at, 0, 16)
   let seed = at
-  let aux = [3, img.phdr, 4, 56, 5, img.phnum, 6, 4096, 7, 0, 8, 0, 9, img.entry, 11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, seed, 31, execfn, 0, 0]
+  let aux = [3, img.phdr, 4, 56, 5, img.phnum, 6, 4096, 7, img.base, 8, 0, 9, img.start, 11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, seed, 31, execfn, 0, 0]
   let words = [list.len(args)] + arg_at + [0] + env_at + [0] + aux
   let sp = int.band(at - list.len(words) * 8, int.bnot(15))
   for (k, w) in list.enumerate(words) {
@@ -462,6 +508,8 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   178 => (p.pid, p),
   214 => grow(m, p, a0),
   215 => (0, p),
+  216 => remap(m, p, a0, a1, a2, a3),
+  73 => poll(m, p, a0, a1, a2),
   222 => map_memory(m, p, a0, a1, a3, a4, a5),
   226 => (0, p),
   233 => (0, p),
@@ -894,6 +942,64 @@ fn check_elf(file: Bytes) -> Option[Int] = {
   let kind = bytes.get_u16_le(file, 16) ?? 0
   let machine = bytes.get_u16_le(file, 18) ?? 0
   if magic != 1179403647 or machine != 183 or (kind != 2 and kind != 3) then some(8) else none
+}
+
+fn readiness(p: Proc, fd: Int, events: Int) -> Int = match map.get(p.files, fd) {
+  none => 32,
+  some(o) => {
+    let wants_in = int.band(events, 1)
+    let wants_out = int.band(events, 4)
+    if o.kind == pipe_in() then {
+      let data = map.get(p.pipes, o.at) ?? bytes.new()
+      let (_, writers) = map.get(p.refs, o.at) ?? (0, 0)
+      if bytes.len(data) > 0 then wants_in else if writers <= 0 then int.bor(16, wants_in) else 0
+    }
+    else if o.kind == pipe_out() then {
+      let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
+      if readers <= 0 then 8 else wants_out
+    }
+    else if o.kind == stdout_kind() or o.kind == stderr_kind() then wants_out
+    else int.bor(wants_in, wants_out)
+  },
+}
+
+fn poll(mut m: Bytes, p: Proc, at: Int, n: Int, timeout: Int) -> (Int, Proc) =
+  match take(m, at, n * 8) {
+    none => (errno(14), p),
+    some(b) => {
+      var out = bytes.slice(b, 0, bytes.len(b))
+      var ready = 0
+      for k in list.range(0, n) {
+        let fd = bits_signed32(bytes.get_u32_le(b, k * 8) ?? 0)
+        let events = bytes.get_u16_le(b, k * 8 + 4) ?? 0
+        let r = if fd < 0 then 0 else readiness(p, fd, events)
+        bytes.put_u16_le(out, k * 8 + 6, r)
+        if r != 0 then ready = ready + 1
+      }
+      let immediate = timeout != 0 and (bytes.get_i64_le(m, timeout) ?? 1) == 0 and (bytes.get_i64_le(m, timeout + 8) ?? 1) == 0
+      if ready == 0 and not immediate then (blocked(), p)
+      else if give(m, at, out) then (ready, p)
+      else (errno(14), p)
+    },
+  }
+
+fn bits_signed32(v: Int) -> Int = if v >= 2147483648 then v - 4294967296 else v
+
+fn remap(mut m: Bytes, p: Proc, old: Int, old_size: Int, new_size: Int, flags: Int) -> (Int, Proc) = {
+  let want = page(new_size)
+  let had = page(old_size)
+  if old < 4096 or old + had > bytes.len(m) or want <= 0 then (errno(22), p)
+  else if want <= had then (old, p)
+  else if int.band(flags, 1) == 0 then (errno(12), p)
+  else {
+    let addr = p.top - want
+    if addr < page(p.brk) + 1048576 then (errno(12), p)
+    else {
+      bytes.copy_from(m, bytes.zeros(want), addr, 0, want)
+      bytes.copy_from(m, bytes.slice(m, old, old + had), addr, 0, had)
+      (addr, { ...p, top: addr })
+    }
+  }
 }
 
 fn burst(mut m: Bytes, mut regs: Bytes, budget: Int) -> Unit = {

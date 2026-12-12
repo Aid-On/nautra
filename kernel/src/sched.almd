@@ -32,13 +32,13 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       let node = vfs.node(tree, real) ?? vfs.root_node()
       let file = vfs.contents(tree, node)
       var m = bytes.zeros(memory)
-      let img = kernel.load_elf(m, file)!
+      let img = kernel.load_program(m, tree, file)!
       var regs = cpu.fresh()
       let sp = kernel.prepare_stack(m, img, args, envs, path)!
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
-      var p = kernel.fresh_proc(tree, path, start, memory - kernel.stack_room())
+      var p = kernel.fresh_proc(tree, path, start, img.top)
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0
@@ -203,7 +203,7 @@ p = { ...p, status: some(11) }
                     m = bytes.zeros(memory)
                     lender = 0
                   } else bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
-                  match kernel.load_elf(m, ex.file) {
+                  match kernel.load_program(m, p.tree, ex.file) {
                     err(_) => {
 p = { ...p, status: some(int.bshl(127, 8)) }
 },
@@ -218,7 +218,7 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: memory - kernel.stack_room(), exe: ex.path, handlers: kept_handlers }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers }
                     },
                   }
                   quiet = 0

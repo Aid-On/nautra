@@ -132,7 +132,7 @@ jobs:
 
   kernel:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -148,6 +148,20 @@ jobs:
       - run: bash scripts/build-linux-guest.sh
       - name: The same commands on unkernel's kernel and on nautra's
         run: python3 scripts/kernel_oracle.py target/nautra target/nautra-kernel
+
+  kernel-cpu:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: cd kernel && ../.tools/almide/almide build src/cpucheck.almd -o ../target/cpucheck
+      - run: cc -O1 -o target/native kernel/check/native.c
+      - run: bash kernel/check/binaries.sh target/bin
+      - name: Each instruction of busybox, musl, OpenSSL and Python, on the processor and on nautra's
+        run: python3 kernel/check/cpu.py target/native target/cpucheck target/bin/bin/busybox.static target/bin/py/ld-musl-aarch64.so.1 target/bin/py/libcrypto.so.3 target/bin/py/libpython3.13.so.1.0 target/bin/py/lib-dynload/*.so
 
   # The parts of the engine that ask macOS for something Linux has not.
   macos-engine:
