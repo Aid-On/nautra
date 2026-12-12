@@ -102,7 +102,13 @@ fn set_v(mut regs: Bytes, n: Int, lo: Int, hi: Int) -> Unit = {
 
 fn undefined(mut regs: Bytes, i: Int) -> Unit = halt(regs, bad_instruction(), i)
 
-fn step(mut m: Bytes, mut m: Bytes) -> Unit = {
+fn step(mut m: Bytes, mut regs: Bytes) -> Unit = {
+  bytes.copy_from(m, regs, 0, 0, size())
+  advance(m)
+  bytes.copy_from(regs, m, 0, 0, size())
+}
+
+fn advance(mut m: Bytes) -> Unit = {
   let here = pc(m)
   let i = load(m, here, 4)
   if stop(m) == running() then {
