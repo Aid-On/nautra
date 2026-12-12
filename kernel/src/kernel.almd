@@ -37,9 +37,9 @@ type Proc = {
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
 
-type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int }
+type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int, problem: String }
 
-type Loaded = { entry: Int, phdr: Int, phnum: Int, low: Int, end: Int }
+type Loaded = { entry: Int, phdr: Int, phnum: Int, low: Int, end: Int, bad: String }
 
 fn file_kind() -> Int = 0
 fn stdin_kind() -> Int = 1
@@ -160,7 +160,7 @@ fn span(file: Bytes) -> (Int, Int) = {
   (int.band(low, int.bnot(4095)), page(high))
 }
 
-fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Result[Loaded, String] = {
+fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Loaded = {
   let all = heads(file)
   let loads = all |> list.filter((h) => segment_kind(file, h) == 1)
   let phoff = bytes.get_i64_le(file, 32) ?? 0
@@ -186,43 +186,38 @@ fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Result[Loaded,
     some(h) => base + (bytes.get_i64_le(file, h + 16) ?? 0),
     none => phdr,
   }
-  if bad != "" then err(bad)
-  else ok({ entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr_at, phnum: list.len(all), low: low, end: end })
+  { entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr_at, phnum: list.len(all), low: low, end: end, bad: bad }
 }
 
-fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Result[Image, String] =
+fn failed(why: String) -> Image = { entry: 0, start: 0, phdr: 0, phnum: 0, end: 0, base: 0, top: 0, problem: why }
+
+fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Image =
   match check_elf(file) {
-    some(_) => err("not an arm64 executable"),
+    some(_) => failed("not an arm64 executable"),
     none => {
       let kind = bytes.get_u16_le(file, 16) ?? 0
       let base = if kind == 3 then 4194304 else 0
       let ceiling = bytes.len(m) - stack_room()
-      let main = place_elf(m, file, base, ceiling)!
-      match interpreter(file) {
-        none => ok({ entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling }),
+      let main = place_elf(m, file, base, ceiling)
+      if main.bad != "" then failed(main.bad)
+      else match interpreter(file) {
+        none => { entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling, problem: "" },
         some(path) => match vfs.resolve(tree, "/", path, true) {
-          err(_) => err("${path}: the program's interpreter is not in the image"),
+          err(_) => failed("${path}: the program's interpreter is not in the image"),
           ok(real) => {
             let ld = vfs.contents(tree, vfs.node(tree, real) ?? vfs.root_node())
             let (low, high) = span(ld)
             let at = int.band(ceiling - (high - low) - 65536, int.bnot(65535))
-            let placed = place_elf(m, ld, at - low, ceiling)!
-            ok({ entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at - low })
+            let placed = place_elf(m, ld, at - low, ceiling)
+            if placed.bad != "" then failed(placed.bad)
+            else { entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at - low, problem: "" }
           },
         },
       }
     },
   }
 
-fn push_text(mut m: Bytes, at: Int, s: String) -> Int = {
-  let b = bytes.from_string(s)
-  let start = at - bytes.len(b) - 1
-  bytes.copy_from(m, b, start, 0, bytes.len(b))
-  bytes.put_u8(m, start + bytes.len(b), 0)
-  start
-}
-
-effect fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List[String], exe: String) -> Int = {
+fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List[String], exe: String, seed16: Bytes) -> Int = {
   var at = bytes.len(m) - 16
   at = push_text(m, at, exe)
   let execfn = at
@@ -237,7 +232,7 @@ effect fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List
     env_at = env_at + [at]
   }
   at = at - 16
-  bytes.copy_from(m, random.bytes(16), at, 0, 16)
+  bytes.copy_from(m, seed16, at, 0, 16)
   let seed = at
   let aux = [3, img.phdr, 4, 56, 5, img.phnum, 6, 4096, 7, img.base, 8, 0, 9, img.start, 11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, seed, 31, execfn, 0, 0]
   let words = [list.len(args)] + arg_at + [0] + env_at + [0] + aux

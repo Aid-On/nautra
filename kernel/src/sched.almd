@@ -5,6 +5,7 @@ import self.vfs
 import datetime
 import env
 import io
+import random
 
 type Task = { proc: kernel.Proc, mem: Bytes, regs: Bytes, state: Int, code: Int, lender: Int }
 
@@ -33,9 +34,14 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       let node = vfs.node(tree, real) ?? vfs.root_node()
       let file = vfs.contents(tree, node)
       var m = bytes.zeros(memory)
-      let img = kernel.load_program(m, tree, file)!
+      let img = kernel.load_program(m, tree, file)
+      guard img.problem == "" else err(img.problem)
+      let seed16 = match random.bytes(16) {
+        ok(b) => b,
+        err(_) => bytes.zeros(16),
+      }
       var regs = cpu.fresh()
-      let sp = kernel.prepare_stack(m, img, args, envs, path)!
+      let sp = kernel.prepare_stack(m, img, args, envs, path, seed16)
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
@@ -220,12 +226,15 @@ p = { ...p, status: some(11) }
                     m = bytes.zeros(memory)
                     lender = 0
                   } else bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
-                  match kernel.load_program(m, p.tree, ex.file) {
-                    err(_) => {
-p = { ...p, status: some(int.bshl(127, 8)) }
-},
-                    ok(img) => {
-                      let sp2 = kernel.prepare_stack(m, img, ex.args, ex.envs, ex.path)!
+                  let img = kernel.load_program(m, p.tree, ex.file)
+                  if img.problem != "" then {
+                    p = { ...p, status: some(int.bshl(127, 8)) }
+                  } else {
+                      let exec_seed = match random.bytes(16) {
+                        ok(b) => b,
+                        err(_) => bytes.zeros(16),
+                      }
+                      let sp2 = kernel.prepare_stack(m, img, ex.args, ex.envs, ex.path, exec_seed)
                       bytes.copy_from(regs, cpu.fresh(), 0, 0, cpu.size())
                       cpu.set_xs(regs, 31, sp2)
                       cpu.set_pc(regs, img.entry)
@@ -237,7 +246,6 @@ p = { ...p, status: some(int.bshl(127, 8)) }
                       })
                       p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translating then next_space else 0, threshold) }
                       next_space = next_space + 1
-                    },
                   }
                   quiet = 0
                 },
