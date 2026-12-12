@@ -26,6 +26,9 @@ mounts nothing.
 | `-p [ADDRESS:]PORT:PORT` | a port of this machine, then the workload's own: where an HTTP service is served, or where a workload listens itself | [Services](services.md#publishing-a-port) |
 | `-i` | this terminal's stdin | below |
 
+`--only 'METHOD HOST/PATH [max=N]'` opens nothing: it narrows the HTTP
+requests to a host one of these names. See [Secrets](secrets.md#what-a-key-may-be-used-for).
+
 And three ceilings, which open nothing and bound what the workload may use:
 
 | Option | Bounds | When it is reached |

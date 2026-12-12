@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// The workload of the playground: it is given API_TOKEN, and sends it where
+// it is asked to. What it holds is a placeholder; the page's exit puts the
+// real value on a request that may carry it, and refuses one that may not.
+
+@extern(wasm, "js", "env_get")
+fn env_get(name: String) -> String
+
+// Headers are `Name: value` lines. The answer is the status and the body, or
+// `refused: why`.
+@extern(wasm, "js", "http_send")
+fn http_send(method: String, url: String, headers: String) -> String
+
+local fn send(url: String, token: String) -> Unit = {
+  println("")
+  println("GET ${url}")
+  let answer = http_send("GET", url, "Authorization: Bearer ${token}")
+  let lines = string.split(answer, "\n")
+  println("  ${list.first(lines) ?? ""}")
+  for line in lines |> list.filter((l) => string.contains(l, "Authorization")) {
+    println("  the server says it got ${string.trim(line)}")
+  }
+}
+
+effect fn main() -> Unit = {
+  let token = env_get("API_TOKEN")
+  println("API_TOKEN as this program sees it: ${token}")
+  send("https://httpbin.org/headers", token)
+  send("https://postman-echo.com/headers", token)
+  send("https://example.com/", token)
+}

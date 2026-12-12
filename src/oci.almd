@@ -58,6 +58,10 @@ fn annotation(annotations: Option[Value], name: String) -> String? = match annot
 fn is_wasm_layer(media_type: String) -> Bool =
   media_type == WASM_LAYER or list.contains(LEGACY_WASM_LAYERS, media_type)
 
+// Whether every layer is a file system's, as a Linux image's are.
+fn is_linux(m: Manifest) -> Bool =
+  not list.is_empty(m.layers) and (m.layers |> list.all((layer) => string.contains(layer.mediaType, ".tar")))
+
 fn is_index(media_type: String) -> Bool = media_type == INDEX or media_type == DOCKER_INDEX
 
 // The layer a run executes: the first one that is a Wasm binary.
@@ -132,4 +136,7 @@ test "an image with no wasm layer has nothing to run" {
   let tar = Descriptor { mediaType: "application/vnd.oci.image.layer.v1.tar+gzip", digest: "sha256:bb", size: 9 }
   let m = Manifest { schemaVersion: 2, config: tar, layers: [tar] }
   assert_eq(wasm_layer(m), none)
+  assert(is_linux(m))
+  assert(not is_linux({ ...m, layers: [{ ...tar, mediaType: WASM_LAYER }] }))
+  assert(not is_linux({ ...m, layers: [] }))
 }

@@ -55,6 +55,8 @@ Running
   internet, and what a name may lead to
 - [Storage](manuals/storage.md): directories, read-only mounts, and where
   nautra keeps its own files
+- [Linux images](manuals/linux-images.md): running what has no Wasm build,
+  under the same grants
 - [Secrets](manuals/secrets.md): keys a workload uses without holding, and
   requests nautra authenticates as the host
 - [Services](manuals/services.md): HTTP components on a published port, and

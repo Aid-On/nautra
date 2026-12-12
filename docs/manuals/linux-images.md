@@ -1,0 +1,135 @@
+# Linux images
+
+Most software is built for Linux and has no WebAssembly build. `--linux`
+runs an ordinary Linux image under the same grants as a Wasm workload, with
+no hypervisor, no root and no daemon:
+
+```bash
+nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)'
+```
+
+The image runs on a Linux kernel compiled to WebAssembly
+([unkernel](https://github.com/pithings/unkernel)), which nautra boots in a
+process of its own. It is for what
+exists only for Linux: its processor is emulated, so work that computes is
+many times slower than in a Wasm workload. Where there is a Wasm build, run
+that.
+
+## The first run
+
+The first `--linux` run fetches what it needs, and each is used only while it
+is, byte for byte, the file nautra names:
+
+| What | From | Size |
+|---|---|---|
+| `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
+| the kernel | its npm package, through jsDelivr, checked against the digest nautra names | |
+
+The image is then pulled and unpacked into a disk, and a guest is booted with
+it and kept, once: some seconds for `python:3.13-alpine`, and minutes for an
+image of 400 MB. Later runs go on from that guest, and start in about a tenth
+of a second on an Apple M4 Pro. `nautra builder prune` removes both.
+
+Nautra runs the `linux/arm64` image on every machine. The machine itself is
+Linux on x86-64 or arm64, or a Mac with Apple silicon.
+
+## Grants
+
+They are the ones a Wasm workload has.
+
+```bash
+nautra run --linux \
+  --secret API_KEY@api.example.com \
+  --only 'POST api.example.com/v1/messages max=20' \
+  -v ./work:/work \
+  docker.io/library/python:3.13-alpine python3 /work/agent.py
+```
+
+- **The network.** The guest has no network device. A connection leaves as a
+  name, a port and bytes, and nautra sends each HTTP or HTTPS request the
+  grants let out. Programs need no proxy setting.
+- **Secrets.** The program holds a placeholder, and the key is put on the
+  request outside the guest ([Secrets](secrets.md)). For HTTPS nautra answers
+  with a certificate made for this run, whose authority it adds to the
+  image's trust store.
+- **Files.** What a run writes to the image is gone when it ends. A
+  directory given with `-v` is this machine's.
+- **The image's own settings**: its entry point, command, user, working
+  directory and environment are used.
+
+## As an agent's tool
+
+A tool or a check in a [`nautra.toml`](../reference/nautra-toml.md) may be a
+Linux image, and so may the agent. This gives an agent a Python to run what
+the model writes:
+
+```toml
+[agent]
+image = "ghcr.io/you/agent:v1"
+secrets = ["MODEL_KEY@api.example.com"]
+
+[tools.python]
+image = "docker.io/library/python:3.13-alpine"
+linux = true
+args = ["python3", "-c", "import json, sys; exec(json.load(sys.stdin)['code'])"]
+description = "Runs a Python program and returns what it prints."
+input = { type = "object", properties = { code = { type = "string" } }, required = ["code"] }
+timeout = "30s"
+```
+
+Each call is a guest of its own, started fresh and gone when it ends. It has
+the grants written under it and nothing of the agent's: this one reaches no
+host, sees no directory, and has neither the agent's key nor its
+placeholder. The image is pulled and unpacked before the agent starts. Each
+call takes the memory of a guest, 512 MiB at most unless `memory` says
+otherwise.
+
+## A program that is started beforehand
+
+A Python that a model calls twenty times starts twenty times, and starting is
+most of what such a call takes. `warm = true`, or `--warm` on a line, starts
+the program once, before there is a run, and keeps the guest as it is when the
+program waits for its standard input. Each run goes on from there:
+
+```toml
+[tools.python]
+image = "docker.io/library/python:3.13-alpine"
+linux = true
+warm = true
+args = ["python3", "-c", "import json, sys; exec(json.load(sys.stdin)['code'])"]
+```
+
+Nothing is kept from one run to the next: each goes on from the same guest.
+It is for any program that reads its input when it is ready for work. One that
+does not is run as it would be without `warm`, and nautra says so.
+
+- The program's arguments and the variables named by `env` are in the kept
+  guest, a file only you can read. A program that holds a secret is refused.
+- It is started before the run's directories are there, so it can open what is
+  in them only after it has read its input.
+- What it drew at random before it waited is the same in each run. Python's
+  `random`, and numpy's, are seeded again for each; another generator that is
+  made before the input is read is not. What is drawn afterwards is new.
+
+## What it does not do
+
+- Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
+  no address in place of a name.
+- A program that pins a certificate, or carries its own trust store, cannot
+  connect.
+- `-p`, `--record` and `--fuel` are refused.
+- A mounted directory with more than 65,536 entries cannot be listed. Those
+  inside it are counted by themselves.
+- `nautra inspect` cannot say what a Linux image may reach. The grants are
+  the only bound.
+
+## Without access to GitHub
+
+`NAUTRA_LINUX_PARTS` names another place to fetch `nautra-guest` from, by
+the same name; what it must be does not change. `NAUTRA_LINUX_HELPER` (a
+directory that holds `nautra-guest`) names your own, which is not checked.
+
+## See also
+
+- [ADR-0010](../adr/0010-a-linux-image.md): how it works, and why this way
+- [Secrets](secrets.md), [Networking](networking.md)

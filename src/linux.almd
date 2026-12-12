@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: Apache-2.0
+// A Linux image made ready to run (ADR-0010): what its config says of how it
+// is started, and the disk its layers are unpacked into.
+
+import env
+import fs
+import hash
+import hex
+import json
+import path
+import process
+import zstd
+import self.engine
+import self.image
+import self.oci
+import self.parts
+import self.store
+
+let ARCHITECTURE = "arm64"
+
+type Launch = { args: List[String], env: List[image.EnvVar], user: String, workdir: String }
+
+// `id` tells this nautra and its helper from others.
+type Runner = { id: String, helper: String }
+
+// The helper in the guest, from where its variable says, or else fetched.
+effect fn runner(quiet: Bool) -> Runner = {
+  let program_id = engine.linux_id()!
+  let (helper, helper_id) = match env.get("NAUTRA_LINUX_HELPER") {
+    some(dir) if dir != "" => (dir, engine.file_sha256(path.join(dir, parts.GUEST.file))!),
+    _ => (path.dirname(parts.at_hand(parts.GUEST, quiet)!), parts.GUEST.sha256),
+  }
+  Runner { id: string.take(hash.sha256_hex(bytes.from_string(program_id + helper_id)), 16), helper: helper }
+}
+
+local fn texts(config: Value, key: String) -> List[String] =
+  (value.get_array(config, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
+
+// The program an image is started as: its entry point, and then the words of
+// the line, or its own when the line has none.
+fn launch(doc: Value, said: List[String]) -> Launch! = {
+  let architecture = value.get_string(doc, "architecture") ?? ""
+  guard architecture == ARCHITECTURE else err("the image is for '${string.take(oci.printable(architecture), 32)}', and a Linux image runs as ${ARCHITECTURE}")
+  let config = value.get(doc, "config") ?? value.object([])
+  let args = texts(config, "Entrypoint") + (if list.is_empty(said) then texts(config, "Cmd") else said)
+  guard not list.is_empty(args) else err("the image names no command of its own: write one after it")
+  Launch {
+    args: args,
+    env: texts(config, "Env") |> list.filter_map((pair) => string.split_once(pair, "=") |> option.map(((name, text)) => image.EnvVar { name: name, value: text })),
+    user: value.get_string(config, "User") ?? "",
+    workdir: value.get_string(config, "WorkingDir") ?? "",
+  }
+}
+
+effect fn disks() -> String = path.join(path.join(store.home()!, "cache"), "linux")
+
+// A layer compressed with zstd, which the helper in the guest does not read.
+// It is decompressed here, a block at a time, by a decoder in Almide; what
+// comes out is still read as an archive only in the guest.
+let ZSTD_MAGIC = "28b52ffd"
+
+// The disk holds 4 GiB, so layers that come to more than that cannot fit.
+let MOST_UNPACKED = 4294967296
+
+var PACKED: Bytes = bytes.new()
+
+var PLAIN: Bytes = bytes.new()
+
+var PLAIN_PATH: String = ""
+
+var PLAIN_ROOM: Int = 0
+
+local fn keep(piece: Bytes, from: Int, to: Int) -> Unit = {
+  PLAIN = PLAIN + bytes.slice(piece, from, to)
+}
+
+local effect fn put_down() -> Unit = {
+  PLAIN_ROOM = PLAIN_ROOM - bytes.len(PLAIN)
+  guard PLAIN_ROOM >= 0 else err("its layers come to more than ${MOST_UNPACKED} bytes")!
+  fs.append_bytes(PLAIN_PATH, PLAIN)!
+  PLAIN = bytes.new()
+}
+
+local effect fn next(at: Int, want: Int) -> Bytes = {
+  put_down()!
+  bytes.slice(PACKED, at, int.min(at + want, bytes.len(PACKED)))
+}
+
+local effect fn plain_layer(data: Bytes, target: String) -> Unit = {
+  fs.write_bytes(target, bytes.new())!
+  PACKED = data
+  PLAIN = bytes.new()
+  PLAIN_PATH = target
+  let _ = zstd.decompress_from(bytes.len(data), next, (_) => (), keep)!
+  PACKED = bytes.new()
+  put_down()!
+}
+
+// The disk an image's layers make, unpacked the first time it is asked for
+// and kept under its manifest's digest. The layers are unpacked inside a
+// guest, by the program that starts a workload there: nothing of an image is
+// read as an archive on this machine.
+effect fn disk(store_dir: String, digest: String, m: oci.Manifest, r: Runner, said: String, quiet: Bool) -> String = {
+  let dir = disks()!
+  let made = path.join(dir, "${string.strip_prefix(digest, "sha256:") ?? digest}.disk")
+  if fs.is_file(made) then made else {
+    if not quiet then eprintln("unpacking ${said}, once")
+    let scratch = "${made}.tmp-${process.pid()}"
+    let plain = "${scratch}.layers"
+    fs.mkdir_p(plain)!
+    let done: Result[Unit, String] = unpack(store_dir, m, r, scratch, plain)
+    let _ = fs.remove_all(plain)
+    match done {
+      ok(_) => fs.rename(scratch, made)!,
+      err(why) => {
+        let _ = fs.remove(scratch)
+        err("cannot unpack ${said}: ${string.take(oci.printable(why), 300)}")!
+      },
+    }
+    made
+  }
+}
+
+local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: String, plain: String) -> Unit = {
+  PLAIN_ROOM = MOST_UNPACKED
+  var names: List[String] = []
+  for (at, layer) in list.enumerate(m.layers) {
+    let data = store.read_blob(store_dir, layer.digest)!
+    if hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data)))) == ZSTD_MAGIC then {
+      plain_layer(data, path.join(plain, "${at}"))!
+      names = names + ["plain/${at}"]
+    } else {
+      names = names + ["layers/${string.strip_prefix(layer.digest, "sha256:") ?? ""}"]
+    }
+  }
+  let made_of = value.object([
+    ("helper", value.string(r.helper)),
+    ("blobs", value.string(path.dirname(store.blob_path(store_dir, m.config.digest)))),
+    ("plain", value.string(plain)),
+    ("unpack", value.array(names |> list.map(value.string))),
+  ])
+  let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
+  guard outcome.exit_code == 0 else err(outcome.error)!
+}
+
+local let READY = ".ready"
+
+// How many ready guests are kept, each of some 35 MB. The one longest not
+// made goes first.
+local let MOST_READY = 24
+
+// A program as the helper is told of it, to start it before there is a run.
+fn started(launch: Launch, env_pairs: List[(String, String)]) -> String = json.stringify(value.object([
+  ("args", value.array(launch.args |> list.map(value.string))),
+  ("user", value.string(launch.user)),
+  ("workdir", value.string(launch.workdir)),
+  ("env", value.array(env_pairs |> list.map(((name, text)) => value.array([value.string(name), value.string(text)])))),
+]))
+
+local fn ready_name(disk: String, r: Runner, memory_bytes: Int, starts: String) -> String = {
+  let program = if starts == "" then "" else "-" + string.take(hash.sha256_hex(bytes.from_string(starts)), 16)
+  "${disk}.${r.id}-${memory_bytes}${program}${READY}"
+}
+
+// The guest that the runs of an image go on from: booted, with the image's
+// disk attached and the helper waiting, before anything of a run is in it.
+// With `starts` the run's own program has been started too, and waits for its
+// input. It is made the first time and kept beside the disk. A disk somebody
+// else made may change, so a run of one boots, as does one whose ready guest
+// cannot be kept. Says why a program could not be started before its run.
+effect fn ready(disk: String, r: Runner, memory_bytes: Int, starts: String) -> (String, String) =
+  if path.dirname(disk) != disks()! then ("", if starts == "" then "" else "it is a disk of your own, which may change") else {
+    let kept = ready_name(disk, r, memory_bytes, starts)
+    if fs.is_file(kept) then (kept, "") else {
+      match make(disk, r, memory_bytes, starts, kept) {
+        ok(_) => (kept, ""),
+        err(why) => if starts == "" then ("", "") else {
+          let (plain, _) = ready(disk, r, memory_bytes, "")!
+          (plain, string.take(oci.printable(why), 300))
+        },
+      }
+    }
+  }
+
+local effect fn make(disk: String, r: Runner, memory_bytes: Int, starts: String, kept: String) -> Unit = {
+  let asked = value.object([("helper", value.string(r.helper)), ("make_ready", value.string(kept)), ("starts", value.string(starts))])
+  let outcome = engine.run(value.object([("path", value.string(disk)), ("memory_bytes", value.int(memory_bytes)), ("linux", asked)]))!
+  guard outcome.exit_code == 0 else err(outcome.error)!
+  let dir = disks()!
+  for name in outdated(fs.list_dir(dir) ?? [], path.basename(disk), r) {
+    let _ = fs.remove(path.join(dir, name))
+  }
+  let all = (fs.list_dir(dir) ?? []) |> list.filter((name) => string.ends_with(name, READY)) |> list.map((name) => path.join(dir, name))
+  var made: List[(Int, String)] = []
+  for at in all {
+    made = made + [(fs.stat(at) |> result.map((s) => s.modified) ?? 0, at)]
+  }
+  for (_, at) in (made |> list.sort_by(((when, _)) => when) |> list.take(int.max(list.len(made) - MOST_READY, 0))) {
+    let _ = fs.remove(at)
+  }
+}
+
+// The ready guests of a disk that another program booted.
+local fn outdated(names: List[String], disk: String, r: Runner) -> List[String] =
+  names |> list.filter((name) => string.starts_with(name, "${disk}.") and string.ends_with(name, READY) and not string.starts_with(name, "${disk}.${r.id}-"))
+
+test "a ready guest is for one disk, one program and one size of memory" {
+  let now = Runner { id: "b1", helper: "/h" }
+  assert_eq(ready_name("/c/a.disk", now, 0, ""), "/c/a.disk.b1-0.ready")
+  let starts = started(Launch { args: ["python3"], env: [], user: "app", workdir: "/srv" }, [("A", "1")])
+  assert_eq(starts, "{\"args\":[\"python3\"],\"user\":\"app\",\"workdir\":\"/srv\",\"env\":[[\"A\",\"1\"]]}")
+  assert_eq(string.len(ready_name("/c/a.disk", now, 0, starts)), string.len("/c/a.disk.b1-0.ready") + 17)
+  let names = ["a.disk", "a.disk.b1-0.ready", "a.disk.b1-0-cc.ready", "a.disk.a0-0.ready", "a.disk.a0-1-dd.ready", "a.disk.tmp-12", "b.disk.a0-0.ready"]
+  assert_eq(outdated(names, "a.disk", now), ["a.disk.a0-0.ready", "a.disk.a0-1-dd.ready"])
+}
+
+local fn built(architecture: String, config: List[(String, Value)]) -> Value =
+  value.object([("architecture", value.string(architecture)), ("config", value.object(config))])
+
+local fn words(all: List[String]) -> Value = value.array(all |> list.map(value.string))
+
+test "an image is started as its entry point and then the line's words, or its own" {
+  let doc = built("arm64", [("Entrypoint", words(["/entry"])), ("Cmd", words(["serve"])), ("Env", words(["A=1", "B=x=y", "broken"])), ("User", value.string("app")), ("WorkingDir", value.string("/srv"))])
+  assert_eq(launch(doc, []), ok(Launch { args: ["/entry", "serve"], env: [image.EnvVar { name: "A", value: "1" }, image.EnvVar { name: "B", value: "x=y" }], user: "app", workdir: "/srv" }))
+  assert_eq(launch(doc, ["sh"])!.args, ["/entry", "sh"])
+  let plain = built("arm64", [("Entrypoint", value.null()), ("Cmd", words(["python3"]))])
+  assert_eq(launch(plain, [])!.args, ["python3"])
+  assert_eq(launch(plain, ["id"])!.args, ["id"])
+  assert(result.is_err(launch(built("arm64", []), [])))
+  assert(result.is_err(launch(built("amd64", [("Cmd", words(["sh"]))]), [])))
+  assert(result.is_err(launch(value.object([]), ["sh"])))
+}
