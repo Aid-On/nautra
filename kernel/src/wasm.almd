@@ -82,7 +82,8 @@ fn section(mut out: Bytes, id: Int, body: Bytes) -> Unit = {
   bytes.append_bytes(out, body)
 }
 
-fn assemble(locals: Int, code: Bytes) -> Bytes = {
+fn assemble(locals: Int, bodies: List[Bytes]) -> Bytes = {
+  let n = list.len(bodies)
   var out = bytes.from_list([0, 97, 115, 109, 1, 0, 0, 0])
   section(out, 1, bytes.from_list([2, 96, 5, 127, 126, 127, 126, 126, 1, 126, 96, 2, 126, 126, 1, 127]))
   var imports = bytes.new()
@@ -97,22 +98,32 @@ fn assemble(locals: Int, code: Bytes) -> Bytes = {
   name(imports, "find")
   bytes.append_bytes(imports, bytes.from_list([0, 1]))
   section(out, 2, imports)
-  section(out, 3, bytes.from_list([1, 0]))
+  var funcs = bytes.new()
+  uleb(funcs, n)
+  for _ in bodies {
+    op(funcs, 0)
+  }
+  section(out, 3, funcs)
   var exports = bytes.new()
-  uleb(exports, 1)
-  name(exports, "run")
-  bytes.append_bytes(exports, bytes.from_list([0, 1]))
+  uleb(exports, n)
+  for (k, _) in list.enumerate(bodies) {
+    name(exports, int.to_string(k))
+    op(exports, 0)
+    uleb(exports, k + 1)
+  }
   section(out, 7, exports)
-  var body = bytes.new()
-  uleb(body, 1)
-  uleb(body, locals)
-  op(body, 126)
-  bytes.append_bytes(body, code)
-  op(body, 11)
   var codes = bytes.new()
-  uleb(codes, 1)
-  uleb(codes, bytes.len(body))
-  bytes.append_bytes(codes, body)
+  uleb(codes, n)
+  for code in bodies {
+    var body = bytes.new()
+    uleb(body, 1)
+    uleb(body, locals)
+    op(body, 126)
+    bytes.append_bytes(body, code)
+    op(body, 11)
+    uleb(codes, bytes.len(body))
+    bytes.append_bytes(codes, body)
+  }
   section(out, 10, codes)
   out
 }

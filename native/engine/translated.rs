@@ -66,35 +66,36 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let Some((base, len)) = block(data, code) else { return Ok(-1i64) };
                 let Some((hbase, hlen)) = block(data, heads) else { return Ok(-1i64) };
                 let wasm = data[base..base + len].to_vec();
-                let starts: Vec<i64> = (0..hlen / 8).filter_map(|k| long(data, hbase + k * 8)).collect();
+                let starts: Vec<(i64, i64)> = (0..hlen / 16).filter_map(|k| Some((long(data, hbase + k * 16)?, long(data, hbase + k * 16 + 8)?))).collect();
                 (wasm, starts)
             };
             let (table, find) = shared(&mut caller)?;
-            let began = std::time::Instant::now();
             let module = Module::new(caller.engine(), &wasm)?;
-            let compiled = began.elapsed();
             let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
             linker.define(&mut caller, "env", "memory", memory)?;
             linker.define(&mut caller, "env", "code", table)?;
             linker.define(&mut caller, "env", "find", find)?;
             let instance = linker.instantiate_async(&mut caller, &module).await?;
-            let run: Entry = instance.get_typed_func(&mut caller, "run")?;
-            if let Some(dir) = std::env::var_os("NAUTRA_TRANSLATED_DUMP") {
-                let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{}.wasm", caller.data().translated.modules.len())), &wasm);
+            let count = module.exports().count();
+            let mut runs = Vec::with_capacity(count);
+            for k in 0..count {
+                runs.push(instance.get_typed_func::<(i32, i64, i32, i64, i64), i64>(&mut caller, &k.to_string())?);
             }
-            if std::env::var_os("NAUTRA_TRANSLATED_TIMING").is_some() {
-                eprintln!("load {} bytes: compile {:?}, total {:?}", wasm.len(), compiled, began.elapsed());
+            let first = caller.data().translated.modules.len() as u64;
+            for run in &runs {
+                table.grow(&mut caller, 1, Ref::Func(Some(*run.func())))?;
             }
-            let slot = table.grow(&mut caller, 1, Ref::Func(Some(*run.func())))?;
-            let state = &mut caller.data_mut().translated;
-            if state.modules.len() as u64 != slot {
+            if table.size(&caller) != first + count as u64 {
                 return Err(Error::msg("the table of translated code is out of step"));
             }
-            state.modules.push(Some(run));
-            for pc in starts {
-                state.entries.insert((space, pc), slot);
+            let state = &mut caller.data_mut().translated;
+            state.modules.extend(runs.into_iter().map(Some));
+            for (pc, k) in starts {
+                if (0..count as i64).contains(&k) {
+                    state.entries.insert((space, pc), first + k as u64);
+                }
             }
-            Ok(slot as i64)
+            Ok(first as i64)
         })
     })?;
     linker.func_wrap_async("nautra_kernel", "enter", |mut caller: Caller<'_, ModuleCtx>, (space, mem, regs, budget): (i64, i32, i32, i64)| {
