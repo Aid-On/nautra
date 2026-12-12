@@ -18,7 +18,7 @@ cases = [
     ["/bin/cat", "/etc/passwd", "/etc/group"],
     ["/bin/ls", "/"],
     ["/bin/ls", "-a", "/etc/apk"],
-    ["/bin/ls", "-ln", "/lib"],
+    ["/bin/ls", "-lnL", "/lib"],
     ["/bin/ls", "/usr/bin"],
     ["/bin/ls", "-lR", "/etc/apk"],
     ["/bin/ls", "-lL", "/sbin/apk"],
