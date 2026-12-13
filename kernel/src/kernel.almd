@@ -131,6 +131,11 @@ fn set_fd(p: Proc, fd: Int, o: Open) -> Proc = {
   { ...counted, files: map.set(counted.files, fd, o) }
 }
 
+fn reads_stdin(p: Proc, fd: Int) -> Bool = match map.get(p.files, fd) {
+  some(o) => o.kind == stdin_kind(),
+  none => false,
+}
+
 fn drop_fd(p: Proc, fd: Int) -> Proc = match map.get(p.files, fd) {
   none => p,
   some(o) => {

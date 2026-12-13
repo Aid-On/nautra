@@ -35,7 +35,7 @@ fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
     vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
   })
 
-type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int, user: String, workdir: String }
+type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int, user: String, workdir: String, later: List[(String, String)], keep_to: String, resume: String }
 
 type Who = { uid: Int, gid: Int, home: String }
 
@@ -112,10 +112,12 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   let rest = list.drop(args, 2)
   match flag {
     "--layer" => setup(rest, { ...c, tree: layer(c.tree, value)! }),
-    "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
+    "--file" => setup(rest, { ...c, later: c.later + [("file", value)] }),
+    "--keep" => setup(rest, { ...c, keep_to: value }),
+    "--resume" => setup(rest, { ...c, resume: value }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
     "--user" => setup(rest, { ...c, user: value }),
-    "--mount" => setup(rest, { ...c, tree: mounted(c.tree, value)! }),
+    "--mount" => setup(rest, { ...c, later: c.later + [("mount", value)] }),
     "--workdir" => setup(rest, { ...c, workdir: value }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
     "--name" => {
@@ -135,10 +137,39 @@ fn searched(t: vfs.Tree, envs: List[String], program: String) -> String =
     found ?? program
   }
 
+effect fn overlaid(t: vfs.Tree, later: List[(String, String)], pem: Bytes) -> Result[vfs.Tree, String] = {
+  var tree = t
+  for (kind, value) in later {
+    tree = if kind == "file" then place(tree, value)! else mounted(tree, value)!
+  }
+  ok(if bytes.len(pem) > 0 then trusted(tree, pem) else tree)
+}
+
+effect fn ended(started: Result[Int, String]) -> Unit = match started {
+  ok(code) => {
+    if code >= 126 then {
+      let _ = host_exit(code)
+    }
+    process.exit(code)
+  },
+  err(e) => {
+    io.eprint("nautra: ${e}\n")
+    let _ = host_exit(127)
+    process.exit(1)
+  },
+}
+
 effect fn main() -> Unit = {
-  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "" })!
+  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "", later: [], keep_to: "", resume: "" })!
   let pem = if net.enabled() then net.trust() else bytes.new()
-  let c = if bytes.len(pem) > 0 then { ...given, tree: trusted(given.tree, pem) } else given
+  if given.resume != "" then {
+    let begin = match sched.restored_start(fs.read_bytes(given.resume)!, given.tree) {
+      err(e) => err(e),
+      ok(s) => ok(sched.with_tree(s, overlaid(s.p.tree, given.later, pem)!)),
+    }
+    ended(sched.run_from(begin, ""))!
+  }
+  let c = { ...given, tree: overlaid(given.tree, given.later, pem)! }
   match c.command {
     [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {
@@ -150,23 +181,11 @@ effect fn main() -> Unit = {
       let base = ["/proc", "/dev", "/tmp"] |> list.fold(c.tree, (t, dir) => vfs.create(t, dir, vfs.directory(), 493, "", 0) ?? t)
       let cwd = if c.workdir == "" then "/" else c.workdir
       let tree = made_dirs(base, cwd)
-      let started = match who(tree, if c.user == "" then "0" else c.user) {
+      let begin = match who(tree, if c.user == "" then "0" else c.user) {
         err(e) => err(e),
-        ok(person) => sched.run_as(tree, searched(tree, envs, program), shown, envs, c.memory, person.uid, person.gid, cwd),
+        ok(person) => sched.begun_start(tree, searched(tree, envs, program), shown, envs, c.memory, person.uid, person.gid, cwd),
       }
-      match started {
-        ok(code) => {
-          if code >= 126 then {
-            let _ = host_exit(code)
-          }
-          process.exit(code)
-        },
-        err(e) => {
-          io.eprint("nautra: ${e}\n")
-          let _ = host_exit(127)
-          process.exit(1)
-        },
-      }
+      ended(sched.run_from(begin, c.keep_to))!
     },
   }
 }

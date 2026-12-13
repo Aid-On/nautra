@@ -1,5 +1,6 @@
 import self.cpu
 import self.jit
+import self.keep
 import self.kernel
 import self.vfs
 import datetime
@@ -9,6 +10,90 @@ import io
 import random
 
 type Task = { proc: kernel.Proc, mem: Bytes, regs: Bytes, state: Int, code: Int, lender: Int }
+
+type Start = { m: Bytes, regs: Bytes, p: kernel.Proc, tasks: Map[Int, Task], cur: Int, lender: Int, next_pid: Int, next_space: Int }
+
+fn kept_mark() -> String = "nautra-kept-1"
+
+fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int) -> Result[Start, String] =
+  match vfs.resolve(tree, cwd, path, true) {
+    err(e) => err("${path}: not found (${e})"),
+    ok(real) => {
+      let node = vfs.node(tree, real) ?? vfs.root_node()
+      let (file, given) = match kernel.scripted(tree, vfs.contents(tree, node), path, args) {
+        ok(both) => both,
+        err(_) => (vfs.contents(tree, node), args),
+      }
+      var m = bytes.zeros(memory)
+      let img = kernel.load_program(m, tree, file)
+      guard img.problem == "" else err(img.problem)
+      let seed16 = random.bytes(16)
+      var regs = cpu.fresh()
+      let sp = kernel.prepare_stack(m, img, given, envs, path, seed16)
+      cpu.set_xs(regs, 31, sp)
+      cpu.set_pc(regs, img.entry)
+      let start = kernel.page(img.end)
+      let p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, cwd: cwd }
+      ok({ m: m, regs: regs, p: p, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
+    },
+  }
+
+fn kept_state(s: Start) -> Bytes = {
+  var b = bytes.new()
+  keep.put_text(b, kept_mark())
+  for v in [s.cur, s.lender, s.next_pid, s.next_space] {
+    keep.put_int(b, v)
+  }
+  keep.put_tree(b, s.p.tree)
+  keep.put_proc(b, s.p)
+  keep.put_memory(b, s.m)
+  keep.put_data(b, s.regs)
+  keep.put_int(b, map.len(s.tasks))
+  for k in map.keys(s.tasks) {
+    let t = map.get(s.tasks, k) ?? nobody()
+    keep.put_int(b, k)
+    keep.put_proc(b, t.proc)
+    keep.put_memory(b, t.mem)
+    keep.put_data(b, t.regs)
+    for v in [t.state, t.code, t.lender] {
+      keep.put_int(b, v)
+    }
+  }
+  b
+}
+
+fn restored(data: Bytes, base: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
+  let (mark, r0) = keep.text_at(keep.reader(data))
+  guard mark == kept_mark() else err("the kept guest is not one this kernel made")
+  let (cur, r1) = keep.int_at(r0)
+  let (lender, r2) = keep.int_at(r1)
+  let (next_pid, r3) = keep.int_at(r2)
+  let (next_space, r4) = keep.int_at(r3)
+  let (tree, r5) = keep.tree_at(r4, base)!
+  let (p, r6) = keep.proc_at(r5, tree, translating, threshold)
+  let (m, r7) = keep.memory_at(r6)
+  let (regs, r8) = keep.data_at(r7)
+  let (count, r9) = keep.int_at(r8)
+  var at = r9
+  var tasks: Map[Int, Task] = map.new()
+  for _ in 0..<count {
+    let (k, a1) = keep.int_at(at)
+    let (proc, a2) = keep.proc_at(a1, tree, translating, threshold)
+    let (mem, a3) = keep.memory_at(a2)
+    let (task_regs, a4) = keep.data_at(a3)
+    let (state, a5) = keep.int_at(a4)
+    let (code, a6) = keep.int_at(a5)
+    let (task_lender, a7) = keep.int_at(a6)
+    tasks = map.set(tasks, k, { proc: proc, mem: mem, regs: task_regs, state: state, code: code, lender: task_lender })
+    at = a7
+  }
+  ok({ m: m, regs: regs, p: p, tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
+}
+
+fn waits_for_input(p: kernel.Proc, regs: Bytes) -> Bool = {
+  let nr = cpu.x(regs, 8)
+  (nr == 63 or nr == 65) and kernel.reads_stdin(p, cpu.x(regs, 0))
+}
 
 fn ready() -> Int = 0
 fn waiting() -> Int = 1
@@ -110,33 +195,38 @@ effect fn say(text: String) -> Unit = io.write(io.stderr()!, bytes.from_string("
 effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] =
   run_as(tree, path, args, envs, memory, 0, 0, "/")
 
-effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Int, String] = {
-  match vfs.resolve(tree, cwd, path, true) {
-    err(e) => err("${path}: not found (${e})"),
-    ok(real) => {
-      let node = vfs.node(tree, real) ?? vfs.root_node()
-      let (file, given) = match kernel.scripted(tree, vfs.contents(tree, node), path, args) {
-        ok(both) => both,
-        err(_) => (vfs.contents(tree, node), args),
-      }
-      var m = bytes.zeros(memory)
-      let img = kernel.load_program(m, tree, file)
-      guard img.problem == "" else err(img.problem)
-      let seed16 = random.bytes(16)
-      var regs = cpu.fresh()
-      let sp = kernel.prepare_stack(m, img, given, envs, path, seed16)
-      cpu.set_xs(regs, 31, sp)
-      cpu.set_pc(regs, img.entry)
-      let start = kernel.page(img.end)
-      let translating = env.get("NAUTRA_KERNEL_JIT") != some("off")
-      let counting = env.get("NAUTRA_KERNEL_STATS") != none
-      let threshold = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
-      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, cwd: cwd }
-      var tasks: Map[Int, Task] = map.new()
-      var cur = 1
-      var lender = 0
-      var next_pid = 2
-      var next_space = 2
+effect fn translating() -> Bool = env.get("NAUTRA_KERNEL_JIT") != some("off")
+
+effect fn threshold() -> Int = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
+
+effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Int, String] =
+  run_from(begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!), "")
+
+effect fn restored_start(data: Bytes, base: vfs.Tree) -> Result[Start, String] =
+  restored(data, base, translating()!, threshold()!)
+
+effect fn begun_start(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Start, String] =
+  begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!)
+
+fn with_tree(s: Start, tree: vfs.Tree) -> Start = {
+  ...s,
+  p: { ...s.p, tree: tree },
+  tasks: s.tasks |> map.map((t) => { ...t, proc: { ...t.proc, tree: tree } }),
+}
+
+effect fn run_from(begin: Result[Start, String], keep_to: String) -> Result[Int, String] = {
+  let counting = env.get("NAUTRA_KERNEL_STATS") != none
+  match begin {
+    err(e) => err(e),
+    ok(s) => {
+      var m = s.m
+      var regs = s.regs
+      var p = s.p
+      var tasks = s.tasks
+      var cur = s.cur
+      var lender = s.lender
+      var next_pid = s.next_pid
+      var next_space = s.next_space
       var result: Option[Int] = none
       var quiet = 0
       let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
@@ -180,7 +270,13 @@ effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[St
         if p.status == none then {
           p = { ...p, code: jit.burst(m, regs, 200000, p.code) }
           let why = cpu.stop(regs)
-          if why == cpu.system_call() then {
+          if why == cpu.system_call() and keep_to != "" and waits_for_input(p, regs) then {
+            cpu.set_pc(regs, cpu.pc(regs) - 4)
+            cpu.resume(regs)
+            fs.write_bytes(keep_to, kept_state({ m: m, regs: regs, p: p, tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space }))!
+            result = some(0)
+          }
+          else if why == cpu.system_call() then {
             let nr = cpu.x(regs, 8)
             let a0 = cpu.x(regs, 0)
             let a1 = cpu.x(regs, 1)

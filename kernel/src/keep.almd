@@ -1,0 +1,302 @@
+import self.jit
+import self.kernel
+import self.vfs
+
+type Reader = { data: Bytes, at: Int }
+
+fn reader(data: Bytes) -> Reader = { data: data, at: 0 }
+
+fn put_int(mut b: Bytes, v: Int) -> Unit = bytes.append_i64_le(b, v)
+
+fn put_text(mut b: Bytes, s: String) -> Unit = {
+  let d = bytes.from_string(s)
+  put_int(b, bytes.len(d))
+  bytes.append_bytes(b, d)
+}
+
+fn put_data(mut b: Bytes, d: Bytes) -> Unit = {
+  put_int(b, bytes.len(d))
+  bytes.append_bytes(b, d)
+}
+
+fn page() -> Int = 4096
+
+fn put_memory(mut b: Bytes, m: Bytes) -> Unit = {
+  put_int(b, bytes.len(m))
+  let zero = bytes.zeros(page())
+  for k in 0..<(bytes.len(m) / page()) {
+    let chunk = bytes.slice(m, k * page(), k * page() + page())
+    if chunk != zero then {
+      put_int(b, k * page())
+      bytes.append_bytes(b, chunk)
+    }
+  }
+  put_int(b, -1)
+}
+
+fn int_at(r: Reader) -> (Int, Reader) = (bytes.get_i64_le(r.data, r.at) ?? 0, { ...r, at: r.at + 8 })
+
+fn text_at(r: Reader) -> (String, Reader) = {
+  let (n, after) = int_at(r)
+  (bytes.to_string_lossy(bytes.slice(after.data, after.at, after.at + n)), { ...after, at: after.at + n })
+}
+
+fn data_at(r: Reader) -> (Bytes, Reader) = {
+  let (n, after) = int_at(r)
+  (bytes.slice(after.data, after.at, after.at + n), { ...after, at: after.at + n })
+}
+
+fn memory_at(r: Reader) -> (Bytes, Reader) = {
+  let (size, first) = int_at(r)
+  var m = bytes.zeros(size)
+  var at = first
+  var going = true
+  while going {
+    let (where, next) = int_at(at)
+    if where < 0 then {
+      at = next
+      going = false
+    } else {
+      bytes.copy_from(m, next.data, where, next.at, page())
+      at = { ...next, at: next.at + page() }
+    }
+  }
+  (m, at)
+}
+
+fn put_tree(mut b: Bytes, t: vfs.Tree) -> Unit = {
+  put_int(b, list.len(t.layers))
+  put_int(b, map.len(t.nodes))
+  for path in map.keys(t.nodes) {
+    let n = map.get(t.nodes, path) ?? vfs.root_node()
+    put_text(b, path)
+    for v in [n.kind, n.mode, n.uid, n.gid, n.size, n.mtime] {
+      put_int(b, v)
+    }
+    put_text(b, n.link)
+    for v in [n.layer, n.at, n.ino] {
+      put_int(b, v)
+    }
+  }
+  put_int(b, map.len(t.children))
+  for path in map.keys(t.children) {
+    let kids = map.get(t.children, path) ?? []
+    put_text(b, path)
+    put_int(b, list.len(kids))
+    for kid in kids {
+      put_text(b, kid)
+    }
+  }
+  put_int(b, map.len(t.written))
+  for id in map.keys(t.written) {
+    put_int(b, id)
+    put_data(b, map.get(t.written, id) ?? bytes.new())
+  }
+  put_int(b, t.next_id)
+}
+
+fn tree_at(r: Reader, base: vfs.Tree) -> Result[(vfs.Tree, Reader), String] = {
+  let (layers, first) = int_at(r)
+  guard layers == list.len(base.layers) else err("the kept guest was made from ${layers} layers, and this run has ${list.len(base.layers)}")
+  var at = first
+  let (count, after_count) = int_at(at)
+  at = after_count
+  var nodes: Map[String, vfs.Node] = map.new()
+  for _ in 0..<count {
+    let (path, a1) = text_at(at)
+    let (kind, a2) = int_at(a1)
+    let (mode, a3) = int_at(a2)
+    let (uid, a4) = int_at(a3)
+    let (gid, a5) = int_at(a4)
+    let (size, a6) = int_at(a5)
+    let (mtime, a7) = int_at(a6)
+    let (link, a8) = text_at(a7)
+    let (layer, a9) = int_at(a8)
+    let (offset, a10) = int_at(a9)
+    let (ino, a11) = int_at(a10)
+    nodes = map.set(nodes, path, { kind: kind, mode: mode, uid: uid, gid: gid, size: size, mtime: mtime, link: link, layer: layer, at: offset, ino: ino })
+    at = a11
+  }
+  let (dirs, after_dirs) = int_at(at)
+  at = after_dirs
+  var children: Map[String, List[String]] = map.new()
+  for _ in 0..<dirs {
+    let (path, a1) = text_at(at)
+    let (n, a2) = int_at(a1)
+    at = a2
+    var kids: List[String] = []
+    for _ in 0..<n {
+      let (kid, a3) = text_at(at)
+      kids = kids + [kid]
+      at = a3
+    }
+    children = map.set(children, path, kids)
+  }
+  let (files, after_files) = int_at(at)
+  at = after_files
+  var written: Map[Int, Bytes] = map.new()
+  for _ in 0..<files {
+    let (id, a1) = int_at(at)
+    let (data, a2) = data_at(a1)
+    written = map.set(written, id, data)
+    at = a2
+  }
+  let (next_id, last) = int_at(at)
+  ok(({ ...base, nodes: nodes, children: children, written: written, next_id: next_id, mounts: [] }, last))
+}
+
+fn put_proc(mut b: Bytes, p: kernel.Proc) -> Unit = {
+  put_int(b, map.len(p.files))
+  for fd in map.keys(p.files) {
+    let o = map.get(p.files, fd) ?? { path: "", at: 0, kind: 0, flags: 0 }
+    put_int(b, fd)
+    put_text(b, o.path)
+    for v in [o.at, o.kind, o.flags] {
+      put_int(b, v)
+    }
+  }
+  for v in [p.brk, p.floor, p.top] {
+    put_int(b, v)
+  }
+  put_text(b, p.cwd)
+  put_text(b, p.exe)
+  put_int(b, p.status ?? -1)
+  put_int(b, map.len(p.missing))
+  for k in map.keys(p.missing) {
+    put_int(b, k)
+    put_int(b, map.get(p.missing, k) ?? 0)
+  }
+  for v in [p.pid, p.ppid, p.pgid, p.sid, p.wants] {
+    put_int(b, v)
+  }
+  put_int(b, map.len(p.handlers))
+  for k in map.keys(p.handlers) {
+    let a = map.get(p.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
+    for v in [k, a.handler, a.flags, a.restorer, a.mask] {
+      put_int(b, v)
+    }
+  }
+  for v in [p.mask, p.pending] {
+    put_int(b, v)
+  }
+  put_int(b, map.len(p.pipes))
+  for k in map.keys(p.pipes) {
+    put_int(b, k)
+    put_data(b, map.get(p.pipes, k) ?? bytes.new())
+  }
+  put_int(b, map.len(p.refs))
+  for k in map.keys(p.refs) {
+    let (one, two) = map.get(p.refs, k) ?? (0, 0)
+    for v in [k, one, two] {
+      put_int(b, v)
+    }
+  }
+  for v in [p.next_pipe, p.restore_mask, p.umask, p.waiting_in, p.code.space, p.uid, p.gid] {
+    put_int(b, v)
+  }
+}
+
+fn proc_at(r: Reader, tree: vfs.Tree, translating: Bool, threshold: Int) -> (kernel.Proc, Reader) = {
+  var at = r
+  let (open, a0) = int_at(at)
+  at = a0
+  var files: Map[Int, kernel.Open] = map.new()
+  for _ in 0..<open {
+    let (fd, a1) = int_at(at)
+    let (path, a2) = text_at(a1)
+    let (offset, a3) = int_at(a2)
+    let (kind, a4) = int_at(a3)
+    let (flags, a5) = int_at(a4)
+    files = map.set(files, fd, { path: path, at: offset, kind: kind, flags: flags })
+    at = a5
+  }
+  let (brk, b1) = int_at(at)
+  let (floor, b2) = int_at(b1)
+  let (top, b3) = int_at(b2)
+  let (cwd, b4) = text_at(b3)
+  let (exe, b5) = text_at(b4)
+  let (status, b6) = int_at(b5)
+  let (missing_count, b7) = int_at(b6)
+  at = b7
+  var missing: Map[Int, Int] = map.new()
+  for _ in 0..<missing_count {
+    let (k, c1) = int_at(at)
+    let (v, c2) = int_at(c1)
+    missing = map.set(missing, k, v)
+    at = c2
+  }
+  let (pid, d1) = int_at(at)
+  let (ppid, d2) = int_at(d1)
+  let (pgid, d3) = int_at(d2)
+  let (sid, d4) = int_at(d3)
+  let (wants, d5) = int_at(d4)
+  let (handler_count, d6) = int_at(d5)
+  at = d6
+  var handlers: Map[Int, kernel.Action] = map.new()
+  for _ in 0..<handler_count {
+    let (k, e1) = int_at(at)
+    let (handler, e2) = int_at(e1)
+    let (flags, e3) = int_at(e2)
+    let (restorer, e4) = int_at(e3)
+    let (mask, e5) = int_at(e4)
+    handlers = map.set(handlers, k, { handler: handler, flags: flags, restorer: restorer, mask: mask })
+    at = e5
+  }
+  let (mask, f1) = int_at(at)
+  let (pending, f2) = int_at(f1)
+  let (pipe_count, f3) = int_at(f2)
+  at = f3
+  var pipes: Map[Int, Bytes] = map.new()
+  for _ in 0..<pipe_count {
+    let (k, g1) = int_at(at)
+    let (data, g2) = data_at(g1)
+    pipes = map.set(pipes, k, data)
+    at = g2
+  }
+  let (ref_count, h1) = int_at(at)
+  at = h1
+  var refs: Map[Int, (Int, Int)] = map.new()
+  for _ in 0..<ref_count {
+    let (k, i1) = int_at(at)
+    let (one, i2) = int_at(i1)
+    let (two, i3) = int_at(i2)
+    refs = map.set(refs, k, (one, two))
+    at = i3
+  }
+  let (next_pipe, j1) = int_at(at)
+  let (restore_mask, j2) = int_at(j1)
+  let (umask, j3) = int_at(j2)
+  let (waiting_in, j4) = int_at(j3)
+  let (space, j5) = int_at(j4)
+  let (uid, j6) = int_at(j5)
+  let (gid, j7) = int_at(j6)
+  let p = {
+    ...kernel.fresh_proc(tree, exe, brk, top),
+    files: files,
+    brk: brk,
+    floor: floor,
+    top: top,
+    cwd: cwd,
+    exe: exe,
+    status: if status < 0 then none else some(status),
+    missing: missing,
+    pid: pid,
+    ppid: ppid,
+    pgid: pgid,
+    sid: sid,
+    wants: wants,
+    handlers: handlers,
+    mask: mask,
+    pending: pending,
+    pipes: pipes,
+    refs: refs,
+    next_pipe: next_pipe,
+    restore_mask: restore_mask,
+    umask: umask,
+    waiting_in: waiting_in,
+    code: jit.fresh(if translating then space else 0, threshold),
+    uid: uid,
+    gid: gid,
+  }
+  (p, j7)
+}
