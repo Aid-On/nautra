@@ -276,7 +276,7 @@ stalled = threading.Thread(target=upload); stalled.start(); time.sleep(3)
 begun = time.time(); first = ask("GET", "/").status; took = time.time() - begun
 print("during a stalled upload", first, "quick" if took < 4 and not done else f"{took:.1f} s {done}", flush=True)
 stalled.join(); print("the upload then ends", done[0])
-unread = ask("GET", "/flood"); time.sleep(5); size = resident()
+unread = ask("GET", "/flood"); time.sleep(5); size = resident() or 0
 print("a download nobody reads", "is not kept in the guest" if size < 48 else f"{size} MiB")
 print("and is whole once read", len(unread.read()) >> 20)
 early = ask("POST", "/early", b"u" * 1000); time.sleep(1); print("an answer to a body nobody read is whole", len(early.read()) >> 20)

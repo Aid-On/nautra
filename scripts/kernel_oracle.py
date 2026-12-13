@@ -7,21 +7,17 @@ import argparse
 parser = argparse.ArgumentParser()
 parser.add_argument("nautra")
 parser.add_argument("kernel")
-parser.add_argument("--record", default="")
-parser.add_argument("--expected", default="")
+parser.add_argument("--expected", default=str(pathlib.Path(__file__).resolve().parent.parent / "kernel/check/oracle-expected.json"))
 given = parser.parse_args()
 nautra = pathlib.Path(given.nautra).resolve()
 kernel = pathlib.Path(given.kernel).resolve()
-answers = json.loads(pathlib.Path(given.expected).read_text()) if given.expected else {}
-recorded = {}
+answers = json.loads(pathlib.Path(given.expected).read_text())
 work = pathlib.Path(tempfile.mkdtemp())
 image = "docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 python_image = "docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d"
 busybox_apk = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-static-1.37.0-r21.apk"
 busybox_sha256 = "0abd6363fa000084690b08e3df5500c3ea890a641d6807666c06ad2b0fa60541"
 env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
-if (HERE.parent / "target/linux/nautra-guest").is_file():
-    env["NAUTRA_LINUX_HELPER"] = str(HERE.parent / "target/linux")
 
 cases = [
     ["/bin/echo", "hello", "from", "nautra"],
@@ -91,12 +87,8 @@ python_cases = [["/usr/local/bin/python3", "-c", line] for line in python_lines]
 
 
 def unkernel(image, home, args):
-    if given.expected:
-        kept = answers.get(image, {}).get(json.dumps(args))
-        return (kept[0], kept[1]) if kept else (-2, "no answer was recorded")
-    done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home), "NAUTRA_LINUX_RUNNER": "helper"}, capture_output=True, text=True, timeout=600)
-    recorded.setdefault(image, {})[json.dumps(args)] = [done.returncode, done.stdout]
-    return done.returncode, done.stdout
+    kept = answers.get(image, {}).get(json.dumps(args))
+    return (kept[0], kept[1]) if kept else (-2, "no answer was recorded")
 
 
 def layers(home):
@@ -151,6 +143,4 @@ for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybo
             print(f"     nautra:   {(done.returncode, done.stdout)!r}")
             print(f"     stderr:   {done.stderr[-600:]!r}")
 print(f"{total - failed} of {total} agree")
-if given.record:
-    pathlib.Path(given.record).write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
 sys.exit(1 if failed else 0)

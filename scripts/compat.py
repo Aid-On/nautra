@@ -29,37 +29,30 @@ parser = argparse.ArgumentParser()
 parser.add_argument("nautra")
 parser.add_argument("--floor", default="")
 parser.add_argument("--only", default="")
-parser.add_argument("--record", default="")
-parser.add_argument("--expected", default="")
+parser.add_argument("--expected", default=str(pathlib.Path(__file__).resolve().parent.parent / "kernel/check/compat-expected.json"))
 args = parser.parse_args()
 nautra = pathlib.Path(args.nautra).resolve()
 home = pathlib.Path(os.environ.get("COMPAT_HOME") or tempfile.mkdtemp())
 base = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home)}
-for name in ["NAUTRA_LINUX_HELPER", "NAUTRA_KERNEL_WASM"]:
+for name in ["NAUTRA_KERNEL_WASM"]:
     if os.environ.get(name):
         base[name] = os.environ[name]
 
 
-def run(route, image, command):
-    env = {**base, **({"NAUTRA_LINUX_RUNNER": "helper"} if route == "helper" else {})}
+def run(image, command):
     try:
-        done = subprocess.run([str(nautra), "run", "--linux", "-q", image, *command], env=env, capture_output=True, text=True, timeout=int(os.environ.get("COMPAT_TIMEOUT") or 600))
+        done = subprocess.run([str(nautra), "run", "--linux", "-q", image, *command], env=base, capture_output=True, text=True, timeout=int(os.environ.get("COMPAT_TIMEOUT") or 600))
         return done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired:
         return -1, "", "timed out"
 
 
-answers = json.loads(pathlib.Path(args.expected).read_text()) if args.expected else {}
-recorded = {}
+answers = json.loads(pathlib.Path(args.expected).read_text())
 
 
 def reference(image, command):
-    if args.expected:
-        kept = answers.get(image, {}).get(json.dumps(command))
-        return (kept[0], kept[1], "") if kept else (-2, "", "no answer was recorded")
-    got = run("helper", image, command)
-    recorded.setdefault(image, {})[json.dumps(command)] = [got[0], got[1]]
-    return got
+    kept = answers.get(image, {}).get(json.dumps(command))
+    return (kept[0], kept[1], "") if kept else (-2, "", "no answer was recorded")
 
 
 agree = total = 0
@@ -67,7 +60,7 @@ rows = []
 for image, own in images.items():
     if args.only and args.only not in image:
         continue
-    pulled = run("kernel", image, ["true"])
+    pulled = run(image, ["true"])
     if pulled[0] != 0 and "not found" in pulled[2] and "true" not in pulled[2]:
         print(f"skip {image}: {pulled[2].strip()[-200:]}", flush=True)
         continue
@@ -78,7 +71,7 @@ for image, own in images.items():
         began = time.time()
         expected = reference(image, command)
         middle = time.time()
-        got = run("kernel", image, command)
+        got = run(image, command)
         ended = time.time()
         same = expected[:2] == got[:2]
         here += same
@@ -94,8 +87,6 @@ print()
 for image, here, count in rows:
     print(f"{here:3}/{count:<3} {image}")
 print(f"{agree} of {total} agree")
-if args.record:
-    pathlib.Path(args.record).write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
 if args.floor:
     floor = int(pathlib.Path(args.floor).read_text().split()[0])
     if agree < floor:

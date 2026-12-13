@@ -138,10 +138,11 @@ pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
 
 ## 8. Where it stands (2026-12-13)
 
-Steps 1 to 3 are done, and `--linux` runs every image on nautra's kernel
-that ADR-0010's path could run, network and secrets included: a run with
-`NAUTRA_LINUX_RUNNER=helper` is the only one left on that path, until it is
-removed. The kernel takes the image's user and working directory and holds a
+Steps 1 to 3 are done, and `--linux` runs every image on nautra's kernel,
+network and secrets included. ADR-0010's path, its helper and the
+`nautra_linux` dependency are removed, so a nautra binary carries no code of
+another kernel. What that path answered for the compared commands is kept in
+`kernel/check/*-expected.json`, and the comparisons now read it. The kernel takes the image's user and working directory and holds a
 user other than root to the file modes. A directory given with `-v` is read
 into the kernel's files when the run starts, and each change the program makes
 under it is written back through the engine's own mount, so `:ro` and

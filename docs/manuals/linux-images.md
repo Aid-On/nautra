@@ -8,27 +8,18 @@ no hypervisor, no root and no daemon:
 nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)'
 ```
 
-The image runs on a Linux kernel compiled to WebAssembly
-([unkernel](https://github.com/pithings/unkernel)), which nautra boots in a
-process of its own. It is for what
-exists only for Linux: its processor is emulated, so work that computes is
-many times slower than in a Wasm workload. Where there is a Wasm build, run
-that.
+The image runs on nautra's own kernel ([ADR-0013](../adr/0013-nautra-is-the-kernel.md)),
+a WebAssembly module carried in the nautra binary. It answers the program's
+system calls itself, and translates the program's arm64 code to WebAssembly
+as it runs. It is for what exists only for Linux: where there is a Wasm
+build, run that.
 
 ## The first run
 
-The first `--linux` run fetches what it needs, and each is used only while it
-is, byte for byte, the file nautra names:
-
-| What | From | Size |
-|---|---|---|
-| `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
-| the kernel | its npm package, through jsDelivr, checked against the digest nautra names | |
-
-The image is then pulled and unpacked into a disk, and a guest is booted with
-it and kept, once: some seconds for `python:3.13-alpine`, and minutes for an
-image of 400 MB. Later runs go on from that guest, and start in about a tenth
-of a second on an Apple M4 Pro. `nautra builder prune` removes both.
+Nothing is fetched besides the image. Its layers are unpacked once and kept
+by their digests, and the code a run translates is kept for the runs after
+it, so the first run of an image is slower than the ones after.
+`nautra builder prune` removes both.
 
 Nautra runs the `linux/arm64` image on every machine. The machine itself is
 Linux on x86-64 or arm64, or a Mac with Apple silicon.
@@ -53,7 +44,10 @@ nautra run --linux \
   with a certificate made for this run, whose authority it adds to the
   image's trust store.
 - **Files.** What a run writes to the image is gone when it ends. A
-  directory given with `-v` is this machine's.
+  directory given with `-v` is read when the run starts, and each change the
+  program makes under it is written back to this machine; `:ro` and `:staged`
+  mean what they do for a Wasm workload. A change made on this machine while
+  the program runs is not seen by it.
 - **The image's own settings**: its entry point, command, user, working
   directory and environment are used.
 
@@ -81,8 +75,7 @@ Each call is a guest of its own, started fresh and gone when it ends. It has
 the grants written under it and nothing of the agent's: this one reaches no
 host, sees no directory, and has neither the agent's key nor its
 placeholder. The image is pulled and unpacked before the agent starts. Each
-call takes the memory of a guest, 512 MiB at most unless `memory` says
-otherwise.
+call takes the memory of a guest, 256 MiB unless `memory` says otherwise.
 
 ## A program that is started beforehand
 
@@ -118,18 +111,10 @@ does not is run as it would be without `warm`, and nautra says so.
 - A program that pins a certificate, or carries its own trust store, cannot
   connect.
 - `-p`, `--record` and `--fuel` are refused.
-- A mounted directory with more than 65,536 entries cannot be listed. Those
-  inside it are counted by themselves.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.
 
-## Without access to GitHub
-
-`NAUTRA_LINUX_PARTS` names another place to fetch `nautra-guest` from, by
-the same name; what it must be does not change. `NAUTRA_LINUX_HELPER` (a
-directory that holds `nautra-guest`) names your own, which is not checked.
-
 ## See also
 
-- [ADR-0010](../adr/0010-a-linux-image.md): how it works, and why this way
+- [ADR-0013](../adr/0013-nautra-is-the-kernel.md): how it works, and why this way
 - [Secrets](secrets.md), [Networking](networking.md)
