@@ -40,8 +40,11 @@ jobs:
       - name: Every answer right, and no more memory in the last half
         run: python3 scripts/soak.py target/nautra ${{ matrix.what }} --minutes "$MINUTES" --report target/soak.json
       - name: A server that leaks has to fail
-        if: matrix.what == 'python'
-        run: "! python3 scripts/soak.py target/nautra python --minutes 6 --leak"
+        if: always() && matrix.what == 'python'
+        run: |
+          if python3 scripts/soak.py target/nautra python --minutes 6 --leak > target/leak.txt; then cat target/leak.txt; exit 1; fi
+          cat target/leak.txt
+          grep -q "memory grew" target/leak.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
