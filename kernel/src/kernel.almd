@@ -1242,7 +1242,8 @@ fn epoll_entries(p: Proc, id: Int) -> List[(Int, Int, Int)] = {
 
 fn epoll_stored(p: Proc, id: Int, entries: List[(Int, Int, Int)]) -> Proc = {
   var raw = bytes.zeros(list.len(entries) * 16)
-  for (k, (fd, events, data)) in list.enumerate(entries) {
+  for (k, entry) in list.enumerate(entries) {
+    let (fd, events, data) = entry
     bytes.put_u32_le(raw, k * 16, int.band(fd, 4294967295))
     bytes.put_u32_le(raw, k * 16 + 4, events)
     bytes.put_i64_le(raw, k * 16 + 8, data)
@@ -1295,7 +1296,8 @@ effect fn epoll_wait(mut m: Bytes, p: Proc, epfd: Int, at: Int, most: Int, timeo
       else {
         let shown = list.take(found, most)
         var out = bytes.zeros(list.len(shown) * 16)
-        for (k, (r, data)) in list.enumerate(shown) {
+        for (k, item) in list.enumerate(shown) {
+          let (r, data) = item
           bytes.put_u32_le(out, k * 16, r)
           bytes.put_i64_le(out, k * 16 + 8, data)
         }
