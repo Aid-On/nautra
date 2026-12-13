@@ -18,13 +18,17 @@ fn state(nums: List[Int], at: Int) -> Bytes = {
     some(sp) => cpu.set_xs(regs, 31, sp),
     none => (),
   }
+  match list.get(nums, 98) {
+    some(reserved) => cpu.put(regs, cpu.at_reserved(), reserved),
+    none => (),
+  }
   cpu.set_pc(regs, at)
   regs
 }
 
 fn shown(regs: Bytes) -> List[Int] =
   (list.range(0, 31) |> list.map((k) => cpu.x(regs, k)))
-    + [cpu.flags(regs), cpu.pc(regs), cpu.stop(regs), cpu.xs(regs, 31)]
+    + [cpu.flags(regs), cpu.pc(regs), cpu.stop(regs), cpu.xs(regs, 31), cpu.word(regs, cpu.at_reserved())]
     + (list.range(0, 64) |> list.map((k) => bytes.get_i64_le(regs, cpu.at_v() + k * 8) ?? 0))
 
 fn label(k: Int) -> String =
@@ -33,7 +37,8 @@ fn label(k: Int) -> String =
   else if k == 32 then "pc"
   else if k == 33 then "stop"
   else if k == 34 then "sp"
-  else "v${(k - 35) / 2}.${if (k - 35) % 2 == 0 then "lo" else "hi"}"
+  else if k == 35 then "reserved"
+  else "v${(k - 36) / 2}.${if (k - 36) % 2 == 0 then "lo" else "hi"}"
 
 fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
   var m = bytes.zeros(131072)
@@ -61,6 +66,8 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
   for (k, nums) in list.enumerate(lines) {
     var expected = state(nums, spot(k))
     var got = state(nums, spot(k))
+    bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
+    bytes.put_u32_le(theirs, spot(k), list.get(nums, 0) ?? 0)
     cpu.step(m, expected)
     let ran = if base < 0 then 0 else jit.enter(space, theirs, got, cache, 1)
     if ran == 0 then cpu.step(theirs, got)

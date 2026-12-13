@@ -9,6 +9,7 @@ fn at_detail() -> Int = 288
 fn at_fpcr() -> Int = 304
 fn at_fpsr() -> Int = 312
 fn at_count() -> Int = 320
+fn at_reserved() -> Int = 328
 fn at_v() -> Int = 512
 fn size() -> Int = 1024
 
@@ -255,7 +256,9 @@ fn system(mut m: Bytes, i: Int) -> Unit = {
   let crm = bits.field(i, 8, 4)
   let op2 = bits.field(i, 5, 3)
   let t = bits.field(i, 0, 5)
-  if op0 == 0 then ()
+  if op0 == 0 then {
+    if op1 == 3 and crn == 3 and op2 == 2 then release(m)
+  }
   else if op0 == 1 then {
     if not read and op1 == 3 and crn == 7 and crm == 4 and op2 == 1 then {
       let a = int.band(x(m, t), int.bnot(63))
@@ -316,6 +319,8 @@ fn literal(mut m: Bytes, i: Int, here: Int) -> Unit = {
   }
 }
 
+fn release(mut m: Bytes) -> Unit = put(m, at_reserved(), 0)
+
 fn exclusive(mut m: Bytes, i: Int) -> Unit = {
   let n = int.bshl(1, bits.field(i, 30, 2))
   let acquire_release = bits.bit(i, 23) == 1
@@ -341,12 +346,22 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
     let v = peek(m, a, n)
     if two then touch(m, a + n, n)
     let v2 = if two then peek(m, a + n, n) else 0
+    if not acquire_release and stop(m) == running() then put(m, at_reserved(), a)
     set_x(m, t, v)
     if two then set_x(m, t2, v2)
-  } else {
-    store(m, a, n, x(m, t))
-    if two then store(m, a + n, n, x(m, t2))
-    if not acquire_release then set_x(m, s, 0)
+  }
+  else if acquire_release then store(m, a, n, x(m, t))
+  else {
+    touch(m, a, if two then n * 2 else n)
+    if stop(m) == running() then {
+      let held = word(m, at_reserved()) == a
+      release(m)
+      if held then {
+        store(m, a, n, x(m, t))
+        if two then store(m, a + n, n, x(m, t2))
+      }
+      set_x(m, s, if held then 0 else 1)
+    }
   }
 }
 
