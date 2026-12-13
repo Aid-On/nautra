@@ -33,9 +33,21 @@ fn octal(b: Bytes, at: Int, n: Int) -> Int =
     |> list.fold(0, (acc, c) => acc * 8 + c - 48)
 
 fn clean(name: String) -> String = {
-  let parts = string.split(name, "/") |> list.filter((p) => p != "" and p != ".")
+  let parts = string.split(name, "/") |> list.fold([], (acc, p) => if p == "" or p == "." then acc else if p == ".." then list.take(acc, int.max(list.len(acc) - 1, 0)) else acc + [p])
   "/" + list.join(parts, "/")
 }
+
+fn real_dir(t: Tree, dir: String, depth: Int) -> String =
+  if depth > 40 then dir
+  else string.split(dir, "/") |> list.filter((p) => p != "") |> list.fold("/", (cur, p) => {
+    let next = join(cur, p)
+    match map.get(t.nodes, next) {
+      some(n) => if n.kind == symlink() then real_dir(t, clean(if string.starts_with(n.link, "/") then n.link else join(cur, n.link)), depth + 1) else next,
+      none => next,
+    }
+  })
+
+fn layer_path(t: Tree, path: String) -> String = if path == "/" then path else join(real_dir(t, parent(path), 0), base(path))
 
 fn parent(path: String) -> String = match string.last_index_of(path, "/") {
   some(0) => "/",
@@ -86,6 +98,7 @@ fn add_layer(t: Tree, data: Bytes) -> Tree = {
   var at = 0
   var long_name = ""
   var long_link = ""
+  var added: Map[String, Bool] = map.new()
   let total = bytes.len(data)
   while at + 512 <= total and (bytes.get_u8(data, at) ?? 0) != 0 {
     let size = octal(data, at + 124, 12)
@@ -103,7 +116,7 @@ fn add_layer(t: Tree, data: Bytes) -> Tree = {
     else {
       let prefix = if text(data, at + 257, 5) == "ustar" then text(data, at + 345, 155) else ""
       let short = if prefix == "" then text(data, at, 100) else prefix + "/" + text(data, at, 100)
-      let path = clean(if long_name == "" then short else long_name)
+      let path = layer_path(tree, clean(if long_name == "" then short else long_name))
       let link = if long_link == "" then text(data, at + 157, 100) else long_link
       long_name = ""
       long_link = ""
@@ -111,12 +124,13 @@ fn add_layer(t: Tree, data: Bytes) -> Tree = {
       if string.starts_with(name, ".wh.") then {
         if name == ".wh..wh..opq" then {
           let dir = parent(path)
-          tree = (map.get(tree.children, dir) ?? []) |> list.fold(tree, (acc, k) => remove(acc, join(dir, k)))
+          tree = (map.get(tree.children, dir) ?? []) |> list.filter((k) => not map.contains(added, join(dir, k))) |> list.fold(tree, (acc, k) => remove(acc, join(dir, k)))
         } else tree = remove(tree, join(parent(path), string.slice(name, 4, string.len(name))))
       } else if flag == 49 then {
-        match map.get(tree.nodes, clean(link)) {
+        match map.get(tree.nodes, layer_path(tree, clean(link))) {
           some(target) => {
             tree = place(tree, path, target)
+            added = map.set(added, path, true)
           },
           none => (),
         }
@@ -134,6 +148,7 @@ fn add_layer(t: Tree, data: Bytes) -> Tree = {
           ino: map.len(tree.nodes) + 2,
         }
         tree = place(tree, path, node)
+        added = map.set(added, path, true)
       }
     }
     at = next
