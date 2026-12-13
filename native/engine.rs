@@ -46,7 +46,7 @@ mod scrub;
 mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
-#[path = "engine/linux.rs"]
+#[path = "engine/gate.rs"]
 mod gate;
 #[path = "engine/lookup.rs"]
 mod lookup;
