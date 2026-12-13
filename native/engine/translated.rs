@@ -243,7 +243,7 @@ impl Drop for Translated {
 impl Translated {
     pub(super) fn kept_in(dir: Option<&Path>, flags: (bool, bool)) -> Self {
         let mut made = Translated::default();
-        made.kept = dir.map(|dir| dir.join("translated"));
+        made.kept = dir.map(|dir| dir.join("translated-4"));
         made.flags = flags;
         made
     }
