@@ -206,7 +206,7 @@ effect fn restored_start(data: Bytes, base: vfs.Tree) -> Result[Start, String] =
   restored(data, base, translating()!, threshold()!)
 
 effect fn begun_start(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Start, String] =
-  begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!)!
+  begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!)
 
 fn with_tree(s: Start, tree: vfs.Tree) -> Start = {
   ...s,
