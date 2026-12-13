@@ -282,7 +282,7 @@ fn long(data: &[u8], at: usize) -> Option<i64> {
 }
 
 pub(super) fn block(data: &[u8], handle: i32) -> Option<(usize, usize)> {
-    let at = usize::try_from(handle).ok()?;
+    let at = handle as u32 as usize;
     let len = word(data, at + 4)? as usize;
     let base = at + PAYLOAD;
     data.get(base..base + len)?;
@@ -873,7 +873,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             let area = block(memory.data(&caller), cache).filter(|&(_, len)| len >= CACHE_SLOTS * 16);
             let had = caller.data().translated.cache;
             match area {
-                Some((base, len)) if base <= i32::MAX as usize => {
+                Some((base, len)) if base <= u32::MAX as usize => {
                     let same = had.is_some_and(|(_, b, l, s)| b == base && l == len && s == space);
                     caller.data_mut().translated.cache = Some((memory, base, len, space));
                     if !same {
@@ -886,7 +886,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             let (mbase, msize, rbase) = {
                 let data = memory.data(&caller);
                 let (Some((mbase, msize)), Some((rbase, rlen))) = (block(data, mem), block(data, regs)) else { return Ok(0i64) };
-                if rlen < 1024 || mbase > i32::MAX as usize || rbase > i32::MAX as usize {
+                if rlen < 1024 || mbase > u32::MAX as usize || rbase > u32::MAX as usize {
                     return Ok(0);
                 }
                 (mbase, msize, rbase)
@@ -920,7 +920,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         run
                     }
                 };
-                let total = run.call_async(&mut caller, (mbase as i32, msize as i64, rbase as i32, budget, done)).await?;
+                let total = run.call_async(&mut caller, (mbase as u32 as i32, msize as i64, rbase as u32 as i32, budget, done)).await?;
                 if total <= done {
                     probe(10);
                     break;

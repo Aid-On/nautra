@@ -720,6 +720,14 @@ effect fn restored(data: Bytes) -> Result[Unit, String] = ok(())
 
 effect fn resumed(data: Bytes) -> Int = 1
 
+effect fn report() -> Unit = {
+  for id in state.all_code() {
+    let c = state.code_at(id)
+    say("code ${id}: ran ${c.ran}, stepped ${c.stepped}, entered ${c.entered}, ${list.len(c.regions)} regions, ${c.wasm} bytes")!
+  }
+  say("stepped after translated code: ${jit.missed_most()}")!
+}
+
 effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var held = state.us().space
   var m = bytes.new()
@@ -729,6 +737,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var result: Option[Int] = none
   var turns = 0
   let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
+  let counting = env.get("NAUTRA_KERNEL_STATS") != none
   let turning = translating()!
   let heat = threshold()!
   state.put_thread({ ...state.me(), regs: regs })
@@ -842,6 +851,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
               let _ = futex_wake(maps.place_of(t1.clear), 1, all_bits())
             }
             if tracing then say("${who} ${nr}(${a0})")!
+            if counting and one then report()!
             let was = state.space(held)
             if end_process(m, int.bshl(int.band(a0, 255), 8))! then {
               maps.wiped(m, was)

@@ -256,6 +256,10 @@ fn put_room(s: Int, r: room.Room) -> Unit = {
   SPACES[s] = { ...space(s), top: r.end, gaps: r.gaps }
 }
 
+fn all_code() -> List[Int] = map.keys(JITS)
+
+fn code_at(id: Int) -> jit.Jit = map.get(JITS, id) ?? jit.fresh(0, 0)
+
 fn take_code(s: Int) -> jit.Jit = {
   let id = map.get(CODES, s) ?? 0
   let c = map.get(JITS, id) ?? jit.fresh(0, 0)
