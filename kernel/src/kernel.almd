@@ -653,7 +653,10 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   212 => recv_msg(m, p, a0, a1, a2)!,
   222 => map_memory(m, p, a0, a1, a3, a4, a5),
   226 => (0, p),
-  233 => (0, p),
+  233 => {
+    if a2 == 4 and a0 >= 0 and a1 > 0 and a0 + a1 <= bytes.len(m) then bytes.copy_from(m, bytes.zeros(a1), a0, 0, a1)
+    (0, p)
+  },
   261 => {
     if a3 != 0 then {
       var b = bytes.zeros(16)
