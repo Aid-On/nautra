@@ -801,7 +801,98 @@ fn shift(mut regs: Bytes, i: Int, flags: Int, q: Int, single: Bool) -> Int = {
         flags
       }
     },
-    _ => -1,
+    _ => more_shift(regs, i, flags, q, single),
+  }
+}
+
+fn rounded_right(x: Int, s: Int, u: Int) -> Int = int.wrap_add(neon.right(x, s, u), int.band(neon.right(x, s - 1, u), 1))
+
+fn power(fbits: Int) -> Float = float.from_bits(int.bshl(1023 + fbits, 52))
+
+fn more_shift(mut regs: Bytes, i: Int, flags: Int, q: Int, single: Bool) -> Int = {
+  let immh = bits.field(i, 19, 4)
+  let immhb = bits.field(i, 16, 7)
+  let u = bits.bit(i, 29)
+  let opcode = bits.field(i, 11, 5)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let eb = if immh >= 8 then 8 else if immh >= 4 then 4 else if immh >= 2 then 2 else 1
+  let esize = eb * 8
+  let right_by = 2 * esize - immhb
+  let left_by = immhb - esize
+  let count = if single then 1 else lanes(eb, q)
+  let narrowing = list.contains([16, 17, 18, 19], opcode)
+  let valid = match (u, opcode) {
+    (_, 4) => true,
+    (_, 6) => true,
+    (1, 8) => true,
+    (1, 12) => true,
+    (_, 14) => true,
+    (1, 16) => true,
+    (_, 17) => true,
+    (_, 18) => true,
+    (_, 19) => true,
+    (_, 28) => eb >= 4,
+    (_, 31) => eb >= 4,
+    _ => false,
+  }
+  if not valid or (narrowing and eb == 8) then -1
+  else if narrowing then {
+    let half = if single then 1 else 8 / eb
+    let from = if q == 1 and not single then half else 0
+    var out = if from > 0 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+    let source_signed = (opcode == 16 or opcode == 17) and u == 1 or (opcode >= 18 and u == 0)
+    let sign = if source_signed then 0 else 1
+    for k in list.range(0, half) {
+      let raw = lane(regs, n, eb * 2, k)
+      let x = if source_signed then bits.sx(raw, esize * 2) else raw
+      let r = if opcode == 17 or opcode == 19 then rounded_right(x, right_by, sign) else neon.right(x, right_by, sign)
+      let v = match (u, opcode) {
+        (0, 17) => r,
+        (1, 16) => int.clamp(r, 0, bits.ones(esize)),
+        (1, 17) => int.clamp(r, 0, bits.ones(esize)),
+        (0, _) => int.clamp(r, neon.lowest(eb), neon.widest(eb)),
+        _ => if bits.ult(bits.ones(esize), r) then bits.ones(esize) else r,
+      }
+      put_lane(out, eb, from + k, v)
+    }
+    set_vec(regs, d, out, if single then 0 else 1)
+    if not single and q == 0 then bytes.put_i64_le(regs, vat(d) + 8, 0)
+    flags
+  }
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, count) {
+      let v = lane(regs, n, eb, k)
+      let x = if u == 1 then v else bits.sx(v, esize)
+      let r = match opcode {
+        4 => rounded_right(x, right_by, u),
+        6 => int.wrap_add(lane(regs, d, eb, k), rounded_right(x, right_by, u)),
+        8 => {
+          let moved = if right_by >= esize then 0 else int.bshr_logical(v, right_by)
+          let kept = if right_by >= esize then bits.ones(esize) else int.band(int.bnot(int.bshr_logical(bits.ones(esize), right_by)), bits.ones(esize))
+          int.bor(int.band(lane(regs, d, eb, k), kept), moved)
+        },
+        12 => {
+          let signed_v = bits.sx(v, esize)
+          if signed_v <= 0 then 0
+          else if bits.ult(int.bshr_logical(bits.ones(esize), left_by), signed_v) then bits.ones(esize)
+          else int.bshl(signed_v, left_by)
+        },
+        14 => neon.shifted(v, left_by, eb, u, false, true),
+        28 => {
+          let value = if u == 1 then (if eb == 8 then from_unsigned(v) else float.from(v)) else float.from(bits.sx(v, esize))
+          fp_bits(value / power(right_by), eb == 8)
+        },
+        _ => {
+          let scaled = fp_lane(regs, n, eb == 8, k) * power(right_by)
+          if u == 1 then to_unsigned(scaled, esize) else to_signed(scaled, esize)
+        },
+      }
+      put_lane(out, eb, k, r)
+    }
+    set_vec(regs, d, out, if single then 0 else q)
+    flags
   }
 }
 

@@ -66,7 +66,25 @@ def three_same():
                         yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"same u{u} opcode{opcode} size{size} q{q}"
 
 
-for word, text in list(three_different()) + list(three_same()):
+def shift_immediate():
+    pick = random.Random(20261216)
+    both = (0, 1)
+    forms = [(u, op) for op in (0, 2, 4, 6, 14, 18, 19, 20, 28, 31) for u in both] + [(1, 8), (0, 10), (1, 10), (1, 12), (0, 16), (1, 16), (0, 17), (1, 17)]
+    for u, opcode in forms:
+        for immh in range(1, 16):
+            if opcode in (16, 17, 18, 19, 20) and immh >= 8:
+                continue
+            if opcode in (28, 31) and immh < 4:
+                continue
+            for q in (0, 1):
+                if immh >= 8 and q == 0 and opcode not in (16, 17, 18, 19, 20):
+                    continue
+                for _ in range(2):
+                    immb, d, n = pick.randrange(8), pick.randrange(32), pick.randrange(32)
+                    yield (q << 30) | (u << 29) | (0b011110 << 23) | (immh << 19) | (immb << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"shift u{u} opcode{opcode} immh{immh} q{q}"
+
+
+for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
