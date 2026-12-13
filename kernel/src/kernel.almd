@@ -1115,11 +1115,11 @@ fn new_socket(p: Proc, domain: Int, kind: Int) -> (Int, Proc) =
 fn inet(ip: Int, port: Int) -> Bytes = {
   var b = bytes.zeros(16)
   bytes.put_u16_le(b, 0, 2)
-  bytes.put_u8(b, 2, int.band(int.shr(port, 8), 255))
+  bytes.put_u8(b, 2, int.band(int.bshr(port, 8), 255))
   bytes.put_u8(b, 3, int.band(port, 255))
-  bytes.put_u8(b, 4, int.band(int.shr(ip, 24), 255))
-  bytes.put_u8(b, 5, int.band(int.shr(ip, 16), 255))
-  bytes.put_u8(b, 6, int.band(int.shr(ip, 8), 255))
+  bytes.put_u8(b, 4, int.band(int.bshr(ip, 24), 255))
+  bytes.put_u8(b, 5, int.band(int.bshr(ip, 16), 255))
+  bytes.put_u8(b, 6, int.band(int.bshr(ip, 8), 255))
   bytes.put_u8(b, 7, int.band(ip, 255))
   b
 }

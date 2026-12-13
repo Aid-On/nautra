@@ -82,17 +82,17 @@ fn question_end(q: Bytes, at: Int) -> Int = {
 fn labels(q: Bytes, at: Int, acc: List[String]) -> List[String] = {
   let n = bits.byte(q, at)
   if n == 0 or n >= 64 or at + 1 + n > bytes.len(q) then acc
-  else labels(q, at + 1 + n, acc + [string.from_bytes(bytes.slice(q, at + 1, at + 1 + n)) ?? ""])
+  else labels(q, at + 1 + n, acc + [bytes.to_string_lossy(bytes.slice(q, at + 1, at + 1 + n))])
 }
 
 fn be16(v: Int) -> Bytes = {
   var b = bytes.zeros(2)
-  bytes.put_u8(b, 0, int.band(int.shr(v, 8), 255))
+  bytes.put_u8(b, 0, int.band(int.bshr(v, 8), 255))
   bytes.put_u8(b, 1, int.band(v, 255))
   b
 }
 
-fn be32(v: Int) -> Bytes = be16(int.band(int.shr(v, 16), 65535)) + be16(int.band(v, 65535))
+fn be32(v: Int) -> Bytes = be16(int.band(int.bshr(v, 16), 65535)) + be16(int.band(v, 65535))
 
 fn answer(q: Bytes) -> Bytes =
   if bytes.len(q) < 12 then bytes.new()
