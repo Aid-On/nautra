@@ -44,8 +44,11 @@ def run(label, extra, program, home):
 first = tempfile.mkdtemp()
 run("pull", {}, "pass", first)
 import shutil
-for label, extra in [("as it is", {}), ("2 arenas", {"MALLOC_ARENA_MAX": "2"})]:
-    for program, name in (("pass", "pass"), (use, "use")):
-        home = tempfile.mkdtemp(); shutil.copytree(first + "/store", home + "/store", dirs_exist_ok=True)
-        run(f"{label}, {name}, first", extra, program, home)
-    run(f"{label}, {name}, again", extra, program, home)
+work = "import json, hashlib\nd={str(k): [k, k*1.5, 'x'*(k%50)] for k in range(3000)}\nfor _ in range(60): d=json.loads(json.dumps(d))\nt=0\nfor k in range(2000000): t+=k*k%7\nprint(t, hashlib.sha256(b'x'*20000000).hexdigest()[:6])"
+for label, extra in [("as it is", {}), ("no huge pages", {"NAUTRA_NO_HUGE_PAGES": "1"}), ("2 threads", {"NAUTRA_COMPILE_THREADS": "2"}), ("2 arenas", {"MALLOC_ARENA_MAX": "2"}), ("no huge, 2 threads", {"NAUTRA_NO_HUGE_PAGES": "1", "NAUTRA_COMPILE_THREADS": "2"}), ("no huge, 2 arenas", {"NAUTRA_NO_HUGE_PAGES": "1", "MALLOC_ARENA_MAX": "2"})]:
+    home = tempfile.mkdtemp(); shutil.copytree(first + "/store", home + "/store", dirs_exist_ok=True)
+    run(f"{label}, first", extra, "pass", home)
+    for k in range(3):
+        run(f"{label}, use", extra, use, home)
+    for k in range(3):
+        run(f"{label}, work", extra, work, home)
