@@ -56,6 +56,30 @@ fn put(ino: Int, n: Node) -> Unit = {
   NODES[ino] = n
 }
 
+fn all() -> Map[Int, Node] = NODES
+
+fn kids(ino: Int) -> Map[String, Int] = map.get(KIDS, ino) ?? map.new()
+
+fn put_kids(ino: Int, all: Map[String, Int]) -> Unit = {
+  KIDS[ino] = all
+}
+
+fn chunks() -> Map[Int, Bytes] = CHUNKS
+
+fn put_chunk(k: Int, b: Bytes) -> Unit = {
+  CHUNKS[k] = b
+}
+
+fn goes_on(at: Int) -> Unit = {
+  NEXT = at
+}
+
+fn emptied() -> Unit = {
+  NODES = map.new()
+  KIDS = map.new()
+  CHUNKS = map.new()
+}
+
 fn made(n: Node) -> Int = {
   let ino = NEXT
   NEXT = NEXT + 1

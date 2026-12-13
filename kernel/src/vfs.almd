@@ -35,6 +35,12 @@ fn mount(ino: Int, host: String, readonly: Bool) -> Unit = {
   MOUNTS = MOUNTS + [{ ino: ino, host: host, readonly: readonly }]
 }
 
+fn proc_at() -> Int = PROC
+
+fn proc_is(ino: Int) -> Unit = {
+  PROC = ino
+}
+
 fn real(dir: Int) -> Int = if dir == PROC and dir != 0 then procfs.top() else dir
 
 fn node(ino: Int) -> nodes.Node = if procfs.is(ino) then procfs.node(ino) else nodes.get(ino)

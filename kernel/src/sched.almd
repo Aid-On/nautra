@@ -2,6 +2,7 @@ import self.cpu
 import self.elf
 import self.files
 import self.jit
+import self.keep
 import self.kernel
 import self.maps
 import self.net
@@ -15,6 +16,7 @@ import self.user
 import self.vfs
 import datetime
 import env
+import fs
 import io
 import random
 
@@ -46,8 +48,6 @@ fn store(s: Int, m: Bytes) -> Unit = {
 fn unstore(s: Int) -> Unit = {
   MEMORY = map.remove(MEMORY, s)
 }
-
-fn kept(s: Int) -> Bytes = map.get(MEMORY, s) ?? bytes.new()
 
 fn kill_bits() -> Int = int.bor(state.sig_bit(9), state.sig_bit(19))
 
@@ -716,9 +716,48 @@ effect fn run(f: Fresh, keep_to: String) -> Result[Int, String] = {
   ok(going(regs, keep_to)!)
 }
 
-effect fn restored(data: Bytes) -> Result[Unit, String] = ok(())
+fn restored(data: Bytes) -> Result[Unit, String] = match keep.restored(data) {
+  err(e) => err(e),
+  ok(memories) => {
+    for (s, m) in memories {
+      store(s, m)
+    }
+    ok(())
+  },
+}
 
-effect fn resumed(data: Bytes) -> Int = 1
+effect fn resumed() -> Int = {
+  state.booted(random.bytes(16))
+  clock()!
+  let turning = translating()!
+  let heat = threshold()!
+  for s in state.all_spaces() {
+    state.put_code(s, jit.fresh(if turning then state.new_code() else 0, heat))
+  }
+  for p in state.all_procs() {
+    if map.contains(state.proc(p).handlers, 63) then state.raise_at(p, 63, { code: 128, pid: 0, uid: 0, value: 0 })
+  }
+  going(state.me().regs, "")!
+}
+
+effect fn kept(m: Bytes, regs: Bytes, to: String) -> Int = {
+  state.put_thread({ ...state.me(), regs: regs })
+  let why = keep.cannot()
+  if why != "" then {
+    say(why)!
+    1
+  } else {
+    let here = state.us().space
+    let others = state.all_spaces() |> list.filter((s) => s != here) |> list.map((s) => (s, map.get(MEMORY, s) ?? bytes.new()))
+    match fs.write_bytes(to, keep.saved([(here, m)] + others)) {
+      ok(_) => 0,
+      err(e) => {
+        say(e)!
+        1
+      },
+    }
+  }
+}
 
 effect fn report() -> Unit = {
   for id in state.all_code() {
@@ -737,6 +776,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var result: Option[Int] = none
   var turns = 0
   let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
+  state.silence(keep_to != "")
   let counting = env.get("NAUTRA_KERNEL_STATS") != none
   let turning = translating()!
   let heat = threshold()!
@@ -821,7 +861,11 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
           let a4 = cpu.x(regs, 4)
           let a5 = cpu.x(regs, 5)
           let who = state.tid()
-          if not kernel.handled_by_scheduler(nr) then {
+          if keep_to != "" and (nr == 63 or nr == 65) and state.file(a0).kind == state.stdin_kind() then {
+            cpu.set_pc(regs, cpu.pc(regs) - 4)
+            result = some(kept(m, regs, keep_to) ?? 1)
+          }
+          else if not kernel.handled_by_scheduler(nr) then {
             let mapping = nodes.any_mapped()
             if mapping and list.contains([46, 64, 66, 68, 70, 71, 285], nr) then maps.flushed_all(m)
             let r = kernel.answer(m, regs, nr, a0, a1, a2, a3, a4, a5)!

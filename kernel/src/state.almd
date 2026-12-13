@@ -106,6 +106,8 @@ var QUEUES: Map[Int, List[Bytes]] = map.new()
 
 var SHARED: Map[Int, Bytes] = map.new()
 
+var SILENT: Bool = false
+
 var BOOT: Bytes = bytes.zeros(16)
 
 var LATEST: Map[Int, Int] = map.new()
@@ -175,6 +177,36 @@ fn new_id() -> Int = {
 fn new_pid() -> Int = {
   LAST_PID = LAST_PID + 1
   LAST_PID
+}
+
+fn all_descs() -> List[Int] = map.keys(OPENS)
+
+fn all_slots() -> List[(Int, Int)] = map.keys(FDS) |> list.map((k) => (k, map.get(FDS, k) ?? 0))
+
+fn put_slots(all: List[(Int, Int)]) -> Unit =
+  for (k, v) in all {
+    FDS[k] = v
+  }
+
+fn all_pipes() -> List[Int] = map.keys(PIPES)
+
+fn all_counts() -> List[(Int, Int)] = map.keys(COUNTS) |> list.map((k) => (k, map.get(COUNTS, k) ?? 0))
+
+fn any_locks() -> Bool = list.any(map.values(FLOCKS), (l) => l != []) or list.any(map.values(RANGES), (l) => l != [])
+
+fn lasts() -> List[Int] = [LAST_PID, LAST_ID]
+
+fn goes_on(t: Int, p: Int, last_pid: Int, last_id: Int) -> Unit = {
+  TID = t
+  PID = p
+  LAST_PID = last_pid
+  LAST_ID = last_id
+}
+
+fn silent() -> Bool = SILENT
+
+fn silence(on: Bool) -> Unit = {
+  SILENT = on
 }
 
 fn boot() -> Bytes = BOOT

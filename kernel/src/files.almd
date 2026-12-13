@@ -316,6 +316,7 @@ effect fn write_some(d: Int, src: Bytes, from: Int, count: Int, at: Int) -> Int 
       }
     }
   }
+  else if state.silent() and (v.kind == state.stdout_kind() or v.kind == state.stderr_kind()) then count
   else if v.kind == state.stdout_kind() then {
     match io.stdout() {
       ok(h) => io.write(h, bytes.slice(src, from, from + count)) ?? (),
