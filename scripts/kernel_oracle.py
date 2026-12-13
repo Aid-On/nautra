@@ -105,9 +105,9 @@ failed = 0
 total = 0
 for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybox}"]), ("docker.io/library/python:3.13-alpine", python_cases, ["--memory", "256"])]:
     home = work / image.replace("/", "_").replace(":", "_")
-    code, out = unkernel(image, home, ["/bin/true"])
-    if code != 0:
-        sys.exit(f"{image} did not run on the current path: {code}")
+    first = subprocess.run([str(nautra), "run", "--linux", image, "/bin/true"], env={**env, "NAUTRA_HOME": str(home), "NAUTRA_LINUX_RUNNER": "helper"}, capture_output=True, text=True, timeout=600)
+    if first.returncode != 0:
+        sys.exit(f"{image} did not run on the current path: {first.returncode} {first.stderr[-600:]}")
     parts, image_env = layers(home)
     extra = own + [x for e in image_env for x in ("--env", e)]
     for args in image_cases:

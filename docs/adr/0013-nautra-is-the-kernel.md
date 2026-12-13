@@ -138,10 +138,18 @@ pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
 
 ## 8. Where it stands (2026-12-13)
 
-Steps 1 to 3 are done, and `--linux` runs an image on nautra's kernel when
-the run needs nothing it lacks: no mount, network, secret, published port,
-`--warm`, other user or working directory. Any other run, and any run with
-`NAUTRA_LINUX_RUNNER=helper`, stays on ADR-0010's path. The kernel is built to
+Steps 1 to 3 are done, and `--linux` runs every image on nautra's kernel
+that ADR-0010's path could run, network and secrets included: a run with
+`NAUTRA_LINUX_RUNNER=helper` is the only one left on that path, until it is
+removed. The kernel takes the image's user and working directory and holds a
+user other than root to the file modes. A directory given with `-v` is read
+into the kernel's files when the run starts, and each change the program makes
+under it is written back through the engine's own mount, so `:ro` and
+`:staged` mean what they mean for any workload; a change made on this machine
+while the program runs is not seen by it. With `--warm` the kernel keeps its
+whole state, the guest's memory, its processes and its files, the first time
+the program reads its standard input, and each run goes on from that state
+with the run's own directories, names and certificates placed on top. The kernel is built to
 Wasm from `kernel/` and carried in the binary; CI refuses a binary whose
 kernel is not the one its source builds. An image's layers are unpacked once
 and kept by their digests.

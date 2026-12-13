@@ -197,7 +197,7 @@ fn put_proc(mut b: Bytes, p: kernel.Proc) -> Unit = {
       put_int(b, v)
     }
   }
-  for v in [p.next_pipe, p.restore_mask, p.umask, p.waiting_in, p.code.space, p.uid, p.gid] {
+  for v in [p.next_pipe, p.restore_mask, p.umask, p.waiting_in, p.code.space, p.uid, p.gid, p.caps] {
     put_int(b, v)
   }
 }
@@ -275,7 +275,8 @@ fn proc_at(r: Reader, tree: vfs.Tree, translating: Bool, threshold: Int) -> (ker
   let (waiting_in, j4) = int_at(j3)
   let (space, j5) = int_at(j4)
   let (uid, j6) = int_at(j5)
-  let (gid, j7) = int_at(j6)
+  let (gid, j6b) = int_at(j6)
+  let (caps, j7) = int_at(j6b)
   let p = {
     ...kernel.fresh_proc(tree, exe, brk, top),
     files: files,
@@ -303,6 +304,7 @@ fn proc_at(r: Reader, tree: vfs.Tree, translating: Bool, threshold: Int) -> (ker
     code: jit.fresh(if translating then space else 0, threshold),
     uid: uid,
     gid: gid,
+    caps: caps,
   }
   (p, j7)
 }

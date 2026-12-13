@@ -33,7 +33,7 @@ effect fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[Str
       cpu.set_xs(regs, 31, sp)
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
-      let p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, cwd: cwd }
+      let p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, caps: if uid == 0 then 1 else 0, cwd: cwd }
       ok({ m: m, regs: regs, p: p, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
     },
   }
@@ -432,7 +432,7 @@ p = { ...p, status: some(11) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translate then next_space else 0, heat) }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translate then next_space else 0, heat), caps: if closed.uid == 0 then 1 else 0 }
                       next_space = next_space + 1
                   }
                   quiet = 0

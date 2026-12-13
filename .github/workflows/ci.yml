@@ -153,6 +153,8 @@ jobs:
         run: cmp target/nautra-kernel.wasm native/engine/kernel.wasm
       - name: Connections from the kernel reach only what is granted, and carry the key only to its host
         run: python3 scripts/kernel_net.py target/nautra
+      - name: Users, working directories, mounts and --warm on nautra's kernel
+        run: python3 scripts/kernel_route.py target/nautra
       - name: The same commands on unkernel's kernel and on nautra's kernel as Wasm, translating hot code
         env:
           NAUTRA_BIN: ${{ github.workspace }}/target/nautra
