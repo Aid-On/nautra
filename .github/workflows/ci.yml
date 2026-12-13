@@ -134,6 +134,8 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: bash scripts/install-almide.sh
       - run: cd kernel && ../.tools/almide/almide test
+      - name: No call copies the memory it is handed (almide#5292)
+        run: python3 kernel/check/copies.py
       - run: cd kernel && ../.tools/almide/almide build src/main.almd -o ../target/nautra-kernel
       - run: .tools/almide/almide build src/main.almd -o target/nautra
       - name: Commands answer as recorded, on nautra's kernel
