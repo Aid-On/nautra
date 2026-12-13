@@ -30,7 +30,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
     env:
-      MINUTES: ${{ github.event.inputs.minutes || (github.event_name == 'pull_request' && '10') || '60' }}
+      MINUTES: ${{ github.event.inputs.minutes || (github.event_name == 'pull_request' && (github.head_ref == 'soak' && '60' || '10')) || '60' }}
     steps:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
