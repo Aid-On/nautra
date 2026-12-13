@@ -17,7 +17,7 @@ fn kept_mark() -> String = "nautra-kept-2"
 
 type Fresh = { tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String }
 
-fn begun(mut m: Bytes, tree: vfs.Tree, path: String, args: List[String], envs: List[String], uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int, seed16: Bytes) -> Result[Start, String] =
+effect fn begun(mut m: Bytes, tree: vfs.Tree, path: String, args: List[String], envs: List[String], uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int, seed16: Bytes) -> Result[Start, String] =
   match vfs.resolve(tree, cwd, path, true) {
     err(e) => err("${path}: not found (${e})"),
     ok(real) => {
@@ -78,7 +78,7 @@ fn kept_tree(data: Bytes, base: vfs.Tree) -> Result[vfs.Tree, String] = {
   ok(tree)
 }
 
-fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
+effect fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
   let (mark, r00) = keep.text_at(keep.reader(data))
   guard mark == kept_mark() else err("the kept guest is not one this kernel made")
   let (_, r0) = keep.int_at(r00)
