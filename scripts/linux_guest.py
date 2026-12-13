@@ -117,6 +117,7 @@ def server(name, real):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(b"e" * (8 << 20))
+                time.sleep(0.5)
                 self.close_connection = True
                 return
             if self.path == "/flood":

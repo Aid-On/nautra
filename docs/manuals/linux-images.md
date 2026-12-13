@@ -52,6 +52,8 @@ nautra run --linux \
   program makes under it is written back to this machine; `:ro` and `:staged`
   mean what they do for a Wasm workload. A change made on this machine while
   the program runs is not seen by it.
+  `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are nautra's, as a
+  container engine's are.
 - **The image's own settings**: its entry point, command, user, working
   directory and environment are used.
 - **Memory.** A guest starts small and is given more as it asks, up to 1 GiB
