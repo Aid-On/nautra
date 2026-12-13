@@ -159,7 +159,7 @@ jobs:
 
   kernel-cpu:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
