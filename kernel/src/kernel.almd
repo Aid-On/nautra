@@ -535,13 +535,13 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   203 => connect_to(m, p, a0, a1),
   204 => sock_name(m, p, a0, a1, a2, false),
   205 => sock_name(m, p, a0, a1, a2, true),
-  206 => send_to(m, p, a0, a1, a2, a4),
-  207 => recv_from(m, p, a0, a1, a2, a3, a4, a5),
+  206 => send_to(m, p, a0, a1, a2, a4)!,
+  207 => recv_from(m, p, a0, a1, a2, a3, a4, a5)!,
   208 => (0, p),
   209 => sock_option(m, p, a3, a4),
   210 => (0, p),
-  211 => send_msg(m, p, a0, a1),
-  212 => recv_msg(m, p, a0, a1, a2),
+  211 => send_msg(m, p, a0, a1)!,
+  212 => recv_msg(m, p, a0, a1, a2)!,
   222 => map_memory(m, p, a0, a1, a3, a4, a5),
   226 => (0, p),
   233 => (0, p),
@@ -1241,7 +1241,7 @@ effect fn recv_from(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int, flags:
   },
 }
 
-effect fn send_msg(m: Bytes, p: Proc, fd: Int, msg: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+effect fn send_msg(mut m: Bytes, p: Proc, fd: Int, msg: Int) -> (Int, Proc) = match map.get(p.files, fd) {
   none => (errno(9), p),
   some(o) => {
     let name = bytes.get_i64_le(m, msg) ?? 0
