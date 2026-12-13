@@ -133,7 +133,53 @@ def across_lanes():
                 yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b11000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"across u{u} opcode{opcode} size{size} q{q}"
 
 
-for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
+def scalar_floating():
+    pick = random.Random(20261220)
+    gpr = [r for r in range(32) if r != 18]
+    def regs():
+        return pick.randrange(32), pick.randrange(32), pick.randrange(32)
+    for t in (0, 1):
+        base = (0b11110 << 24) | (t << 22) | (1 << 21)
+        for op in [0, 1, 2, 3, 8, 9, 10, 11, 12, 14, 15] + ([4] if t == 1 else [5]):
+            for _ in range(3):
+                d, n, _m = regs()
+                yield base | (op << 15) | (0b10000 << 10) | (n << 5) | d, f"fp1 t{t} op{op}"
+        for op in range(9):
+            for _ in range(3):
+                d, n, m = regs()
+                yield base | (m << 16) | (op << 12) | (0b10 << 10) | (n << 5) | d, f"fp2 t{t} op{op}"
+        for opc2 in (0, 8, 16, 24):
+            for _ in range(3):
+                _d, n, m = regs()
+                yield base | ((0 if opc2 & 8 else m) << 16) | (0b1000 << 10) | (n << 5) | opc2, f"fcmp t{t} {opc2}"
+        for c in range(16):
+            d, n, m = regs()
+            yield base | (m << 16) | (c << 12) | (0b11 << 10) | (n << 5) | d, f"fcsel t{t} c{c}"
+        for _ in range(4):
+            d, _n, _m = regs()
+            yield base | (pick.randrange(256) << 13) | (0b100 << 10) | d, f"fmov t{t} imm"
+        for sf in (0, 1):
+            for rmode, opcode in [(0, 2), (0, 3), (0, 4), (0, 5)] + [(r, o) for r in range(4) for o in (0, 1)] + ([(0, 6), (0, 7)] if sf == t else []):
+                for _ in range(3):
+                    d, n = pick.choice(gpr), pick.choice(gpr)
+                    yield (sf << 31) | base | (rmode << 19) | (opcode << 16) | (n << 5) | d, f"fcvt sf{sf} t{t} {rmode} {opcode}"
+        for o1 in (0, 1):
+            for o0 in (0, 1):
+                for _ in range(3):
+                    d, n, m = regs()
+                    yield (0b11111 << 24) | (t << 22) | (o1 << 21) | (m << 16) | (o0 << 15) | (pick.randrange(32) << 10) | (n << 5) | d, f"fmadd t{t} {o1}{o0}"
+    for u in (0, 1):
+        for _ in range(3):
+            d, n, m = regs()
+            yield (1 << 30) | (u << 29) | (0b11110 << 24) | (3 << 22) | (1 << 21) | (m << 16) | (16 << 11) | (1 << 10) | (n << 5) | d, f"scalar add u{u}"
+        for sz in (0, 1):
+            for size, opcode in ((sz, 29), (2 | sz, 27)):
+                for _ in range(3):
+                    d, n, _m = regs()
+                    yield (1 << 30) | (u << 29) | (0b11110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"scalar convert u{u} size{size} op{opcode}"
+
+
+for word, text in list(scalar_floating()) + list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
