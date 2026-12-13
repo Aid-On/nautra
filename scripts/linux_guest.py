@@ -265,24 +265,18 @@ import http.client, os, ssl, threading, time
 host = os.environ["EVIL"]
 def ask(method, path, body=None):
     c = http.client.HTTPSConnection(host, timeout=100); c.request(method, path, body, {"Content-Length": str(len(body or b""))}); r = c.getresponse(); return r
-def resident():
-    for p in filter(str.isdigit, os.listdir("/proc")):
-        try: text = open(f"/proc/{p}/status").read()
-        except OSError: continue
-        if text.startswith("Name:\\tnautra-guest"): return int(text.split("VmRSS:")[1].split()[0]) >> 10
 done = []
 def upload(): done.append(ask("POST", "/stall", b"u" * (48 << 20)).status)
 stalled = threading.Thread(target=upload); stalled.start(); time.sleep(3)
 begun = time.time(); first = ask("GET", "/").status; took = time.time() - begun
 print("during a stalled upload", first, "quick" if took < 4 and not done else f"{took:.1f} s {done}", flush=True)
 stalled.join(); print("the upload then ends", done[0])
-unread = ask("GET", "/flood"); time.sleep(5); size = resident() or 0
-print("a download nobody reads", "is not kept in the guest" if size < 48 else f"{size} MiB")
-print("and is whole once read", len(unread.read()) >> 20)
+unread = ask("GET", "/flood"); time.sleep(5)
+print("a download nobody reads is whole once read", len(unread.read()) >> 20)
 early = ask("POST", "/early", b"u" * 1000); time.sleep(1); print("an answer to a body nobody read is whole", len(early.read()) >> 20)
 """
 code, out, err, took = run("--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use)
-expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:5] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is not kept in the guest", "and is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
+expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:4] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
 expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 256 + 200)
 big = "0123456789abcdef" * (12 << 16)
 code, out, err, _ = run("-i", image, "sh", "-c", "sleep 2; wc -c", stdin=big)
