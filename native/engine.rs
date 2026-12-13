@@ -510,6 +510,9 @@ fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     if std::env::var("NAUTRA_REGALLOC").as_deref() == Ok("single") {
         config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
     }
+    if inline && std::env::var_os("NAUTRA_WINCH").is_some() {
+        config.strategy(wasmtime::Strategy::Winch);
+    }
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }

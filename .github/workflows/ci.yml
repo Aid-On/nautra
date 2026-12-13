@@ -159,6 +159,25 @@ jobs:
           KERNEL_WASM: ${{ github.workspace }}/target/nautra-kernel.wasm
         run: python3 scripts/kernel_oracle.py target/nautra kernel/check/wasm-kernel.sh
 
+  compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - run: bash scripts/build-linux-guest.sh
+      - name: Common images answer the same on unkernel's kernel and on nautra's
+        env:
+          COMPAT_TIMEOUT: "180"
+        run: python3 scripts/compat.py target/nautra --floor kernel/check/compat-floor.txt
+
   kernel-cpu:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
