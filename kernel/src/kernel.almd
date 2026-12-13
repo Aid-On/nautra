@@ -1381,7 +1381,10 @@ fn groups_of(t: vfs.Tree) -> List[Int] = {
 
 fn fs_stats() -> Bytes = {
   var b = bytes.zeros(120)
-  [16914836, 4096, 262144, 131072, 131072, 65536, 32768, 0, 255, 4096] |> list.enumerate |> list.each(((k, v)) => bytes.put_i64_le(b, k * 8, v))
+  let values = [16914836, 4096, 262144, 131072, 131072, 65536, 32768, 0, 255, 4096]
+  for k in 0..<list.len(values) {
+    bytes.put_i64_le(b, k * 8, list.get(values, k) ?? 0)
+  }
   b
 }
 
