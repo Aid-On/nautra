@@ -220,7 +220,7 @@ local let KEPT_SUFFIX = ".kept"
 local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grants.Mount, front: List[String], args: List[String], own: List[(String, String)]) -> String = {
   fs.mkdir_p(kept_dir)!
   let stamp = match fs.stat(kernel) {
-    ok(s) => "${s.size}-${s.modified_ns}",
+    ok(s) => "${s.size}-${s.modified}",
     err(_) => "",
   }
   let key = json.stringify(value.array((front + ["--"] + args + [stamp]) |> list.map(value.string)))
