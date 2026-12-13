@@ -7,6 +7,10 @@ import io
 import process
 import zlib
 
+@extern(rs, "host", "nk_exit")
+@extern(wasm, "nautra_kernel", "exit")
+fn host_exit(code: Int) -> Int
+
 effect fn layer(t: vfs.Tree, path: String) -> Result[vfs.Tree, String] = {
   let raw = fs.read_bytes(path)!
   let data = if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw
@@ -68,7 +72,12 @@ effect fn main() -> Unit = {
       let shown = [vfs.base(program)] + list.drop(c.command, 1)
       let envs = if c.envs == [] then ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"] else c.envs
       match sched.run(c.tree, searched(c.tree, envs, program), shown, envs, c.memory) {
-        ok(code) => process.exit(code),
+        ok(code) => {
+          if code >= 126 then {
+            let _ = host_exit(code)
+          }
+          process.exit(code)
+        },
         err(e) => {
           io.eprint("nautra: ${e}\n")
           process.exit(127)

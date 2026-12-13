@@ -210,6 +210,7 @@ fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 2070 then count(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 3182 then add_across(regs, i, flags)
   else if bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 then scalar_misc(regs, i, flags)
+  else if bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 22, 2) == 3 and list.contains([16, 17, 6, 7, 8], bits.field(i, 11, 5)) then neon.scalar_same(regs, i, flags)
   else if bits.field(i, 21, 11) == 752 and bits.field(i, 10, 6) == 1 then {
     let (eb, index) = element(bits.field(i, 16, 5))
     let v = lane(regs, bits.field(i, 5, 5), eb, index)

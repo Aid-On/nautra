@@ -161,6 +161,9 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             None => 0,
         }
     })?;
+    linker.func_wrap("nautra_kernel", "exit", |_caller: Caller<'_, ModuleCtx>, code: i64| -> Result<i64, Error> {
+        Err(Error::new(wasmtime_wasi::I32Exit(code as i32)))
+    })?;
     linker.func_wrap("nautra_kernel", "net_trust", |mut caller: Caller<'_, ModuleCtx>, buffer: i32| -> Result<i64, Error> {
         let Some(pem) = net(&mut caller).map(|net| net.kept.pem().as_bytes().to_vec()) else { return Ok(0) };
         let memory = memory(&mut caller)?;
