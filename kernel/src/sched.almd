@@ -219,14 +219,16 @@ effect fn translating() -> Bool = env.get("NAUTRA_KERNEL_JIT") != some("off")
 effect fn threshold() -> Int = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
 
 effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Int, String] =
-  run_from({ tree: tree, path: path, args: args, envs: envs, memory: memory, uid: uid, gid: gid, cwd: cwd }, bytes.new(), tree, "")
+{
+  var m = bytes.zeros(memory)
+  run_from(m, { tree: tree, path: path, args: args, envs: envs, memory: memory, uid: uid, gid: gid, cwd: cwd }, bytes.new(), tree, "")
+}
 
-effect fn run_from(fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: String) -> Result[Int, String] = {
+effect fn run_from(mut m: Bytes, fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: String) -> Result[Int, String] = {
   let counting = env.get("NAUTRA_KERNEL_STATS") != none
   let translate = translating()!
   let heat = threshold()!
   let resuming = bytes.len(kept) > 0
-  var m = bytes.zeros(if resuming then kept_size(kept) else fresh.memory)
   let begin = if resuming then restored(m, kept, fresh.tree, tree_now, translate, heat) else begun(m, fresh.tree, fresh.path, fresh.args, fresh.envs, fresh.uid, fresh.gid, fresh.cwd, translate, heat)
   match begin {
     err(e) => err(e),

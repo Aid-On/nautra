@@ -204,12 +204,13 @@ effect fn ended(started: Result[Int, String]) -> Unit = match started {
 
 effect fn main() -> Unit = {
   let asked = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "", later: [], keep_to: "", resume: "", layers: [] })!
+  let kept = if asked.resume == "" then bytes.new() else fs.read_bytes(asked.resume)!
+  var m = bytes.zeros(if asked.resume == "" then asked.memory else sched.kept_size(kept))
   let given = { ...asked, tree: layered(asked.layers, asked.resume == "")! }
   let pem = if net.enabled() then net.trust() else bytes.new()
   if given.resume != "" then {
-    let data = fs.read_bytes(given.resume)!
-    let now = overlaid(sched.kept_tree(data, given.tree)!, given.later, pem)!
-    ended(sched.run_from({ tree: given.tree, path: "", args: [], envs: [], memory: 0, uid: 0, gid: 0, cwd: "/" }, data, now, ""))!
+    let now = overlaid(sched.kept_tree(kept, given.tree)!, given.later, pem)!
+    ended(sched.run_from(m, { tree: given.tree, path: "", args: [], envs: [], memory: 0, uid: 0, gid: 0, cwd: "/" }, kept, now, ""))!
   }
   let c = { ...given, tree: overlaid(given.tree, given.later, pem)! }
   match c.command {
@@ -226,7 +227,7 @@ effect fn main() -> Unit = {
       let tree = if c.keep_to == "" then made_dirs(base, cwd) else drawing_again(made_dirs(base, cwd))
       match who(tree, if c.user == "" then "0" else c.user) {
         err(e) => ended(err(e))!,
-        ok(found) => ended(sched.run_from({ tree: tree, path: searched(tree, envs, program), args: shown, envs: envs, memory: c.memory, uid: found.uid, gid: found.gid, cwd: cwd }, bytes.new(), tree, c.keep_to))!,
+        ok(found) => ended(sched.run_from(m, { tree: tree, path: searched(tree, envs, program), args: shown, envs: envs, memory: c.memory, uid: found.uid, gid: found.gid, cwd: cwd }, bytes.new(), tree, c.keep_to))!,
       }
     },
   }
