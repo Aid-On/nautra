@@ -15,6 +15,7 @@ kept = pathlib.Path(os.environ.get("LINUX_GUEST_CACHE", work)); kept.mkdir(paren
 failed = []
 peak = 0
 held_by = ""
+LOOK = False
 
 
 def expect(name, condition, detail=""):
@@ -201,6 +202,11 @@ def run(*args, stdin=None, timeout=240):
         global peak, held_by
         while going.poll() is None:
             size = subprocess.run(["ps", "-o", "rss=", "-p", str(going.pid)], capture_output=True, text=True).stdout.strip()
+            if LOOK:
+                try:
+                    print(f"     {time.time():.1f} {int(size or 0) >> 10} {parts(going.pid)[:150]}", flush=True)
+                except OSError:
+                    pass
             if int(size or 0) >> 10 > peak:
                 peak = int(size) >> 10
                 try:
@@ -297,7 +303,10 @@ unread = ask("GET", "/flood"); time.sleep(5)
 print("a download nobody reads is whole once read", len(unread.read()) >> 20)
 early = ask("POST", "/early", b"u" * 1000); time.sleep(1); print("an answer to a body nobody read is whole", len(early.read()) >> 20)
 """
-code, out, err, took = run("--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use)
+LOOK = True
+code, out, err, took = run("--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use.replace("print(", "print(f'{time.time():.1f}', file=__import__('sys').stderr, flush=True); print("))
+LOOK = False
+print(err)
 expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:4] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
 expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 256 + 200, held_by)
 big = "0123456789abcdef" * (12 << 16)
