@@ -1,5 +1,5 @@
 const SUCCESS = 0, BADF = 8, NOENT = 44, INVAL = 28;
-const PAYLOAD = 8;
+const PAYLOAD = 12;
 const enc = new TextEncoder();
 
 class Exit extends Error {
@@ -69,6 +69,7 @@ export async function createLinux({ write, layers, args, names = [], connect, ke
   const open = new Map();
   let nextFd = 4;
   const stdin = pipe();
+  let gave = false;
   const conns = new Map();
   let nextConn = 1;
   let memory = null;
@@ -160,6 +161,11 @@ export async function createLinux({ write, layers, args, names = [], connect, ke
     fd_read: new WebAssembly.Suspending(async (fd, ptr, n, out) => {
       let total = 0;
       if (fd === 0) {
+        if (!stdin.waiting && gave) {
+          gave = false;
+          dv().setUint32(out, 0, true);
+          return SUCCESS;
+        }
         await stdin.until();
         for (const [base, len] of iovs(ptr, n)) {
           const got = stdin.take(len);
@@ -167,6 +173,7 @@ export async function createLinux({ write, layers, args, names = [], connect, ke
           total += got.length;
           if (got.length < len) break;
         }
+        gave = total > 0;
       } else {
         const f = open.get(fd);
         if (!f) return BADF;
