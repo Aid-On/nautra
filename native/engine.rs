@@ -74,6 +74,8 @@ mod tools;
 mod trees;
 #[path = "engine/translated.rs"]
 mod translated;
+#[path = "engine/kernel_net.rs"]
+mod kernel_net;
 
 pub use init::nt_init;
 pub use inspect::nt_inspect;
@@ -355,6 +357,7 @@ struct ModuleCtx {
     wasi: WasiP1Ctx,
     limits: StoreLimits,
     translated: translated::Translated,
+    net: Option<kernel_net::KernelNet>,
 }
 
 /// A run whose standard streams are memory instead of this process's: what
@@ -439,7 +442,17 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        run_module(&engine, &bytes, kept, wasi, &limits, &deadline)
+        let net = if kernel && request["kernel_net"] == json!(true) {
+            let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
+            let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
+            match linux::Kept::of(outbound, scrubs) {
+                Ok(kept) => Some(kernel_net::KernelNet::of(kept)),
+                Err(reason) => return refused(reason),
+            }
+        } else {
+            None
+        };
+        run_module(&engine, &bytes, kept, wasi, &limits, &deadline, net)
     };
     let mut report = match ended {
         Ok(result) => exit_report(result, &limits),
@@ -854,10 +867,10 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
-fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline, net: Option<kernel_net::KernelNet>) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)) });
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)), net });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;
@@ -892,6 +905,7 @@ fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
     translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_net::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }
 

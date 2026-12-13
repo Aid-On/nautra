@@ -301,10 +301,11 @@ local effect fn prepare_linux(line: grants.RunLine) -> Value = {
 
 local effect fn kernel_linux(line: grants.RunLine) -> Option[Value] =
   if is_file_word(line.image)! or not linux.kernel_grants(line.grants)! then none else {
+    let (secrets, auths) = credentials(line, true)!
     let (store_dir, _, manifest, launch, _) = linux_image(line)!
     if not linux.kernel_starts(launch) then none else {
-      let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, [])!
-      some(value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants)!)!, value.object([("compiled", value.string(store.compiled_dir()!))])))
+      let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
+      some(value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths)!)!, value.object([("compiled", value.string(store.compiled_dir()!))])))
     }
   }
 

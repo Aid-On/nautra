@@ -151,6 +151,8 @@ jobs:
       - run: cd kernel && ../.tools/almide/almide build src/main.almd --target wasm --allow-incomplete-verification -o ../target/nautra-kernel.wasm
       - name: The kernel nautra carries is the one its source builds
         run: cmp target/nautra-kernel.wasm native/engine/kernel.wasm
+      - name: Connections from the kernel reach only what is granted, and carry the key only to its host
+        run: python3 scripts/kernel_net.py target/nautra
       - name: The same commands on unkernel's kernel and on nautra's kernel as Wasm, translating hot code
         env:
           NAUTRA_BIN: ${{ github.workspace }}/target/nautra

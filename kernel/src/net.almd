@@ -1,0 +1,141 @@
+import self.bits
+
+@extern(rs, "host", "nk_net_open")
+@extern(wasm, "nautra_kernel", "net_open")
+fn host_open(name: Bytes, port: Int) -> Int
+
+@extern(rs, "host", "nk_net_send")
+@extern(wasm, "nautra_kernel", "net_send")
+fn host_send(id: Int, m: Bytes, at: Int, count: Int) -> Int
+
+@extern(rs, "host", "nk_net_recv")
+@extern(wasm, "nautra_kernel", "net_recv")
+fn host_recv(id: Int, m: Bytes, at: Int, count: Int, wait: Int) -> Int
+
+@extern(rs, "host", "nk_net_ready")
+@extern(wasm, "nautra_kernel", "net_ready")
+fn host_ready(id: Int) -> Int
+
+@extern(rs, "host", "nk_net_wait")
+@extern(wasm, "nautra_kernel", "net_wait")
+fn host_wait(ms: Int) -> Int
+
+@extern(rs, "host", "nk_net_close")
+@extern(wasm, "nautra_kernel", "net_close")
+fn host_close(id: Int) -> Int
+
+@extern(rs, "host", "nk_net_trust")
+@extern(wasm, "nautra_kernel", "net_trust")
+fn host_trust(buffer: Bytes) -> Int
+
+var NAMES: List[String] = []
+
+var ANY: Bool = false
+
+fn allow(name: String) -> Unit =
+  if name == "*" then ANY = true
+  else if not list.contains(NAMES, plain(name)) then NAMES = NAMES + [plain(name)]
+
+fn plain(name: String) -> String = string.to_lower(string.strip_suffix(name, ".") ?? name)
+
+fn first_address() -> Int = 3323068416
+
+fn address_of(index: Int) -> Int = first_address() + 1 + index
+
+fn index_of(name: String) -> Int = match list.index_of(NAMES, name) {
+  some(k) => k,
+  none => -1,
+}
+
+fn lookup(name: String) -> Int = {
+  let wanted = plain(name)
+  let known = index_of(wanted)
+  if known >= 0 then address_of(known)
+  else if ANY and wanted != "" then {
+    NAMES = NAMES + [wanted]
+    address_of(list.len(NAMES) - 1)
+  }
+  else -1
+}
+
+fn name_at(address: Int) -> String = {
+  let k = address - first_address() - 1
+  if k < 0 then "" else list.get(NAMES, k) ?? ""
+}
+
+fn enabled() -> Bool = ANY or NAMES != []
+
+fn trust() -> Bytes = {
+  let need = host_trust(bytes.new())
+  if need <= 0 then bytes.new()
+  else {
+    let buffer = bytes.zeros(need)
+    let _ = host_trust(buffer)
+    buffer
+  }
+}
+
+fn open(name: String, port: Int) -> Int = host_open(bytes.from_string(name), port)
+
+fn send(id: Int, m: Bytes, at: Int, count: Int) -> Int = host_send(id, m, at, count)
+
+fn recv(id: Int, m: Bytes, at: Int, count: Int, wait: Bool) -> Int = host_recv(id, m, at, count, if wait then 1 else 0)
+
+fn ready(id: Int) -> Int = host_ready(id)
+
+fn wait(ms: Int) -> Int = host_wait(ms)
+
+fn close(id: Int) -> Int = host_close(id)
+
+fn question_end(q: Bytes, at: Int) -> Int = {
+  let n = bits.byte(q, at)
+  if at >= bytes.len(q) then -1
+  else if n == 0 then at + 1
+  else if n >= 64 then -1
+  else question_end(q, at + 1 + n)
+}
+
+fn labels(q: Bytes, at: Int, acc: List[String]) -> List[String] = {
+  let n = bits.byte(q, at)
+  if n == 0 or n >= 64 or at + 1 + n > bytes.len(q) then acc
+  else labels(q, at + 1 + n, acc + [bytes.to_string_lossy(bytes.slice(q, at + 1, at + 1 + n))])
+}
+
+fn be16(v: Int) -> Bytes = {
+  var b = bytes.zeros(2)
+  bytes.put_u8(b, 0, int.band(int.bshr(v, 8), 255))
+  bytes.put_u8(b, 1, int.band(v, 255))
+  b
+}
+
+fn be32(v: Int) -> Bytes = be16(int.band(int.bshr(v, 16), 65535)) + be16(int.band(v, 65535))
+
+fn answer(q: Bytes) -> Bytes =
+  if bytes.len(q) < 12 then bytes.new()
+  else {
+    let id = bytes.slice(q, 0, 2)
+    let ends = question_end(q, 12)
+    if ends < 0 or ends + 4 > bytes.len(q) then id + be16(33153) + be16(0) + be16(0) + be16(0) + be16(0)
+    else {
+      let question = bytes.slice(q, 12, ends + 4)
+      let qtype = bits.byte(q, ends) * 256 + bits.byte(q, ends + 1)
+      let name = labels(q, 12, []) |> list.join(".")
+      let address = lookup(name)
+      if address < 0 then id + be16(33155) + be16(1) + be16(0) + be16(0) + be16(0) + question
+      else if qtype != 1 then id + be16(33152) + be16(1) + be16(0) + be16(0) + be16(0) + question
+      else id + be16(33152) + be16(1) + be16(1) + be16(0) + be16(0) + question + be16(49164) + be16(1) + be16(1) + be32(60) + be16(4) + be32(address)
+    }
+  }
+
+test "a granted name is answered with its own address, and another is not found" {
+  allow("api.example.")
+  let q = bytes.from_list([0, 7, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 97, 112, 105, 7, 101, 120, 97, 109, 112, 108, 101, 0, 0, 1, 0, 1])
+  let a = answer(q)
+  assert_eq(bits.byte(a, 3), 128)
+  assert_eq(bits.byte(a, 7), 1)
+  assert_eq(bits.byte(a, bytes.len(a) - 1), 1)
+  assert_eq(lookup("API.example"), address_of(0))
+  assert_eq(name_at(address_of(0)), "api.example")
+  let other = bytes.from_list([0, 8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 3, 98, 97, 100, 0, 0, 1, 0, 1])
+  assert_eq(bits.byte(answer(other), 3), 131)
+}

@@ -266,7 +266,7 @@ fn private_dir(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
 }
 
-fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
+pub(super) fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
     match caller.get_export("memory") {
         Some(Extern::Memory(memory)) => Ok(memory),
         _ => Err(Error::msg("the kernel exports no memory")),
@@ -281,7 +281,7 @@ fn long(data: &[u8], at: usize) -> Option<i64> {
     data.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
 }
 
-fn block(data: &[u8], handle: i32) -> Option<(usize, usize)> {
+pub(super) fn block(data: &[u8], handle: i32) -> Option<(usize, usize)> {
     let at = usize::try_from(handle).ok()?;
     let len = word(data, at + 4)? as usize;
     let base = at + PAYLOAD;

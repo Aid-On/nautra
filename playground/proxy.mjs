@@ -38,7 +38,8 @@ export function exitProxy({ decide, scrub, log }) {
     if (!asked) return;
     let url;
     try {
-      url = new URL(asked.target);
+      const host = asked.headers.find(([n]) => /^host$/i.test(n))?.[1] ?? conn.name;
+      url = asked.target.startsWith("/") && host ? new URL(`http://${host}${asked.target}`) : new URL(asked.target);
     } catch {
       await conn.write(answer(400, "Bad Request", "nautra: the playground's exit takes a request through its proxy (http_proxy)\n"));
       return;

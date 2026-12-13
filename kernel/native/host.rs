@@ -19,3 +19,35 @@ pub fn nk_ready(_id: i64) -> i64 {
 pub fn nk_clear(_space: i64, _lo: i64, _hi: i64) -> i64 {
     -1
 }
+
+pub fn nk_net_open(_name: &[u8], _port: i64) -> i64 {
+    -111
+}
+
+pub fn nk_net_send(_id: i64, _m: &[u8], _at: i64, _count: i64) -> i64 {
+    -32
+}
+
+pub fn nk_net_recv(_id: i64, _m: &[u8], _at: i64, _count: i64, _wait: i64) -> i64 {
+    0
+}
+
+pub fn nk_net_ready(_id: i64) -> i64 {
+    16
+}
+
+pub fn nk_net_wait(_ms: i64) -> i64 {
+    0
+}
+
+pub fn nk_net_close(_id: i64) -> i64 {
+    0
+}
+
+pub fn nk_net_trust(_buffer: &[u8]) -> i64 {
+    0
+}
+
+pub fn nk_exit(code: i64) -> i64 {
+    std::process::exit(code as i32)
+}

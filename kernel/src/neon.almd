@@ -104,6 +104,27 @@ fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   }
 }
 
+fn scalar_same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let u = bits.bit(i, 29)
+  let a = get(regs, bits.field(i, 5, 5), 8, 0)
+  let b = get(regs, bits.field(i, 16, 5), 8, 0)
+  let v = match (u, bits.field(i, 11, 5)) {
+    (0, 16) => int.wrap_add(a, b),
+    (1, 16) => int.wrap_sub(a, b),
+    (0, 17) => all_ones(int.band(a, b) != 0, 8),
+    (1, 17) => all_ones(a == b, 8),
+    (0, 6) => all_ones(a > b, 8),
+    (0, 7) => all_ones(a >= b, 8),
+    (1, 6) => all_ones(ugt(a, b, 8), 8),
+    (1, 7) => all_ones(not ugt(b, a, 8), 8),
+    _ => shift_by(a, b, 8, u == 0),
+  }
+  var out = bytes.zeros(16)
+  put(out, 8, 0, v)
+  finish(regs, bits.field(i, 0, 5), out, 0)
+  flags
+}
+
 fn lane_of(regs: Bytes, v: Int, eb: Int, k: Int, u: Int) -> Int = {
   let x = get(regs, v, eb, k)
   if u == 1 then x else signed(x, eb)

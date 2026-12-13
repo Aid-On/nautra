@@ -15,6 +15,8 @@ on:
       - src/playground.almd
       - src/exit.almd
       - src/grants.almd
+      - kernel/src/**
+      - scripts/build-playground.sh
       - .github/workflows/docs.yml
   pull_request:
     paths:
@@ -24,6 +26,8 @@ on:
       - src/playground.almd
       - src/exit.almd
       - src/grants.almd
+      - kernel/src/**
+      - scripts/build-playground.sh
       - .github/workflows/docs.yml
   workflow_dispatch:
 

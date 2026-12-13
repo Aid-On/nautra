@@ -210,6 +210,7 @@ fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 2070 then count(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.field(i, 10, 12) == 3182 then add_across(regs, i, flags)
   else if bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 then scalar_misc(regs, i, flags)
+  else if bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 22, 2) == 3 and list.contains([16, 17, 6, 7, 8], bits.field(i, 11, 5)) then neon.scalar_same(regs, i, flags)
   else if bits.field(i, 21, 11) == 752 and bits.field(i, 10, 6) == 1 then {
     let (eb, index) = element(bits.field(i, 16, 5))
     let v = lane(regs, bits.field(i, 5, 5), eb, index)
@@ -457,7 +458,21 @@ fn scalar_misc(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let n = bits.field(i, 5, 5)
   let raw = if double then bytes.get_i64_le(regs, vat(n)) ?? 0 else bytes.get_u32_le(regs, vat(n)) ?? 0
-  match (bits.bit(i, 23), bits.field(i, 12, 5)) {
+  let opcode = bits.field(i, 12, 5)
+  if bits.field(i, 22, 2) == 3 and opcode >= 8 and opcode <= 11 and not (unsigned and opcode == 10) then {
+    let v = match (unsigned, opcode) {
+      (false, 8) => if raw > 0 then -1 else 0,
+      (true, 8) => if raw >= 0 then -1 else 0,
+      (false, 9) => if raw == 0 then -1 else 0,
+      (true, 9) => if raw <= 0 then -1 else 0,
+      (false, 10) => if raw < 0 then -1 else 0,
+      (false, 11) => if raw < 0 then int.wrap_sub(0, raw) else raw,
+      _ => int.wrap_sub(0, raw),
+    }
+    set_pair(regs, d, v, 0)
+    flags
+  }
+  else match (bits.bit(i, 23), opcode) {
     (1, 27) => {
       let v = scalar(regs, n, double)
       set_pair(regs, d, bits.fit(if unsigned then to_unsigned(v, size) else to_signed(v, size), if double then 1 else 0), 0)

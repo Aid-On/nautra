@@ -1,3 +1,4 @@
+import self.net
 import self.sched
 import self.vfs
 import env
@@ -5,6 +6,10 @@ import fs
 import io
 import process
 import zlib
+
+@extern(rs, "host", "nk_exit")
+@extern(wasm, "nautra_kernel", "exit")
+fn host_exit(code: Int) -> Int
 
 effect fn layer(t: vfs.Tree, path: String) -> Result[vfs.Tree, String] = {
   let raw = fs.read_bytes(path)!
@@ -17,6 +22,18 @@ effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match s
   none => err("--file wants INSIDE=OUTSIDE"),
 }
 
+fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
+  ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"] |> list.fold(t, (acc, path) => {
+    let had = match vfs.resolve(acc, "/", path, true) {
+      ok(real) => match vfs.node(acc, real) {
+        some(n) => if n.kind == vfs.regular() then vfs.contents(acc, n) else bytes.new(),
+        none => bytes.new(),
+      },
+      err(_) => bytes.new(),
+    }
+    vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
+  })
+
 type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int }
 
 effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
@@ -28,6 +45,10 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
     "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
+    "--name" => {
+      net.allow(value)
+      setup(rest, c)
+    },
     "--" => ok({ ...c, command: list.drop(args, 1) }),
     _ => ok({ ...c, command: args }),
   }
@@ -42,14 +63,21 @@ fn searched(t: vfs.Tree, envs: List[String], program: String) -> String =
   }
 
 effect fn main() -> Unit = {
-  let c = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let pem = if net.enabled() then net.trust() else bytes.new()
+  let c = if bytes.len(pem) > 0 then { ...given, tree: trusted(given.tree, pem) } else given
   match c.command {
     [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {
       let shown = [vfs.base(program)] + list.drop(c.command, 1)
       let envs = if c.envs == [] then ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=xterm"] else c.envs
       match sched.run(c.tree, searched(c.tree, envs, program), shown, envs, c.memory) {
-        ok(code) => process.exit(code),
+        ok(code) => {
+          if code >= 126 then {
+            let _ = host_exit(code)
+          }
+          process.exit(code)
+        },
         err(e) => {
           io.eprint("nautra: ${e}\n")
           process.exit(127)
