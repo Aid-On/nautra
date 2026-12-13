@@ -434,7 +434,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Err(reason) => return refused(reason),
     };
     let component = inspect::is_component(&bytes);
-    if tools.is_some() && !component {
+    if tools.is_some() && !component && !(kernel && request["kernel_net"] == json!(true)) {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }
     let deadline = Deadline::arm(limits.timeout_ms);
