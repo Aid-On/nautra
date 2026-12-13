@@ -304,7 +304,7 @@ local effect fn kernel_linux(line: grants.RunLine) -> Option[Value] =
     let (store_dir, _, manifest, launch, _) = linux_image(line)!
     if not linux.kernel_starts(launch) then none else {
       let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, [])!
-      some(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants)!)!)
+      some(value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants)!)!, value.object([("compiled", value.string(store.compiled_dir()!))])))
     }
   }
 
