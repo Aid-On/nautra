@@ -15,8 +15,8 @@ fn grow(mut m: Bytes, want: Int) -> Int = {
   let s = state.space(at)
   if want < s.floor or want > s.top - 65536 then s.brk
   else {
-    if want > s.brk then bytes.copy_from(m, bytes.zeros(want - s.brk), s.brk, 0, want - s.brk)
-    state.put_space(at, { ...s, brk: want })
+    if want > s.brk then user.clear(m, s.brk, int.min(want, s.peak))
+    state.put_space(at, { ...s, brk: want, peak: int.max(s.peak, want) })
     want
   }
 }
@@ -38,6 +38,7 @@ fn stored(m: Bytes, r: state.Region) -> Unit =
         if nodes.read(ino, r.off + k, run) != bytes.slice(m, r.at + k, r.at + k + run) then nodes.write(ino, r.off + k, m, r.at + k, run, state.now())
         k = k + run
       }
+      nodes.settled(ino)
     }
   }
 
@@ -130,6 +131,15 @@ fn copied(to: Int) -> Unit =
 
 fn limit(m: Bytes) -> Int = bytes.len(m) - 8388608
 
+fn emptied_at(mut m: Bytes, space: Int, at: Int, size: Int) -> Unit = {
+  let s = state.space(space)
+  if at < user.page(s.peak) then user.clear(m, at, at + size)
+  else {
+    user.clear(m, int.max(at, s.low), at + size)
+    if at < s.low then state.put_space(space, { ...s, low: at })
+  }
+}
+
 fn touched(from: Int, to: Int) -> Unit = {
   let s = state.us().space
   let c = state.take_code(s)
@@ -182,7 +192,7 @@ fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: In
     some((addr, left)) => {
       if fixed then cut(m, at, addr, addr + size)
       state.put_room(at, left)
-      bytes.copy_from(m, bytes.zeros(size), addr, 0, size)
+      emptied_at(m, at, addr, size)
       if v.kind == state.file_kind() then {
         let _ = nodes.fill(m, v.ino, off, addr, size)
       }
@@ -219,7 +229,7 @@ fn remap(mut m: Bytes, old: Int, old_size: Int, new_size: Int, flags: Int, to: I
   }
   else if int.band(flags, 2) == 0 and room.free(r, old + had, old + want) and region == none then {
     state.put_room(at, room.claim(r, old + had, old + want))
-    bytes.copy_from(m, bytes.zeros(want - had), old + had, 0, want - had)
+    emptied_at(m, at, old + had, want - had)
     touched(old + had, old + want)
     old
   }
@@ -230,7 +240,7 @@ fn remap(mut m: Bytes, old: Int, old_size: Int, new_size: Int, flags: Int, to: I
       if int.band(flags, 2) != 0 then cut(m, at, addr, addr + want)
       state.put_room(at, left)
       let kept = bytes.slice(m, old, old + int.min(had, want))
-      bytes.copy_from(m, bytes.zeros(want), addr, 0, want)
+      emptied_at(m, at, addr, want)
       bytes.copy_from(m, kept, addr, 0, bytes.len(kept))
       match region {
         some(x) => {
@@ -261,7 +271,7 @@ fn advised(mut m: Bytes, at: Int, len: Int, advice: Int) -> Int =
     for r in mine {
       stored(m, r)
     }
-    bytes.copy_from(m, bytes.zeros(size), at, 0, size)
+    user.clear(m, at, at + size)
     for r in mine {
       loaded(m, r)
     }

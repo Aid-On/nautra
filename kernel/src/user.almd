@@ -1,5 +1,16 @@
 fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
 
+let ZEROS = bytes.zeros(65536)
+
+fn clear(mut m: Bytes, from: Int, to: Int) -> Unit = {
+  var at = from
+  while at < to {
+    let n = int.min(65536, to - at)
+    bytes.copy_from(m, ZEROS, at, 0, n)
+    at = at + n
+  }
+}
+
 fn cstring(m: Bytes, a: Int) -> Option[String] = match text_at(m, a, 4096) {
   some(b) => some(bytes.to_string_lossy(b)),
   none => none,

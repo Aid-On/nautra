@@ -219,6 +219,10 @@ fn turned(ino: Int) -> Unit =
     TURNED = TURNED + [ino]
   }
 
+fn settled(ino: Int) -> Unit = {
+  TURNED = list.filter(TURNED, (x) => x != ino)
+}
+
 fn take_turned() -> List[Int] = {
   let all = TURNED
   TURNED = []

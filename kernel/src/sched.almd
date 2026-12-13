@@ -19,6 +19,8 @@ import random
 
 type Fresh = { ino: Int, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, groups: List[Int], cwd: Int }
 
+var SPARE: List[Bytes] = []
+
 var MEMORY: Map[Int, Bytes] = map.new()
 
 fn slice() -> Int = 200000
@@ -320,8 +322,16 @@ fn used_ranges(s: state.Space) -> List[(Int, Int)] = {
   [(4096, user.page(s.brk))] + (list.zip(begins, ends) |> list.filter(((lo, hi)) => hi > lo))
 }
 
+fn blank(size: Int) -> Bytes = match SPARE {
+  [first, ..rest] => if bytes.len(first) == size then {
+    SPARE = rest
+    first
+  } else bytes.zeros(size),
+  [] => bytes.zeros(size),
+}
+
 fn copy_of(m: Bytes, s: state.Space) -> Bytes = {
-  var new = bytes.zeros(bytes.len(m))
+  var new = blank(bytes.len(m))
   for (lo, hi) in used_ranges(s) {
     bytes.copy_from(new, m, lo, lo, hi - lo)
   }
@@ -329,8 +339,9 @@ fn copy_of(m: Bytes, s: state.Space) -> Bytes = {
 }
 
 fn wiped(mut m: Bytes, s: state.Space) -> Unit =
-  for (lo, hi) in used_ranges(s) {
-    bytes.copy_from(m, bytes.zeros(hi - lo), lo, 0, hi - lo)
+  {
+    user.clear(m, 4096, user.page(s.peak))
+    user.clear(m, if s.low < s.brk then s.brk else s.low, s.size)
   }
 
 fn clone(mut m: Bytes, regs: Bytes, flags: Int, stack: Int, parent_at: Int, tls: Int, child_at: Int) -> Int = {
@@ -412,7 +423,7 @@ effect fn begun(mut m: Bytes, mut regs: Bytes, ex: kernel.Exec, shown: String) -
     let sp = elf.prepare_stack(m, img, ex.args, ex.envs, ex.path, seed, state.us())
     let floor = user.page(img.end)
     let p = state.us()
-    state.put_space(p.space, { users: 1, size: bytes.len(m), brk: floor, floor: floor, top: img.top, gaps: [], regions: [] })
+    state.put_space(p.space, { users: 1, size: bytes.len(m), brk: floor, floor: floor, top: img.top, low: img.top, peak: floor, gaps: [], regions: [] })
     let heat = threshold()!
     state.put_code(p.space, jit.fresh(if translating()! then state.new_code() else 0, heat))
     state.put_proc({ ...p, exe: shown, args: joined(ex.args) })
@@ -695,10 +706,11 @@ fn settled(mut regs: Bytes, r: Int, nr: Int) -> Unit = {
   }
 }
 
-effect fn boot(f: Fresh) -> Result[(Bytes, Bytes), String] = {
+effect fn boot(f: Fresh) -> Result[Bytes, String] = {
   state.start()
+  state.booted(random.bytes(16))
   clock()!
-  state.put_space(1, { users: 1, size: f.memory, brk: 0, floor: 0, top: 0, gaps: [], regions: [] })
+  state.put_space(1, { users: 1, size: f.memory, brk: 0, floor: 0, top: 0, low: 0, peak: 0, gaps: [], regions: [] })
   state.put_proc({ ...state.no_one(), pid: 1, pgid: 1, sid: 1, space: 1, cwd: f.cwd, uid: f.uid, euid: f.uid, suid: f.uid, gid: f.gid, egid: f.gid, sgid: f.gid, groups: f.groups, caps: if f.uid == 0 then 5 else 0, state: state.running(), born: state.mono() })
   state.put_thread({ ...state.no_thread(), tid: 1, pid: 1, state: state.running() })
   state.become(1)
@@ -713,26 +725,28 @@ effect fn boot(f: Fresh) -> Result[(Bytes, Bytes), String] = {
       _ => "${f.path}: cannot be started (${e})",
     }),
     ok(ex) => {
-      var m = bytes.zeros(f.memory)
+      var m = blank(f.memory)
       var regs = cpu.fresh()
       let wrong = begun(m, regs, ex, vfs.located(f.cwd, f.path, 0))!
-      if wrong != "" then err(wrong) else ok((m, regs))
+      store(1, m)
+      if wrong != "" then err(wrong) else ok(regs)
     },
   }
 }
 
 effect fn run(f: Fresh, keep_to: String) -> Result[Int, String] = {
-  let (m, regs) = boot(f)!
-  ok(going(m, regs, keep_to)!)
+  let regs = boot(f)!
+  ok(going(regs, keep_to)!)
 }
 
 effect fn restored(data: Bytes) -> Result[Unit, String] = ok(())
 
 effect fn resumed(data: Bytes) -> Int = 1
 
-effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
-  var m = first
+effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var held = state.us().space
+  var m = bytes.new()
+  m = stored(held)
   var regs = first_regs
   var left = slice()
   var result: Option[Int] = none
@@ -788,7 +802,12 @@ effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
       let now = state.me()
       if died != 0 then {
         let one = state.pid() == 1
-        if end_process(m, died)! then m = bytes.new()
+        let was = state.space(held)
+        if end_process(m, died)! then {
+          wiped(m, was)
+          SPARE = SPARE + [m]
+          m = bytes.new()
+        }
         if one then result = some(128 + int.band(died, 127))
         held = if bytes.len(m) == 0 then 0 else held
       }
@@ -844,7 +863,10 @@ effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
               let _ = futex_wake(maps.place_of(t1.clear), 1, all_bits())
             }
             if tracing then say("${who} ${nr}(${a0})")!
+            let was = state.space(held)
             if end_process(m, int.bshl(int.band(a0, 255), 8))! then {
+              wiped(m, was)
+              SPARE = SPARE + [m]
               m = bytes.new()
               held = 0
             }
@@ -883,7 +905,7 @@ effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
                     store(held, m)
                     held = state.new_id()
                     m = bytes.new()
-                    m = bytes.zeros(size)
+                    m = blank(size)
                     state.put_space(held, { ...state.no_space(), users: 1, size: size })
                     state.put_proc({ ...state.us(), space: held })
                   } else {

@@ -2,6 +2,7 @@ import self.nodes
 import self.state
 import self.user
 import datetime
+import random
 
 fn floor() -> Int = 1099511627776
 
@@ -52,6 +53,10 @@ fn common() -> List[Entry] = [
   { id: 42, up: 17, name: "somaxconn", kind: 32768 },
   { id: 43, up: 18, name: "ip_local_port_range", kind: 32768 },
   { id: 44, up: 14, name: "swappiness", kind: 32768 },
+  { id: 45, up: 13, name: "random", kind: 16384 },
+  { id: 46, up: 45, name: "uuid", kind: 32768 },
+  { id: 47, up: 45, name: "boot_id", kind: 32768 },
+  { id: 48, up: 45, name: "entropy_avail", kind: 32768 },
 ]
 
 fn own() -> List[Entry] = [
@@ -73,6 +78,7 @@ fn own() -> List[Entry] = [
   { id: 17, up: 1, name: "oom_score_adj", kind: 32768 },
   { id: 18, up: 1, name: "cgroup", kind: 32768 },
   { id: 19, up: 1, name: "loginuid", kind: 32768 },
+  { id: 20, up: 1, name: "smaps", kind: 32768 },
 ]
 
 fn table(pid: Int) -> List[Entry] = if pid == 0 then common() else own()
@@ -214,6 +220,33 @@ fn maps(p: state.Proc) -> String = {
   }
 }
 
+fn forked(p: state.Proc) -> Bool =
+  state.all_procs() |> list.any((k) => {
+    let q = state.proc(k)
+    q.space != p.space and q.state != state.zombie() and (q.ppid == p.pid or p.ppid == k)
+  })
+
+fn smaps(p: state.Proc) -> String = {
+  let shared = forked(p)
+  maps(p)
+    |> string.lines
+    |> list.filter((l) => l != "")
+    |> list.map((l) => {
+      let ends = string.split(list.get(string.split(l, " "), 0) ?? "", "-") |> list.map((x) => int.parse_radix(x, 16) ?? 0)
+      let size = ((list.get(ends, 1) ?? 0) - (list.get(ends, 0) ?? 0)) / 1024
+      let row = (name: String, n: Int) => "${string.pad_end(name + ":", 16, " ")}${string.pad_start(int.to_string(n), 8, " ")} kB\n"
+      l + "\n" + row("Size", size) + row("KernelPageSize", 4) + row("MMUPageSize", 4) + row("Rss", size) + row("Pss", size) + row("Shared_Clean", 0) + row("Shared_Dirty", if shared then size else 0)
+        + row("Private_Clean", 0) + row("Private_Dirty", if shared then 0 else size) + row("Referenced", size) + row("Anonymous", size) + row("LazyFree", 0) + row("AnonHugePages", 0) + row("Swap", 0) + row("SwapPss", 0) + row("Locked", 0)
+        + "VmFlags: rd wr mr mw me ac\n"
+    })
+    |> list.join("")
+}
+
+fn uuid(raw: Bytes) -> String = {
+  let h = bytes.to_list(raw) |> list.enumerate |> list.map(((k, b)) => hex(if k == 6 then int.bor(int.band(b, 15), 64) else if k == 8 then int.bor(int.band(b, 63), 128) else b, 2)) |> list.join("")
+  "${string.slice(h, 0, 8)}-${string.slice(h, 8, 12)}-${string.slice(h, 12, 16)}-${string.slice(h, 16, 20)}-${string.slice(h, 20, 32)}\n"
+}
+
 fn limits(p: state.Proc) -> String = {
   let row = (name: String, soft: String, hard: String, unit: String) => string.pad_end(name, 26, " ") + string.pad_end(soft, 21, " ") + string.pad_end(hard, 21, " ") + string.pad_end(unit, 10, " ") + "\n"
   let endless = "unlimited"
@@ -252,6 +285,9 @@ effect fn common_text(e: Int) -> String = {
     42 => "4096\n",
     43 => "32768\t60999\n",
     44 => "60\n",
+    46 => uuid(random.bytes(16)),
+    47 => uuid(state.boot()),
+    48 => "256\n",
     _ => "",
   }
 }
@@ -265,6 +301,7 @@ effect fn text(ino: Int) -> Bytes = {
     2 => status(p),
     3 => stat_line(p),
     4 => maps(p),
+    20 => smaps(p),
     7 => "${short(p)}\n",
     13 => "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n3 1 0:3 / /dev rw,nosuid - tmpfs tmpfs rw\n",
     14 => "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid 0 0\n",
