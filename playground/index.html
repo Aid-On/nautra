@@ -81,8 +81,8 @@ details a{color:var(--sky)}
     <div class="glass screen" id="screen" role="log" aria-live="polite"><div id="term"></div><div class="prompt"><span class="c-y">&gt;</span><input id="cmd" aria-label="コマンド" spellcheck="false" autocomplete="off" autocapitalize="off"></div></div>
   </section>
   <section class="dev linux" aria-label="Linux のパソコン">
-    <div class="bar"><span class="led" id="lamp2"></span>Linux のパソコン<span class="model">Linux 7.3 · Wasm</span><button class="power" id="power" type="button">電源を入れる</button></div>
-    <div class="glass xt" id="xt"><div class="off" id="off">電源を入れると、このブラウザの中で Linux が起動します。<br>カーネルを一度だけ取ってきます（約 12 MB）。</div></div>
+    <div class="bar"><span class="led" id="lamp2"></span>Linux のパソコン<span class="model">Nautra kernel · Wasm</span><button class="power" id="power" type="button">電源を入れる</button></div>
+    <div class="glass xt" id="xt"><div class="off" id="off">電源を入れると、このブラウザの中で Linux のプログラムが動きます。<br>カーネル（約 0.4 MB）と alpine の中身（約 3 MB）を一度だけ取ってきます。</div></div>
   </section>
   </div>
   <div class="cables"><div class="cable" id="cable" aria-hidden="true"></div><div class="cable cut" id="cable2" aria-hidden="true"><i>未接続</i></div></div>
@@ -99,7 +99,7 @@ details a{color:var(--sky)}
 
 <footer>
 <span>画面をクリックしてコマンドを打つ・↑ で前のコマンド・<code>help</code>・<code>clear</code>。本物の鍵は httpbin.org にだけ送られます。Linux のパソコンは電源を入れると、同じ出口だけを通って外へ出ます。</span>
-<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンのカーネルは <a href="https://github.com/pithings/unkernel">unkernel</a> 0.3.0-261130-3ef745b（Linux 7.3 を Wasm にしたもの、GPL-2.0）で、公開されている npm の配布元から取ってきます。それを動かす土台（<code>playground/linux.mjs</code>）は Nautra のもので、<a href="https://github.com/NJannasch/unkernel-rs">unkernel-rs</a> を改良した <a href="https://github.com/Aid-On/nautra-linux">nautra-linux</a> と同じ作りです。ネットワークは持たず、外へ出る道は vsock の 1 本（<code>playground/vsock.mjs</code>）だけで、その先が出口です。箱の中は HTTP のプロキシ、外へは必ず HTTPS で出ます。</div></details>
+<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンのカーネルは Nautra 自身（<code>kernel/</code>）です。Linux のプログラムが呼ぶシステムコールに Nautra が Almide で答え、それを Wasm にしたものがこのページで動いています。ブラウザとのつなぎ（<code>playground/nautra.mjs</code>）も Nautra のものです。中身は alpine の minirootfs で、このサイトに置いたものを取ってきます。ネットワークの装置はなく、許可した名前だけが引けて、その接続はすべて Nautra の出口へ渡ります。箱の中は HTTP、外へは必ず HTTPS で出ます。</div></details>
 </footer>
 </main>
 <script>{
@@ -167,7 +167,7 @@ const placeholder=()=>"nautra-secret-"+[...crypto.getRandomValues(new Uint8Array
 const shq=(t)=>"'"+String(t).replace(/'/g,"'\\''")+"'";
 function powerOff(){
   if(!linux)return;
-  linux.vm.stop();linux.vsock.shutdown();linux.term.dispose();linux=null;
+  linux.vm.stop();linux.term.dispose();linux=null;
   $("xt").innerHTML='<div class="off" id="off">電源を切りました。</div>';$("lamp2").classList.remove("on");$("cable2").classList.add("cut");$("power").textContent="電源を入れる";
 }
 async function bootLinux(text){
@@ -176,7 +176,7 @@ async function bootLinux(text){
   btn.disabled=true;
   const off=$("off");if(off)off.textContent="カーネルを取ってきて起動しています…";
   try{
-    const [{createLinux},{createVsock},{exitProxy},policy]=await Promise.all([import("./linux.mjs"),import("./vsock.mjs"),import("./proxy.mjs"),import("./policy.js"),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s);const c=document.createElement("link");c.rel="stylesheet";c.href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css";document.head.appendChild(c)})]);
+    const [{createLinux},{exitProxy},policy,rootfs]=await Promise.all([import("./nautra.mjs"),import("./proxy.mjs"),import("./policy.js"),fetch("alpine.tar.gz").then((r)=>{if(!r.ok)throw new Error("the image's files could not be fetched");return r.arrayBuffer()}),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s);const c=document.createElement("link");c.rel="stylesheet";c.href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css";document.head.appendChild(c)})]);
     await policy.init();
     const parsed=JSON.parse(policy.parse_line(text.trim().split(/\s+/).slice(2).join(" ")));
     if(parsed.error)throw new Error(parsed.error);
@@ -186,20 +186,22 @@ async function bootLinux(text){
     if(missing)throw new Error(`${missing.name} has no value: the playground holds API_TOKEN only`);
     const runText=JSON.stringify(run);
     run.secrets.forEach((s)=>line(`(${s.name} は ${s.placeholder} として Linux の中に置いた)`,"c-b"));
-    const vsock=createVsock({1080:exitProxy({
+    const proxy=exitProxy({
       decide:(method,url,headers)=>JSON.parse(policy.decide(runText,JSON.stringify({method,url,headers}))),
       scrub:(t)=>policy.scrub(runText,t),
       log:(m)=>logExit(m,$("cable2")),
-    })});
+    });
+    const names=[...new Set([...run.net.map((r)=>r.host),...run.secrets.flatMap((s)=>s.hosts.map((r)=>r.host))])];
+    const env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","PS1=~ # ",...run.env.map(([n,v])=>`${n}=${v}`),...run.secrets.map((s)=>`${s.name}=${s.placeholder}`)];
     const box=$("xt");box.innerHTML="";
     const term=new Terminal({fontFamily:'"DotGothic16", ui-monospace, monospace',fontSize:15,cursorBlink:true,theme:{background:"#0a0c0f",foreground:"#eef0f2",cursor:"#ffcc4d"}});
     const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
-    term.write("\x1b[33mLinux を起動しています…\x1b[0m\r\n");
-    let seen="",ready=false;
-    const env=[...run.env,...run.secrets.map((s)=>[s.name,s.placeholder])].map(([n,v])=>`${n}=${shq(v)}`).join(" ");
-    const setup=`ip link set lo up; (nc -lk -s 127.0.0.1 -p 3128 -e kwbox vsock connect 1080 &); export http_proxy=http://127.0.0.1:3128 ${env}; clear; echo 'このパソコンにネットワークはありません。外へ出る道は Nautra の出口への 1 本だけです。'; echo 'API_TOKEN='"$API_TOKEN"; echo '試す: wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'\n`;
-    const vm=await createLinux({vsock,write:(b)=>{term.write(b);if(!ready){seen=(seen+new TextDecoder().decode(b)).slice(-200);if(/~ # /.test(seen)){ready=true;vm.write(setup)}}}});
-    linux={vm,vsock,term};$("lamp2").classList.add("on");$("cable2").classList.remove("cut");btn.textContent="電源を切る";
+    term.write("\x1b[33mこのパソコンのカーネルは Nautra です。Linux のプログラムのシステムコールに、Nautra が Almide で答えます。\x1b[0m\r\n");
+    term.write("ネットワークは、許可した名前だけが引けます。外へ出る道は Nautra の出口だけです。\r\n");
+    term.write("試す: wget -qO- --header \"Authorization: Bearer $API_TOKEN\" http://httpbin.org/headers\r\n\r\n");
+    const vm=await createLinux({write:(t)=>term.write(t),layers:[{name:"alpine.tar.gz",data:new Uint8Array(rootfs)}],args:["/bin/sh","-i"],names,env,connect:(conn)=>proxy(conn)});
+    vm.done.then((code)=>{term.write(`\r\n\x1b[33m(終了 ${code})\x1b[0m\r\n`)});
+    linux={vm,term};$("lamp2").classList.add("on");$("cable2").classList.remove("cut");btn.textContent="電源を切る";
     term.onData((d)=>vm.write(d));
     const size=()=>{fit.fit();vm.resize(term.cols,term.rows)};
     new ResizeObserver(size).observe(box);size();term.focus();
