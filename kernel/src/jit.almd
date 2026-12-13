@@ -48,6 +48,7 @@ fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
 
 fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
   bytes.copy_from(m, regs, 0, 0, cpu.size())
+  cpu.release(m)
   let after = run(m, budget, j)
   bytes.copy_from(regs, m, 0, 0, cpu.size())
   after

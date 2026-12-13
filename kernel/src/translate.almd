@@ -1,4 +1,5 @@
 import self.bits
+import self.cpu
 import self.crypto
 import self.simd
 import self.wasm
@@ -698,7 +699,13 @@ fn system(mut out: Bytes, i: Int) -> Int = {
   let crm = bits.field(i, 8, 4)
   let op2 = bits.field(i, 5, 3)
   let t = bits.field(i, 0, 5)
-  if op0 == 0 then 1
+  if op0 == 0 then {
+    if op1 == 3 and crn == 3 and op2 == 2 then {
+      k(out, 0)
+      regstore(out, cpu.at_reserved())
+    }
+    1
+  }
   else if op0 == 1 then 0
   else if read then match (op0, op1, crn, crm, op2) {
     (3, 3, 13, 0, 2) => {
@@ -2207,25 +2214,50 @@ fn exclusive(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
         gload(out, n, false, n)
         s(out, l_v())
       }
+      if not ordered then {
+        g(out, l_a())
+        regstore(out, cpu.at_reserved())
+      }
       g(out, l_u())
       wx(out, t)
       if two then {
         g(out, l_v())
         wx(out, t2)
       }
-    } else {
+    }
+    else if ordered then {
       ea(out)
       rx(out, t)
       wasm.access(out, store_op(n), 0, 0)
+    } else {
+      rx(out, t)
+      s(out, l_u())
+      if two then {
+        rx(out, t2)
+        s(out, l_v())
+      }
+      g(out, l_a())
+      regload(out, cpu.at_reserved())
+      o(out, 82)
+      o(out, 173)
+      s(out, l_w())
+      k(out, 0)
+      regstore(out, cpu.at_reserved())
+      g(out, l_w())
+      o(out, 80)
+      o(out, 4)
+      o(out, 64)
+      ea(out)
+      g(out, l_u())
+      wasm.access(out, store_op(n), 0, 0)
       if two then {
         ea(out)
-        rx(out, t2)
+        g(out, l_v())
         wasm.access(out, store_op(n), 0, n)
       }
-      if not ordered then {
-        k(out, 0)
-        wx(out, status)
-      }
+      o(out, 11)
+      g(out, l_w())
+      wx(out, status)
     }
     1
   }

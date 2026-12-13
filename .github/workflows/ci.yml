@@ -179,6 +179,8 @@ jobs:
       - name: Each instruction of busybox, musl, OpenSSL and Python, on the processor and on nautra's
         run: python3 kernel/check/cpu.py target/native target/cpucheck target/bin/bin/busybox.static target/bin/py/ld-musl-aarch64.so.1 target/bin/py/libcrypto.so.3 target/bin/py/libpython3.13.so.1.0 target/bin/py/lib-dynload/*.so
       - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Two threads adding to one number lose no addition
+        run: bash kernel/check/threads.sh target/nautra
       - run: cd kernel && ../.tools/almide/almide build src/jitcheck.almd --target wasm --allow-incomplete-verification -o ../target/jitcheck.wasm
       - name: Each of those instructions, translated to Wasm and interpreted
         run: |
