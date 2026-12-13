@@ -28,7 +28,7 @@ def parts(pid):
         elif w[0] == "Rss:": runs[-1][2] += int(w[1])
     runs.sort(key=lambda r: -r[2]); small = sum(r[2] for r in runs[12:]) >> 10
     return ", ".join(f"{r >> 10}/{(hi - lo) >> 20}{n[-14:]}" for lo, hi, r, n in runs[:12]) + f" and {len(runs) - 12} more {small}"
-image = "docker.io/library/python:3.13-alpine"
+image = "mirror.gcr.io/library/python:3.13-alpine"
 def run(label, extra, program, home):
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": home, "NAUTRA_TEST_RESOLVE": "evil.test=127.0.0.1", **extra}
     begun = time.time(); p = subprocess.Popen([nautra, "run", "--linux", "--allow-net", f"evil.test:{s.server_port}", "--allow-net", f"127.0.0.0/8:{s.server_port}", image, "python3", "-c", program], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

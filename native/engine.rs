@@ -540,6 +540,10 @@ fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }
+    if inline {
+        config.generate_address_map(false);
+        config.native_unwind_info(false);
+    }
     if inline && std::env::var_os("NAUTRA_NO_INLINE").is_none() {
         config.compiler_inlining(wasmtime::Inlining::Yes);
     }

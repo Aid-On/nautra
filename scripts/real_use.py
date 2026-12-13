@@ -11,12 +11,12 @@ nautra = str(pathlib.Path(args.nautra).resolve())
 here = pathlib.Path(__file__).resolve().parent.parent
 env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": os.environ.get("NAUTRA_HOME") or tempfile.mkdtemp()}
 
-debian = "docker.io/library/debian:trixie-slim"
-python = "docker.io/library/python:3.13-slim"
-small_python = "docker.io/library/python:3.13-alpine"
-node = "docker.io/library/node:22-slim"
-redis = "docker.io/library/redis:7-alpine"
-caddy = "docker.io/library/caddy:2-alpine"
+debian = "mirror.gcr.io/library/debian:trixie-slim"
+python = "mirror.gcr.io/library/python:3.13-slim"
+small_python = "mirror.gcr.io/library/python:3.13-alpine"
+node = "mirror.gcr.io/library/node:22-slim"
+redis = "mirror.gcr.io/library/redis:7-alpine"
+caddy = "mirror.gcr.io/library/caddy:2-alpine"
 
 quietly = "{ %s; } >/tmp/log 2>&1 || { tail -30 /tmp/log >&2; exit 9; }; "
 
