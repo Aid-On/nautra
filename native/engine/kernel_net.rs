@@ -62,7 +62,7 @@ impl KernelNet {
     }
 }
 
-fn net(caller: &mut Caller<'_, ModuleCtx>) -> Option<&mut KernelNet> {
+fn net<'a>(caller: &'a mut Caller<'_, ModuleCtx>) -> Option<&'a mut KernelNet> {
     caller.data_mut().net.as_mut()
 }
 
