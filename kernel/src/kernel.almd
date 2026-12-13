@@ -472,6 +472,15 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     ok(path) => if (vfs.node(p.tree, path) ?? vfs.root_node()).kind == vfs.directory() then (0, { ...p, cwd: path }) else (errno(20), p),
     err(e) => (errno(e), p),
   },
+  43 => match lookup(p, m, -100, a0, true) {
+    ok(_) => if give(m, a1, fs_stats()) then (0, p) else (errno(14), p),
+    err(e) => (errno(e), p),
+  },
+  44 => if not map.contains(p.files, a0) then (errno(9), p) else if give(m, a1, fs_stats()) then (0, p) else (errno(14), p),
+  50 => match map.get(p.files, a0) {
+    none => (errno(9), p),
+    some(o) => if o.kind == dir_kind() then (0, { ...p, cwd: o.path }) else (errno(20), p),
+  },
   56 => open_at(m, p, a0, a1, a2, a3, datetime.now_ms() / 1000),
   57 => if map.contains(p.files, a0) then (0, drop_fd(p, a0)) else (errno(9), p),
   59 => make_pipe(m, p, a0, a1),
@@ -1368,6 +1377,12 @@ fn groups_of(t: vfs.Tree) -> List[Int] = {
     if list.len(fields) >= 4 and list.contains(string.split(list.get(fields, 3) ?? "", ","), "root") then int.parse(list.get(fields, 2) ?? "")? else none
   })
   [0] + member
+}
+
+fn fs_stats() -> Bytes = {
+  var b = bytes.zeros(120)
+  [16914836, 4096, 262144, 131072, 131072, 65536, 32768, 0, 255, 4096] |> list.enumerate |> list.each(((k, v)) => bytes.put_i64_le(b, k * 8, v))
+  b
 }
 
 fn script_line(file: Bytes) -> Option[List[String]] =

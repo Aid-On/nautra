@@ -396,6 +396,22 @@ fn convert(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: 
       set_gx(regs, d, to_signed(round_to(scalar(regs, n, double), 0), size))
       flags
     },
+    (2, 1) => {
+      set_gx(regs, d, to_unsigned(float.floor(scalar(regs, n, double)), size))
+      flags
+    },
+    (1, 1) => {
+      set_gx(regs, d, to_unsigned(float.ceil(scalar(regs, n, double)), size))
+      flags
+    },
+    (0, 5) => {
+      set_gx(regs, d, to_unsigned(float.round(scalar(regs, n, double)), size))
+      flags
+    },
+    (0, 1) => {
+      set_gx(regs, d, to_unsigned(round_to(scalar(regs, n, double), 0), size))
+      flags
+    },
     _ => -1,
   }
 }

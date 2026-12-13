@@ -41,7 +41,7 @@ for name in ["NAUTRA_LINUX_HELPER", "NAUTRA_KERNEL_WASM"]:
 def run(route, image, command):
     env = {**base, **({"NAUTRA_LINUX_RUNNER": "helper"} if route == "helper" else {})}
     try:
-        done = subprocess.run([str(nautra), "run", "--linux", "-q", image, *command], env=env, capture_output=True, text=True, timeout=600)
+        done = subprocess.run([str(nautra), "run", "--linux", "-q", image, *command], env=env, capture_output=True, text=True, timeout=int(os.environ.get("COMPAT_TIMEOUT") or 600))
         return done.returncode, done.stdout, done.stderr
     except subprocess.TimeoutExpired:
         return -1, "", "timed out"
