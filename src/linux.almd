@@ -149,7 +149,7 @@ local let LAYERS = "/layers"
 
 local let GUEST_MEMORY = 268435456
 
-local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
+local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
 
 effect fn kernel_grants(g: grants.Grants) -> Bool =
   env.get("NAUTRA_LINUX_RUNNER") != some("helper")
