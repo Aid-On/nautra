@@ -134,7 +134,7 @@ fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
       expect = here + 4
     }
     if left <= 0 and cpu.stop(m) == cpu.running() then cpu.halt(m, cpu.slice_over(), 0)
-    if list.len(pending) >= batch() or (pending != [] and cpu.stop(m) != cpu.running()) then {
+    if list.len(pending) >= batch() or (list.len(pending) > 0 and cpu.stop(m) != cpu.running()) then {
       let (code, heads, spans) = translate.bundle(pending)
       let base = load(j.space, m, code, heads, spans)
       size = size + bytes.len(code)
