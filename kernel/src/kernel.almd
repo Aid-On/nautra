@@ -551,6 +551,20 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   216 => remap(m, p, a0, a1, a2, a3),
   73 => poll(m, p, a0, a1, a2),
   20 => (errno(38), p),
+  158 => {
+    let groups = groups_of(p.tree)
+    if a0 == 0 then (list.len(groups), p)
+    else if a0 < list.len(groups) then (errno(22), p)
+    else {
+      var b = bytes.zeros(list.len(groups) * 4)
+      for (k, g) in list.enumerate(groups) {
+        bytes.put_u32_le(b, k * 4, g)
+      }
+      if give(m, a1, b) then (list.len(groups), p) else (errno(14), p)
+    }
+  },
+  159 => (0, p),
+  293 => (errno(38), p),
   198 => new_socket(p, a0, a1),
   199 => if a0 == 1 then make_pair(m, p, a1, a3) else (errno(97), p),
   103 => (0, p),
@@ -999,10 +1013,9 @@ fn prepare_exec(m: Bytes, p: Proc, path_at: Int, argv: Int, envp: Int) -> Result
         else if node.kind != vfs.regular() then err(13)
         else if int.band(node.mode, 73) == 0 then err(13)
         else {
-          let file = vfs.contents(p.tree, node)
-          match check_elf(file) {
-            some(e) => err(e),
-            none => ok({ real: real, path: path, args: args, envs: envs, file: file }),
+          match scripted(p.tree, vfs.contents(p.tree, node), path, args) {
+            err(e) => err(e),
+            ok((file, given)) => ok({ real: real, path: path, args: given, envs: envs, file: file }),
           }
         }
       },
@@ -1340,3 +1353,55 @@ effect fn recv_msg(mut m: Bytes, p: Proc, fd: Int, msg: Int, flags: Int) -> (Int
     else (0, p)
   },
 }
+
+fn groups_of(t: vfs.Tree) -> List[Int] = {
+  let text = match vfs.resolve(t, "/", "/etc/group", true) {
+    ok(real) => match vfs.node(t, real) {
+      some(n) => bytes.to_string_lossy(vfs.contents(t, n)),
+      none => "",
+    },
+    err(_) => "",
+  }
+  let member = string.split(text, "\n") |> list.filter_map((line) => {
+    let fields = string.split(line, ":")
+    if list.len(fields) >= 4 and list.contains(string.split(list.get(fields, 3) ?? "", ","), "root") then int.parse(list.get(fields, 2) ?? "") else none
+  })
+  [0] + member
+}
+
+fn script_line(file: Bytes) -> Option[List[String]] =
+  if bits.byte(file, 0) != 35 or bits.byte(file, 1) != 33 then none
+  else {
+    let head = bytes.to_string_lossy(bytes.slice(file, 2, int.min(bytes.len(file), 256)))
+    let first = string.split(head, "\n") |> list.first ?? ""
+    let words = string.split(string.trim(string.replace(first, "\t", " ")), " ") |> list.filter((w) => w != "")
+    match words {
+      [] => none,
+      [interp] => some([interp]),
+      [interp, ..rest] => some([interp, rest |> list.join(" ")]),
+    }
+  }
+
+fn scripted(t: vfs.Tree, file: Bytes, path: String, args: List[String]) -> Result[(Bytes, List[String]), Int] =
+  match script_line(file) {
+    none => match check_elf(file) {
+      some(e) => err(e),
+      none => ok((file, args)),
+    },
+    some(line) => {
+      let interp = list.get(line, 0) ?? ""
+      match vfs.resolve(t, "/", interp, true) {
+        err(_) => err(2),
+        ok(real) => match vfs.node(t, real) {
+          none => err(2),
+          some(n) => {
+            let inner = vfs.contents(t, n)
+            match check_elf(inner) {
+              some(e) => err(e),
+              none => ok((inner, line + [path] + list.drop(args, 1))),
+            }
+          },
+        },
+      }
+    },
+  }

@@ -142,6 +142,7 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let half = 8 / eb
   let from = if q == 1 then half else 0
   if eb == 8 then -1
+  else if opcode == 4 or opcode == 6 then high_narrow(regs, i, flags, eb, opcode == 6)
   else {
     var out = bytes.zeros(16)
     var known = true
@@ -167,6 +168,26 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
       flags
     }
   }
+}
+
+fn high_narrow(mut regs: Bytes, i: Int, flags: Int, eb: Int, minus: Bool) -> Int = {
+  let q = bits.bit(i, 30)
+  let rounding = bits.bit(i, 29) == 1
+  let wide = eb * 2
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  let d = bits.field(i, 0, 5)
+  let lanes = 8 / eb
+  var out = if q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+  for k in list.range(0, lanes) {
+    let a = get(regs, n, wide, k)
+    let b = get(regs, mm, wide, k)
+    let plain = if minus then int.wrap_sub(a, b) else int.wrap_add(a, b)
+    let total = if rounding then int.wrap_add(plain, int.bshl(1, eb * 8 - 1)) else plain
+    put(out, eb, (if q == 1 then lanes else 0) + k, int.band(int.bshr_logical(int.band(total, mask(wide)), eb * 8), mask(eb)))
+  }
+  finish(regs, d, out, 1)
+  flags
 }
 
 fn misc(mut regs: Bytes, i: Int, flags: Int) -> Int = {
