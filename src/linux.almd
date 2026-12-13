@@ -150,7 +150,7 @@ local let LAYERS = "/layers"
 
 local let MOUNTS = "/nautra-mounts"
 
-let GUEST_MEMORY = 268435456
+local let GUEST_MEMORY = 268435456
 
 local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
 
