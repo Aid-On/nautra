@@ -21,7 +21,7 @@ proc = ["ps", "kill"]
 # Porta's native sandbox, built in: what confines a tool or a check that is a
 # native command. Its native code is the kernel-facing half of nautra's
 # sister project. "." is nautra's own native code, the engine.
-native = ["porta_sandbox", ".", "nautra_linux"]
+native = ["porta_sandbox", "."]
 
 # Porta's sandbox says on stderr where its proxy listens, and reads from the
 # host's environment the credentials a native tool is handed, by the names
@@ -40,7 +40,6 @@ sigv4 = { git = "https://github.com/O6lvl4/sigv4", tag = "v0.1.0" }
 # Zstandard in pure Almide, for an image's layers compressed with it
 # (ADR-0010, src/linux.almd).
 zstd = { git = "https://github.com/almide/zstd", tag = "v0.1.0" }
-nautra_linux = { git = "https://github.com/Aid-On/nautra-linux", branch = "main" }
 
 # Almide builds a dependency from outside github.com/almide only when its
 # owner is named here.
@@ -75,7 +74,7 @@ webpki-roots = "1"
 # each run (native/engine.rs). rustls carries it already.
 ring = "0.17"
 # The certificates a Linux guest is answered with, made for one run
-# (native/engine/linux.rs).
+# (native/engine/gate.rs).
 rcgen = { version = "0.13", default-features = false, features = ["ring", "pem"] }
 # The flags a file is opened with that std does not name (O_NOFOLLOW), and
 # the user id a kept file must belong to (native/engine/files.rs).

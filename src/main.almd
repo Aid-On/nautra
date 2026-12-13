@@ -10,7 +10,6 @@ import path
 import process
 import random
 import secret
-import nautra_linux
 import self.authenticator
 import self.compose
 import self.credentials
@@ -252,21 +251,6 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
 local effect fn with_counter(request: Value) -> Value =
   value.merge(request, value.object([("counter", value.string(hex.encode(random.bytes(16))))]))
 
-// The disk and the start of a Linux image. A path is a disk as it is; any
-// other word is an image, pulled for the architecture the guest has when it
-// is not stored. A name stored as a WebAssembly image is pulled again, as
-// Docker does for another platform.
-local effect fn locate_linux(line: grants.RunLine, runner: linux.Runner) -> (String, linux.Launch) = {
-  let text = line.image
-  if is_file_word(text)! then {
-    guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
-    (text, linux.Launch { args: line.args, env: [], user: "", workdir: "" })
-  } else {
-    let (store_dir, digest, manifest, launch, key) = linux_image(line)!
-    (linux.disk(store_dir, digest, manifest, runner, key, line.quiet)!, launch)
-  }
-}
-
 local effect fn linux_image(line: grants.RunLine) -> (String, String, oci.Manifest, linux.Launch, String) = {
   let text = line.image
   let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
@@ -293,37 +277,13 @@ local effect fn linux_image(line: grants.RunLine) -> (String, String, oci.Manife
 // as any run's, before anything is fetched for it.
 local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   grants.fits_linux(line)!
-  match kernel_linux(line)! {
-    some(request) => request,
-    none => helper_linux(line)!,
-  }
-}
-
-local effect fn kernel_linux(line: grants.RunLine) -> Option[Value] =
-  if is_file_word(line.image)! or not linux.kernel_grants(line.grants)! then none else {
-    let (secrets, auths) = credentials(line, true)!
-    let (store_dir, _, manifest, launch, _) = linux_image(line)!
-    let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-    some(value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))])))
-  }
-
-local effect fn helper_linux(line: grants.RunLine) -> Value = {
+  guard not is_file_word(line.image)! else err("--linux runs an image by its name, and '${line.image}' is a file")!
   let (secrets, auths) = credentials(line, true)!
-  let runner = linux.runner(line.quiet)!
-  let (disk, launch) = locate_linux(line, runner)!
+  let (store_dir, _, manifest, launch, _) = linux_image(line)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  let starts = if line.grants.warm then linux.started(launch, env_pairs) else ""
-  let (ready, why) = linux.ready(disk, runner, line.grants.memory_bytes, starts)!
-  if why != "" and not line.quiet then eprintln("nautra: --warm: ${line.image} starts anew each time: ${why}")
-  value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
-    ("helper", value.string(runner.helper)),
-    ("ready", value.string(ready)),
-    ("warm", value.bool(line.grants.warm and why == "")),
-    ("user", value.string(launch.user)),
-    ("workdir", value.string(launch.workdir)),
-    ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
-  ]))]))
+  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))]))
 }
+
 
 // A line's secrets and the hosts it authenticates to. Each --auth is given
 // its scheme's meaning. A replay (`live` false) sends nothing anywhere, so it
@@ -1867,10 +1827,6 @@ local effect fn dispatch(args: List[String]) -> Int = {
     "__auth" => authenticator.run()!,
     "__bundle" => {
       let _ = engine.nt_bundle(said |> list.join("\n"))
-      0
-    },
-    "__linux" => {
-      nautra_linux.serve()!
       0
     },
     "version" | "--version" | "-v" | "-V" => {
