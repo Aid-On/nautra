@@ -85,9 +85,24 @@ fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
     (0, 21) => if signed(a, eb) <= signed(b, eb) then a else b,
     (0, 23) => int.band(a + b, mask(eb)),
     (0, 19) => int.band(int.wrap_mul(a, b), mask(eb)),
+    (1, 19) => int.band(carryless(a, b), 255),
+    (_, 0) => int.band(int.bshr(value(a, eb, u) + value(b, eb, u), 1), mask(eb)),
+    (_, 2) => int.band(int.bshr(value(a, eb, u) + value(b, eb, u) + 1, 1), mask(eb)),
+    (_, 4) => int.band(int.bshr(value(a, eb, u) - value(b, eb, u), 1), mask(eb)),
+    (_, 1) => int.band(saturating_add(a, b, eb, u), mask(eb)),
+    (_, 5) => int.band(saturating_sub(a, b, eb, u), mask(eb)),
+    (_, 9) => int.band(shifted(a, b, eb, u, false, true), mask(eb)),
+    (_, 10) => int.band(shifted(a, b, eb, u, true, false), mask(eb)),
+    (_, 11) => int.band(shifted(a, b, eb, u, true, true), mask(eb)),
+    (_, 14) => int.band(int.abs(value(a, eb, u) - value(b, eb, u)), mask(eb)),
+    (0, 22) => int.band(high_doubled(signed(a, eb), signed(b, eb), eb, false), mask(eb)),
+    (1, 22) => int.band(high_doubled(signed(a, eb), signed(b, eb), eb, true), mask(eb)),
     _ => -1,
   }
-  let known = list.contains([16, 17, 6, 7, 8, 12, 13, 20, 21], opcode) or (u == 0 and (opcode == 23 or opcode == 19))
+  let wide_ok = eb < 8 or (q == 1 and list.contains([1, 5, 6, 7, 8, 9, 10, 11, 16, 17], opcode)) or (q == 1 and u == 0 and opcode == 23)
+  let known = (list.contains([16, 17, 6, 7, 8, 12, 13, 20, 21, 0, 1, 2, 4, 5, 9, 10, 11, 14, 15, 18], opcode) or (u == 0 and (opcode == 23 or opcode == 19)) or (u == 1 and opcode == 19 and eb == 1) or (opcode == 22 and (eb == 2 or eb == 4)))
+    and wide_ok
+    and not (eb == 8 and list.contains([0, 2, 4, 12, 13, 14, 15, 18, 19, 20, 21], opcode))
   if not known then -1
   else {
     var out = bytes.zeros(16)
@@ -96,6 +111,12 @@ fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
         let src = if k < lanes / 2 then n else mm
         let j = (k % (lanes / 2)) * 2
         op(get(regs, src, eb, j), get(regs, src, eb, j + 1))
+      } else if opcode == 15 or opcode == 18 then {
+        let a = get(regs, n, eb, k)
+        let b = get(regs, mm, eb, k)
+        let acc = get(regs, d, eb, k)
+        let delta = if opcode == 15 then int.abs(value(a, eb, u) - value(b, eb, u)) else int.wrap_mul(a, b)
+        int.band(if opcode == 18 and u == 1 then int.wrap_sub(acc, delta) else int.wrap_add(acc, delta), mask(eb))
       } else op(get(regs, n, eb, k), get(regs, mm, eb, k))
       put(out, eb, k, v)
     }
@@ -141,18 +162,30 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let half = 8 / eb
   let from = if q == 1 then half else 0
+  let doubling = u == 0 and (eb == 2 or eb == 4)
   if eb == 8 then -1
   else if opcode == 4 or opcode == 6 then high_narrow(regs, i, flags, eb, opcode == 6)
   else {
     var out = bytes.zeros(16)
     var known = true
     for k in list.range(0, half) {
+      let a = lane_of(regs, n, eb, from + k, u)
+      let b = lane_of(regs, mm, eb, from + k, u)
+      let acc = get(regs, d, wide, k)
       let v = match opcode {
-        0 => some(lane_of(regs, n, eb, from + k, u) + lane_of(regs, mm, eb, from + k, u)),
-        1 => some(lane_of(regs, n, wide, k, u) + lane_of(regs, mm, eb, from + k, u)),
-        2 => some(lane_of(regs, n, eb, from + k, u) - lane_of(regs, mm, eb, from + k, u)),
-        3 => some(lane_of(regs, n, wide, k, u) - lane_of(regs, mm, eb, from + k, u)),
-        12 => some(int.wrap_mul(lane_of(regs, n, eb, from + k, u), lane_of(regs, mm, eb, from + k, u))),
+        0 => some(a + b),
+        1 => some(lane_of(regs, n, wide, k, u) + b),
+        2 => some(a - b),
+        3 => some(lane_of(regs, n, wide, k, u) - b),
+        5 => some(int.wrap_add(acc, int.abs(a - b))),
+        7 => some(int.abs(a - b)),
+        8 => some(int.wrap_add(acc, int.wrap_mul(a, b))),
+        10 => some(int.wrap_sub(acc, int.wrap_mul(a, b))),
+        9 if doubling => some(saturated_sum(signed(acc, wide), doubled(a, b, eb), wide)),
+        11 if doubling => some(saturated_sum(signed(acc, wide), 0 - doubled(a, b, eb), wide)),
+        13 if doubling => some(doubled(a, b, eb)),
+        12 => some(int.wrap_mul(a, b)),
+        14 if u == 0 and eb == 1 => some(carryless(get(regs, n, 1, from + k), get(regs, mm, 1, from + k))),
         _ => none,
       }
       match v {
@@ -169,6 +202,82 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
     }
   }
 }
+
+fn value(v: Int, eb: Int, u: Int) -> Int = if u == 1 then v else signed(v, eb)
+
+fn lowest(eb: Int) -> Int = 0 - widest(eb) - 1
+
+fn saturating_add(a: Int, b: Int, eb: Int, u: Int) -> Int =
+  if eb < 8 then {
+    let total = value(a, eb, u) + value(b, eb, u)
+    if u == 1 then int.min(total, mask(eb)) else int.clamp(total, lowest(eb), widest(eb))
+  }
+  else if u == 1 then {
+    let total = int.wrap_add(a, b)
+    if bits.ult(total, a) then -1 else total
+  }
+  else saturated_sum(a, b, 8)
+
+fn saturating_sub(a: Int, b: Int, eb: Int, u: Int) -> Int =
+  if eb < 8 then {
+    let total = value(a, eb, u) - value(b, eb, u)
+    if u == 1 then int.max(total, 0) else int.clamp(total, lowest(eb), widest(eb))
+  }
+  else if u == 1 then (if bits.ult(a, b) then 0 else int.wrap_sub(a, b))
+  else {
+    let total = int.wrap_sub(a, b)
+    if a >= 0 and b < 0 and total < 0 then widest(8)
+    else if a < 0 and b >= 0 and total >= 0 then lowest(8)
+    else total
+  }
+
+fn right(v: Int, r: Int, u: Int) -> Int =
+  if u == 1 then (if r >= 64 then 0 else int.bshr_logical(v, r))
+  else int.bshr(v, int.min(r, 63))
+
+fn shifted(a: Int, b: Int, eb: Int, u: Int, rounding: Bool, saturating: Bool) -> Int = {
+  let w = eb * 8
+  let v = value(a, eb, u)
+  let amount = bits.sx(int.band(b, 255), 8)
+  if amount < 0 then {
+    let r = 0 - amount
+    if rounding then int.wrap_add(right(v, r, u), int.band(right(v, r - 1, u), 1)) else right(v, r, u)
+  }
+  else if not saturating then (if amount >= w then 0 else int.bshl(v, amount))
+  else if v == 0 then 0
+  else if u == 1 then (if amount >= w or bits.ult(int.bshr_logical(mask(eb), amount), v) then mask(eb) else int.bshl(v, amount))
+  else if amount >= w then (if v < 0 then lowest(eb) else widest(eb))
+  else if v > int.bshr(widest(eb), amount) then widest(eb)
+  else if v < int.bshr(lowest(eb), amount) then lowest(eb)
+  else int.bshl(v, amount)
+}
+
+fn high_doubled(a: Int, b: Int, eb: Int, rounding: Bool) -> Int =
+  if a == lowest(eb) and b == lowest(eb) then widest(eb)
+  else int.bshr(2 * a * b + (if rounding then int.bshl(1, eb * 8 - 1) else 0), eb * 8)
+
+fn widest(wide: Int) -> Int = match wide {
+  1 => 127,
+  2 => 32767,
+  4 => 2147483647,
+  _ => 9223372036854775807,
+}
+
+fn doubled(a: Int, b: Int, eb: Int) -> Int =
+  if eb == 4 and a == -2147483648 and b == -2147483648 then 9223372036854775807
+  else 2 * a * b
+
+fn saturated_sum(x: Int, y: Int, wide: Int) -> Int =
+  if wide == 8 then {
+    let total = int.wrap_add(x, y)
+    if x >= 0 and y >= 0 and total < 0 then 9223372036854775807
+    else if x < 0 and y < 0 and total >= 0 then -9223372036854775807 - 1
+    else total
+  }
+  else int.clamp(x + y, 0 - widest(wide) - 1, widest(wide))
+
+fn carryless(a: Int, b: Int) -> Int =
+  list.range(0, 8) |> list.fold(0, (r, j) => if bits.bit(b, j) == 1 then int.bxor(r, int.bshl(a, j)) else r)
 
 fn high_narrow(mut regs: Bytes, i: Int, flags: Int, eb: Int, minus: Bool) -> Int = {
   let q = bits.bit(i, 30)

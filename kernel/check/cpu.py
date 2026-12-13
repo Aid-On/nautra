@@ -27,6 +27,48 @@ for b in binaries:
             continue
         words.setdefault(word, f"{name} {operands}".strip())
 
+
+def three_different():
+    pick = random.Random(20261214)
+    for u in (0, 1):
+        for opcode in range(15):
+            for size in range(4):
+                if size == 3 and not (u == 0 and opcode == 14):
+                    continue
+                if opcode in (9, 11, 13) and not (u == 0 and size in (1, 2)):
+                    continue
+                if opcode == 14 and not (u == 0 and size in (0, 3)):
+                    continue
+                for q in (0, 1):
+                    for _ in range(2):
+                        d, n, m = pick.randrange(32), pick.randrange(32), pick.randrange(32)
+                        yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 12) | (n << 5) | d, f"different u{u} opcode{opcode} size{size} q{q}"
+
+
+def three_same():
+    pick = random.Random(20261215)
+    for u in (0, 1):
+        for opcode in range(24):
+            for size in range(4):
+                if opcode == 19 and u == 1 and size != 0:
+                    continue
+                if opcode == 22 and size not in (1, 2):
+                    continue
+                if opcode == 23 and u == 1:
+                    continue
+                if size == 3 and opcode not in (1, 3, 5, 6, 7, 8, 9, 10, 11, 16, 17, 23):
+                    continue
+                for q in (0, 1):
+                    if size == 3 and q == 0 and opcode != 3:
+                        continue
+                    for _ in range(2):
+                        d, n, m = pick.randrange(32), pick.randrange(32), pick.randrange(32)
+                        yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"same u{u} opcode{opcode} size{size} q{q}"
+
+
+for word, text in list(three_different()) + list(three_same()):
+    words.setdefault(word, text)
+
 rng = random.Random(20261212)
 edges = [0, 1, 2, 31, 32, 63, 64, 255, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x7FFFFFFFFFFFFFFF, 0x8000000000000000, 0xFFFFFFFFFFFFFFFF]
 floats = [0x3FF0000000000000, 0xBFF8000000000000, 0x7FF0000000000000, 0x0000000000000001, 0x4045000000000000, 0x3F800000, 0x40490FDB, 0xC0000000BF800000]
