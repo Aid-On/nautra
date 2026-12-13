@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream, ReadHalf, WriteHalf};
 use wasmtime::{Caller, Error, Linker};
 
-use super::linux::Kept;
+use super::gate::Kept;
 use super::translated::{block, memory};
 use super::ModuleCtx;
 

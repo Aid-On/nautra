@@ -47,7 +47,7 @@ mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
 #[path = "engine/linux.rs"]
-mod linux;
+mod gate;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
@@ -182,10 +182,6 @@ pub fn nt_bundle(request: &str) -> String {
     }
 }
 
-pub fn nt_linux_id(_: &str) -> String {
-    linux::linux_id()
-}
-
 static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
 
 pub fn nt_kernel(dir: &str) -> String {
@@ -218,11 +214,6 @@ pub fn nt_make_program(path: &str) -> String {
     return std::fs::set_permissions(path, permissions).err().map_or_else(String::new, |error| error.to_string());
     #[cfg(not(unix))]
     format!("{path} cannot be made a program on this system")
-}
-
-/// A file's SHA-256 in hexadecimal, or nothing when it cannot be read.
-pub fn nt_file_sha256(path: &str) -> String {
-    std::fs::read(path).map_or_else(|_| String::new(), |data| ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub fn nt_toml_to_json(text: &str) -> String {
@@ -387,12 +378,6 @@ fn run_captured(request: &Value, stdin: Vec<u8>) -> Captured {
     if native::is_native(request) {
         return native::run_native(request, stdin);
     }
-    if request["linux"].is_object() {
-        let streams = linux::Streams::of(stdin);
-        let report = run_linux(request, Some(&streams));
-        let (stdout, stderr) = streams.written();
-        return Captured { exit_code: report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED), error: report["error"].as_str().unwrap_or("").to_owned(), stdout, stderr };
-    }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
     let report = run_with(request, Some(&capture));
     captured(&report, &capture)
@@ -410,9 +395,6 @@ fn captured(report: &Value, capture: &Capture) -> Captured {
 
 fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let Some(path) = request["path"].as_str() else { return refused("run request has no path".into()) };
-    if request["linux"].is_object() {
-        return run_linux(request, None);
-    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return refused(format!("cannot read {path}: {error}")),
@@ -445,7 +427,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         let net = if kernel && request["kernel_net"] == json!(true) {
             let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
             let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
-            match linux::Kept::of(outbound, scrubs) {
+            match gate::Kept::of(outbound, scrubs) {
                 Ok(kept) => Some(kernel_net::KernelNet::of(kept)),
                 Err(reason) => return refused(reason),
             }
@@ -476,22 +458,6 @@ fn accepted(report: Value, tools: Option<Arc<Tools>>) -> Value {
         }
     }
     report
-}
-
-fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
-    if request["linux"]["unpack"].is_array() {
-        return linux::unpack(request).unwrap_or_else(refused);
-    }
-    if request["linux"]["make_ready"].is_string() {
-        return linux::make_ready(request, &Limits::of(request)).unwrap_or_else(refused);
-    }
-    let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
-    let (audit, tools) = match prepared {
-        Ok(prepared) => prepared,
-        Err(reason) => return refused(reason),
-    };
-    let report = linux::run(request, &Limits::of(request), Outbound::of(request, audit, tools.clone(), None), streams).unwrap_or_else(refused);
-    accepted(report, tools)
 }
 
 /// Fuel and epoch checks cost time in every loop, so each is compiled in only
