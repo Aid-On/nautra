@@ -33,6 +33,10 @@ impl Kept {
         &self.gate.authority.pem
     }
 
+    pub(super) fn opens(&self, name: &str, port: u16) -> bool {
+        self.gate.outbound.lock().is_ok_and(|outbound| outbound.opens(name, port))
+    }
+
     pub(super) fn serve(&self, name: String, port: u16, near: tokio::io::DuplexStream) {
         tokio::spawn(serve_stream(self.gate.clone(), name, port, near));
     }

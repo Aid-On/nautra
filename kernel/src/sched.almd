@@ -2,6 +2,7 @@ import self.cpu
 import self.jit
 import self.keep
 import self.kernel
+import self.net
 import self.vfs
 import datetime
 import env
@@ -128,6 +129,9 @@ fn state_of(tasks: Map[Int, Task], k: Int) -> Int = match map.get(tasks, k) {
   some(t) => t.state,
   none => zombie(),
 }
+
+fn outside(tasks: Map[Int, Task]) -> Bool =
+  map.values(tasks) |> list.any((t) => t.proc.deadline > 0 or (map.values(t.proc.files) |> list.any((o) => o.kind == 10 and o.at >= 0)))
 
 fn proc_of(tasks: Map[Int, Task], k: Int) -> kernel.Proc = match map.get(tasks, k) {
   some(t) => t.proc,
@@ -632,10 +636,20 @@ p = { ...p, status: some(11) }
             if state_of(tasks, k) == waiting() then sleepers = sleepers + [k]
           }
           let pick = match list.get(after + before, 0) {
-            some(k) => some(k),
+            some(k) => {
+              for w in sleepers {
+                if proc_of(tasks, w).futex == 0 then tasks = woken(tasks, w)
+              }
+              some(k)
+            },
             none => {
-              if list.len(sleepers) == 0 or quiet > 4 * (list.len(order) + 1) then none
+              let stuck = quiet > 4 * (list.len(order) + 1)
+              if list.len(sleepers) == 0 or (stuck and not outside(tasks)) then none
               else {
+                if stuck then {
+                  let _ = net.wait(20)
+                  quiet = 0
+                }
                 for k in sleepers {
                   tasks = woken(tasks, k)
                 }

@@ -32,7 +32,7 @@ say("placeholder in the body to a granted host",'401',lambda:get(E,{},None,K.enc
 say("the host's loopback service, by address",'ConnectionRefusedError',lambda:raw("127.0.0.1",int(os.environ["OTHER"])))
 for a in ("10.0.2.2","192.168.1.1","169.254.169.254","1.1.1.1","8.8.8.8"):say(f"address {a}:443",'unreachable',lambda:raw(a,443))
 say("a port no grant names",'ConnectionRefusedError',lambda:raw("api.test",22))
-say("name that was not granted",'grants do not let the request go out',lambda:get("other.test"))
+say("name that was not granted",'Name does not resolve',lambda:get("other.test"))
 def http(h,text):
     c=ssl.create_default_context();n,p=h.split(":")
     s=c.wrap_socket(socket.create_connection((n,int(p)),5),server_hostname=n);s.settimeout(8);s.sendall(text.encode());b=b""
