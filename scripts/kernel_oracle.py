@@ -19,7 +19,9 @@ image = "docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9c
 python_image = "docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d"
 busybox_apk = "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/busybox-static-1.37.0-r21.apk"
 busybox_sha256 = "0abd6363fa000084690b08e3df5500c3ea890a641d6807666c06ad2b0fa60541"
-env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_LINUX_HELPER": str(HERE.parent / "target/linux")}
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+if (HERE.parent / "target/linux/nautra-guest").is_file():
+    env["NAUTRA_LINUX_HELPER"] = str(HERE.parent / "target/linux")
 
 cases = [
     ["/bin/echo", "hello", "from", "nautra"],
