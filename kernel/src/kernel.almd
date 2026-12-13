@@ -550,6 +550,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   215 => (0, p),
   216 => remap(m, p, a0, a1, a2, a3),
   73 => poll(m, p, a0, a1, a2),
+  20 => (errno(38), p),
   198 => new_socket(p, a0, a1),
   199 => if a0 == 1 then make_pair(m, p, a1, a3) else (errno(97), p),
   103 => (0, p),

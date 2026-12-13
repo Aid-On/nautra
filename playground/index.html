@@ -82,7 +82,7 @@ details a{color:var(--sky)}
   </section>
   <section class="dev linux" aria-label="Linux のパソコン">
     <div class="bar"><span class="led" id="lamp2"></span>Linux のパソコン<span class="model">Nautra kernel · Wasm</span><button class="power" id="power" type="button">電源を入れる</button></div>
-    <div class="glass xt" id="xt"><div class="off" id="off">電源を入れると、このブラウザの中で Linux のプログラムが動きます。<br>カーネル（約 0.4 MB）と alpine の中身（約 3 MB）を一度だけ取ってきます。</div></div>
+    <div class="glass xt" id="xt"><div class="off" id="off">電源を入れると、このブラウザの中で Linux のプログラムが動きます。<br>カーネル（約 0.4 MB）と python:3.13-alpine の中身（約 17 MB）を一度だけ取ってきます。</div></div>
   </section>
   </div>
   <div class="cables"><div class="cable" id="cable" aria-hidden="true"></div><div class="cable cut" id="cable2" aria-hidden="true"><i>未接続</i></div></div>
@@ -99,7 +99,7 @@ details a{color:var(--sky)}
 
 <footer>
 <span>画面をクリックしてコマンドを打つ・↑ で前のコマンド・<code>help</code>・<code>clear</code>。本物の鍵は httpbin.org にだけ送られます。Linux のパソコンは電源を入れると、同じ出口だけを通って外へ出ます。</span>
-<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンのカーネルは Nautra 自身（<code>kernel/</code>）です。Linux のプログラムが呼ぶシステムコールに Nautra が Almide で答え、それを Wasm にしたものがこのページで動いています。ブラウザとのつなぎ（<code>playground/nautra.mjs</code>）も Nautra のものです。中身は alpine の minirootfs で、このサイトに置いたものを取ってきます。ネットワークの装置はなく、許可した名前だけが引けて、その接続はすべて Nautra の出口へ渡ります。箱の中は HTTP、外へは必ず HTTPS で出ます。</div></details>
+<details><summary>何が Nautra 本体のコードか</summary><div>コマンドの許可の読み取り（<code>src/grants.almd</code>）と、出口の判断と鍵の差し替え（<code>src/exit.almd</code>）は、Nautra のソースを Almide で Wasm にしたものがそのまま動いています。パソコンの中のプログラム（<code>playground/agent</code>）が外へ出る口はこの試作のための簡単なもので、ふつうの Nautra のワークロード（wasi:http）はまだ動きません。ブラウザから届くのは、別のサイトからの呼び出しを許している宛先（CORS）だけです。Linux のパソコンのカーネルは Nautra 自身（<code>kernel/</code>）です。Linux のプログラムが呼ぶシステムコールに Nautra が Almide で答え、それを Wasm にしたものがこのページで動いています。ブラウザとのつなぎ（<code>playground/nautra.mjs</code>）も Nautra のものです。中身は Docker Hub の python:3.13-alpine（arm64）の層で、サイトを作るときにダイジェストを確かめてこのサイトに置いたものを取ってきます。よく動くところは Wasm に訳され、ブラウザがコンパイルして動かします。ネットワークの装置はなく、許可した名前だけが引けて、その接続はすべて Nautra の出口へ渡ります。箱の中は HTTP、外へは必ず HTTPS で出ます。</div></details>
 </footer>
 </main>
 <script>{
@@ -176,7 +176,7 @@ async function bootLinux(text){
   btn.disabled=true;
   const off=$("off");if(off)off.textContent="カーネルを取ってきて起動しています…";
   try{
-    const [{createLinux},{exitProxy},policy,rootfs]=await Promise.all([import("./nautra.mjs"),import("./proxy.mjs"),import("./policy.js"),fetch("alpine.tar.gz").then((r)=>{if(!r.ok)throw new Error("the image's files could not be fetched");return r.arrayBuffer()}),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s);const c=document.createElement("link");c.rel="stylesheet";c.href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css";document.head.appendChild(c)})]);
+    const [{createLinux},{exitProxy},policy,rootfs]=await Promise.all([import("./nautra.mjs"),import("./proxy.mjs"),import("./policy.js"),Promise.all([0,1,2,3].map(async(n)=>{const r=await fetch(`layer${n}.tar.gz`);if(!r.ok)throw new Error("the image's files could not be fetched");return {name:`layer${n}.tar`,data:new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())}})),new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s);const c=document.createElement("link");c.rel="stylesheet";c.href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css";document.head.appendChild(c)})]);
     await policy.init();
     const parsed=JSON.parse(policy.parse_line(text.trim().split(/\s+/).slice(2).join(" ")));
     if(parsed.error)throw new Error(parsed.error);
@@ -192,14 +192,16 @@ async function bootLinux(text){
       log:(m)=>logExit(m,$("cable2")),
     });
     const names=[...new Set([...run.net.map((r)=>r.host),...run.secrets.flatMap((s)=>s.hosts.map((r)=>r.host))])];
-    const env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","PS1=~ # ",...run.env.map(([n,v])=>`${n}=${v}`),...run.secrets.map((s)=>`${s.name}=${s.placeholder}`)];
+    const env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LANG=C.UTF-8","PS1=~ # ",...run.env.map(([n,v])=>`${n}=${v}`),...run.secrets.map((s)=>`${s.name}=${s.placeholder}`)];
     const box=$("xt");box.innerHTML="";
     const term=new Terminal({fontFamily:'"DotGothic16", ui-monospace, monospace',fontSize:15,cursorBlink:true,theme:{background:"#0a0c0f",foreground:"#eef0f2",cursor:"#ffcc4d"}});
     const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
     term.write("\x1b[33mこのパソコンのカーネルは Nautra です。Linux のプログラムのシステムコールに、Nautra が Almide で答えます。\x1b[0m\r\n");
     term.write("ネットワークは、許可した名前だけが引けます。外へ出る道は Nautra の出口だけです。\r\n");
-    term.write("試す: wget -qO- --header \"Authorization: Bearer $API_TOKEN\" http://httpbin.org/headers\r\n\r\n");
-    const vm=await createLinux({write:(t)=>term.write(t),layers:[{name:"alpine.tar.gz",data:new Uint8Array(rootfs)}],args:["/bin/sh","-i"],names,env,connect:(conn)=>proxy(conn)});
+    term.write("試す: wget -qO- --header \"Authorization: Bearer $API_TOKEN\" http://httpbin.org/headers\r\n");
+    term.write("Python も（初回は訳しながら動くので十数秒、2 回目からは速くなります）:\r\n");
+    term.write("python3 -c \"import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())\"\r\n\r\n");
+    const vm=await createLinux({write:(t)=>term.write(t),layers:rootfs,memoryMiB:256,args:["/bin/sh","-i"],names,env,connect:(conn)=>proxy(conn)});
     vm.done.then((code)=>{term.write(`\r\n\x1b[33m(終了 ${code})\x1b[0m\r\n`)});
     linux={vm,term};$("lamp2").classList.add("on");$("cable2").classList.remove("cut");btn.textContent="電源を切る";
     term.onData((d)=>vm.write(d));

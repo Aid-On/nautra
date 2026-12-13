@@ -15,7 +15,11 @@ out="$(cd "$out" && pwd)"
 (cd playground/agent && "$almide" build agent.almd --target wasm --host js -o "$out/agent.wasm")
 cp playground/index.html playground/worker.js playground/nautra.mjs playground/proxy.mjs "$out/"
 (cd kernel && "$almide" build src/main.almd --target wasm --allow-incomplete-verification -o "$out/kernel.wasm")
-rootfs=alpine-minirootfs-3.22.8-aarch64.tar.gz
-curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/$rootfs" -o "$out/alpine.tar.gz"
-echo "$(cat playground/alpine.sha256)  $out/alpine.tar.gz" | sha256sum -c -
+token=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
+n=0
+while read -r digest; do
+  curl -fsSL -H "Authorization: Bearer $token" "https://registry-1.docker.io/v2/library/python/blobs/$digest" -o "$out/layer$n.tar.gz"
+  echo "${digest#sha256:}  $out/layer$n.tar.gz" | sha256sum -c -
+  n=$((n + 1))
+done < playground/layers.txt
 rm -f "$out"/*.d.ts
