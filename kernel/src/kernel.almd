@@ -416,7 +416,7 @@ effect fn duplicate_onto(old: Int, new: Int, closing: Bool) -> Int =
   else {
     let d = state.desc_of(old)
     state.put_desc(d, { ...state.desc(d), holders: state.desc(d).holders + 1 })
-    if state.is_open(new) then files.close_at(state.pid(), new)!
+    if state.is_open(new) then files.close_at(state.pid(), new)
     state.set_slot(state.pid(), new, d, closing)
     new
   }
@@ -568,7 +568,7 @@ effect fn link_at(m: Bytes, fd: Int, at: Int, to_fd: Int, to_at: Int, flags: Int
         nodes.attach(p.dir, p.name, ino)
         vfs.touched(p.dir, state.now())
         nodes.told(p.dir, p.name, 256, 0)
-        vfs.saved(p.dir, p.name, ino)!
+        vfs.saved(p.dir, p.name, ino)
         0
       },
   },
@@ -1057,14 +1057,14 @@ effect fn receive_message(mut m: Bytes, fd: Int, at: Int, flags: Int) -> Int =
                 bytes.put_u32_le(m, control_at + 16 + given * 4, new)
                 given = given + 1
               }
-            } else files.let_go(d)!
+            } else files.let_go(d)
           }
           bytes.put_i64_le(m, control_at, 16 + given * 4)
           bytes.put_u32_le(m, control_at + 8, 1)
           bytes.put_u32_le(m, control_at + 12, 1)
         }
         else for d in got.fds {
-          files.let_go(d)!
+          files.let_go(d)
         }
         bytes.put_i64_le(m, at + 40, if given > 0 then (16 + given * 4 + 7) / 8 * 8 else 0)
         bytes.put_u32_le(m, at + 48, int.bor(if got.size > total then 32 else 0, if given < list.len(got.fds) then 8 else 0))
@@ -1162,6 +1162,19 @@ fn sleep_until(m: Bytes, clock: Int, flags: Int, at: Int) -> Int = match user.ti
 
 fn ids_of(p: Int) -> state.Proc = if p == 0 then state.us() else state.proc(p)
 
+fn words_at(m: Bytes, at: Int, n: Int) -> List[Int] = list.range(0, n) |> list.map((k) => user.word(m, at + k * 4))
+
+fn times_set(m: Bytes, a0: Int, a1: Int, a2: Int, a3: Int) -> Int = {
+  let who: Result[(Int, nodes.Node), Int] = if a1 == 0 then (if state.is_open(a0) then ok(files.node_of(state.desc_of(a0))) else err(9)) else target(m, a0, a1, a3, int.band(a3, 256) == 0)
+  match who {
+    err(e) => state.errno(e),
+    ok((ino, n)) => if a2 != 0 and not user.fits(m, a2, 32) then -14
+      else if frozen(ino) then -30
+      else if not owner(n) and not (a2 == 0 and vfs.may(n, 2)) then -1
+      else changed(ino, (x) => { ...x, atime: if a2 == 0 then state.now() else timed_change(m, a2, x.atime), mtime: if a2 == 0 then state.now() else timed_change(m, a2 + 16, x.mtime) }),
+  }
+}
+
 effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, a3: Int, a4: Int, a5: Int) -> Int = match nr {
   17 => {
     let cwd = state.us().cwd
@@ -1201,7 +1214,7 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
       else if p.name == "" then (if int.band(a2, 512) != 0 then -22 else -21)
       else if p.slash and int.band(a2, 512) == 0 and not vfs.is_dir(p.ino) then -20
       else {
-        let gone = vfs.unlink(p.dir, p.name, int.band(a2, 512) != 0, state.now())!
+        let gone = vfs.unlink(p.dir, p.name, int.band(a2, 512) != 0, state.now())
         files.noticed()
         state.errno(gone)
       },
@@ -1276,13 +1289,13 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
   },
   56 => open_at(m, a0, a1, a2, a3)!,
   57 => if state.is_open(a0) then {
-    files.close_at(state.pid(), a0)!
+    files.close_at(state.pid(), a0)
     0
   } else -9,
   436 => {
     for fd in state.fds_of(state.pid()) {
       if fd >= a0 and (a1 < 0 or fd <= int.band(a1, 4294967295)) then {
-        if int.band(a2, 4) != 0 then state.set_slot(state.pid(), fd, state.desc_of(fd), true) else files.close_at(state.pid(), fd)!
+        if int.band(a2, 4) != 0 then state.set_slot(state.pid(), fd, state.desc_of(fd), true) else files.close_at(state.pid(), fd)
       }
     }
     0
@@ -1366,16 +1379,7 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
     if v.kind != state.timer_kind() then -22
     else if user.give(m, a1, user.time_bytes(t.every) + user.time_bytes(if t.next == 0 then 0 else int.max(t.next - state.mono(), 0))) then 0 else -14
   },
-  88 => {
-    let who: Result[(Int, nodes.Node), Int] = if a1 == 0 then (if state.is_open(a0) then ok(files.node_of(state.desc_of(a0))) else err(9)) else target(m, a0, a1, a3, int.band(a3, 256) == 0)
-    match who {
-      err(e) => state.errno(e),
-      ok((ino, n)) => if a2 != 0 and not user.fits(m, a2, 32) then -14
-        else if frozen(ino) then -30
-        else if not owner(n) and not (a2 == 0 and vfs.may(n, 2)) then -1
-        else changed(ino, (x) => { ...x, atime: if a2 == 0 then state.now() else timed_change(m, a2, x.atime), mtime: if a2 == 0 then state.now() else timed_change(m, a2 + 16, x.mtime) }),
-    }
-  },
+  88 => times_set(m, a0, a1, a2, a3),
   90 => {
     let version = user.word(m, a0)
     if not list.contains([429392688, 537333798, 537396514], version) then {
@@ -1507,7 +1511,7 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
     if a0 == 0 then list.len(groups) else if a0 < list.len(groups) then -22 else if user.give(m, a1, user.words(groups)) then list.len(groups) else -14
   },
   159 => if not capable() then -1 else if a0 < 0 or a0 > 65536 then -22 else if not user.fits(m, a1, a0 * 4) and a0 > 0 then -14 else {
-    state.put_proc({ ...state.us(), groups: list.range(0, a0) |> list.map((k) => user.word(m, a1 + k * 4)) })
+    state.put_proc({ ...state.us(), groups: words_at(m, a1, a0) })
     0
   },
   160 => {
@@ -1683,7 +1687,9 @@ effect fn synced_file(fd: Int) -> Int = {
   if v.kind < 0 then -9
   else if v.kind != state.file_kind() and v.kind != state.dir_kind() then -22
   else {
-    if v.kind == state.file_kind() and files.writes(v) then vfs.saved(v.dir, vfs.base(v.name), v.ino)!
+    if v.kind == state.file_kind() and files.writes(v) then {
+        vfs.saved(v.dir, vfs.base(v.name), v.ino)
+      }
     0
   }
 }
@@ -1729,7 +1735,7 @@ fn allowed(m: Bytes, fd: Int, at: Int, want: Int, flags: Int) -> Int = match tar
 }
 
 effect fn moved(m: Bytes, fd: Int, at: Int, to_fd: Int, to_at: Int, flags: Int) -> Int = match (spot(m, fd, at), spot(m, to_fd, to_at)) {
-  (ok(a), ok(b)) => state.errno(vfs.rename(a, b, flags, state.now())!),
+  (ok(a), ok(b)) => state.errno(vfs.rename(a, b, flags, state.now())),
   (err(e), _) => state.errno(e),
   (_, err(e)) => state.errno(e),
 }

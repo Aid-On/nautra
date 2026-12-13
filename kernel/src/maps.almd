@@ -106,16 +106,16 @@ fn limit(m: Bytes) -> Int = bytes.len(m) - 8388608
 fn touched(from: Int, to: Int) -> Unit = {
   let s = state.us().space
   let c = state.take_code(s)
-  if c.space > 0 and state.code_users(c.space) > 0 then {
-    if list.any(c.regions, (r) => r.lo < to and from < r.hi) then state.put_code(s, jit.fresh(state.new_code(), c.hot)) else state.put_code(s, c)
-  }
-  else state.put_code(s, jit.touched(c, from, to))
+  state.put_code(s, if state.code_users(c.space) < 2 then jit.touched(c, from, to) else c)
+  if state.code_users(c.space) > 1 and list.any(c.regions, (r) => r.lo < to and from < r.hi) then state.put_code(s, jit.fresh(state.new_code(), c.hot))
 }
 
 fn runs(from: Int, to: Int) -> Unit = {
   let s = state.us().space
   let c = state.take_code(s)
-  if c.space > 0 and state.code_users(c.space) > 0 then state.put_code(s, jit.fresh(state.new_code(), c.hot)) else state.put_code(s, jit.touched(c, from, to))
+  let shared = c.space > 0 and state.code_users(c.space) > 1
+  state.put_code(s, if shared then c else jit.touched(c, from, to))
+  if shared then state.put_code(s, jit.fresh(state.new_code(), c.hot))
 }
 
 fn unmap(m: Bytes, at: Int, len: Int) -> Int =

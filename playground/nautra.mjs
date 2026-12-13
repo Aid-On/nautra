@@ -200,6 +200,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
 
   let translating = translate;
   const jit = {
+    pages: new Set(),
     table: new WebAssembly.Table({ element: "anyfunc", initial: 0 }),
     runs: [],
     entries: new Map(),
@@ -248,6 +249,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
           const own = [];
           for (let t = 0; t + 2 < triples.length; t += 3) if (Number(triples[t]) === k) own.push([triples[t + 1], triples[t + 2]]);
           jit.spans.set(first + k, own);
+          for (const [lo, hi] of own) for (let page = lo >> 12n; page <= (hi - 1n) >> 12n; page++) jit.pages.add(page);
           jit.heads.set(first + k, []);
         }
         for (let p = 0; p + 1 < pairs.length; p += 2) {
@@ -291,6 +293,11 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     },
     clear: (space, lo, hi) => {
       if (hi <= lo) return 0n;
+      const first = lo >> 12n;
+      const last = (hi - 1n) >> 12n;
+      let found = last - first > 65536n;
+      for (let page = first; !found && page <= last; page++) found = jit.pages.has(page);
+      if (!found) return 0n;
       let gone = 0;
       for (const [slot, spans] of jit.spans) {
         if (!spans.some(([a, b]) => a < hi && lo < b)) continue;

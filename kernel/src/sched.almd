@@ -5,6 +5,7 @@ import self.jit
 import self.kernel
 import self.maps
 import self.net
+import self.mirror
 import self.nodes
 import self.procfs
 import self.socks
@@ -160,7 +161,7 @@ effect fn end_process(m: Bytes, status: Int) -> Bool = {
   for t in state.threads_of(me) {
     state.drop_thread(t)
   }
-  files.close_all(me)!
+  files.close_all(me)
   let gone = leave_space(m)
   let_parent_go()
   let p = state.us()
@@ -373,7 +374,7 @@ fn clone(mut m: Bytes, regs: Bytes, flags: Int, stack: Int, parent_at: Int, tls:
         }
         store(space, copy)
         state.put_space(space, { ...s, users: 1 })
-        state.put_code(space, { ...state.code(p.space), cache: bytes.zeros(bytes.len(state.code(p.space).cache)) })
+        state.share_code(p.space, space)
         maps.copied(space)
       }
       nodes.hold(p.cwd)
@@ -818,6 +819,11 @@ effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
             if tracing then say("${who} ${nr}(${a0}, ${a1}, ${a2}, ${a3}) = ${r}")!
             settled(regs, r, nr)
             if nr == 124 then left = 0
+            if mirror.waiting() then {
+              for wrong in mirror.settle()! {
+                say(wrong)!
+              }
+            }
           }
           else if nr == 93 and list.len(state.threads_of(state.pid())) > 1 then {
             let t1 = state.me()
@@ -864,7 +870,7 @@ effect fn going(first: Bytes, first_regs: Bytes, keep_to: String) -> Int = {
                     state.become(state.pid())
                   }
                   for fd in state.fds_of(state.pid()) {
-                    if state.closes(fd) then files.close_at(state.pid(), fd)!
+                    if state.closes(fd) then files.close_at(state.pid(), fd)
                   }
                   let v = state.space(held)
                   let size = bytes.len(m)

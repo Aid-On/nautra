@@ -1,9 +1,9 @@
 import self.bits
+import self.mirror
 import self.nodes
 import self.procfs
 import self.state
 import self.user
-import fs
 
 type Mount = { ino: Int, host: String, readonly: Bool }
 
@@ -185,12 +185,9 @@ fn host_path(dir: Int, name: String) -> String = match mount_of(dir) {
   none => "",
 }
 
-effect fn saved(dir: Int, name: String, ino: Int) -> Unit = {
+fn saved(dir: Int, name: String, ino: Int) -> Unit = {
   let host = host_path(dir, name)
-  if host != "" and nodes.child(dir, name) == ino then match fs.write_bytes(host, nodes.contents(ino)) {
-    ok(_) => (),
-    err(_) => (),
-  }
+  if host != "" and nodes.child(dir, name) == ino then mirror.put(mirror.Written(host, nodes.contents(ino)))
 }
 
 fn made(dir: Int, name: String, n: nodes.Node, now: Int) -> Int = {
@@ -215,7 +212,7 @@ fn held_back(dir: Int, ino: Int) -> Int = {
   else 0
 }
 
-effect fn create(dir: Int, name: String, n: nodes.Node, now: Int) -> Result[Int, Int] =
+fn create(dir: Int, name: String, n: nodes.Node, now: Int) -> Result[Int, Int] =
   if frozen(dir) then err(30)
   else if not may(node(dir), 3) then err(13)
   else if nodes.get(dir).nlink <= 0 then err(2)
@@ -223,13 +220,13 @@ effect fn create(dir: Int, name: String, n: nodes.Node, now: Int) -> Result[Int,
     let ino = made(dir, name, n, now)
     let host = host_path(dir, name)
     if host != "" then {
-      if n.kind == nodes.directory() then fs.mkdir_p(host) ?? ()
-      else if n.kind == nodes.regular() then fs.write_bytes(host, bytes.new()) ?? ()
+      if n.kind == nodes.directory() then mirror.put(mirror.Folder(host))
+      else if n.kind == nodes.regular() then mirror.put(mirror.Written(host, bytes.new()))
     }
     ok(ino)
   }
 
-effect fn unlink(dir: Int, name: String, directory: Bool, now: Int) -> Int = {
+fn unlink(dir: Int, name: String, directory: Bool, now: Int) -> Int = {
   let ino = child(dir, name)
   if ino == 0 then 2
   else if frozen(dir) then 30
@@ -246,7 +243,7 @@ effect fn unlink(dir: Int, name: String, directory: Bool, now: Int) -> Int = {
     nodes.told(dir, name, if directory then 1073742336 else 512, 0)
     nodes.forget(ino)
     if host != "" then {
-      if directory then fs.remove_all(host) ?? () else fs.remove(host) ?? ()
+      mirror.put(mirror.Removed(host, directory))
     }
     0
   }
@@ -268,7 +265,7 @@ fn under(ino: Int, above: Int) -> Bool = {
   found
 }
 
-effect fn rename(a: Place, b: Place, flags: Int, now: Int) -> Int = {
+fn rename(a: Place, b: Place, flags: Int, now: Int) -> Int = {
   let moving = node(a.ino)
   let dir = moving.kind == nodes.directory()
   if a.ino == 0 then 2
@@ -312,7 +309,7 @@ effect fn rename(a: Place, b: Place, flags: Int, now: Int) -> Int = {
     let mark = if dir then 1073741824 else 0
     nodes.told(a.dir, a.name, 64 + mark, now / 1000 % 4294967296)
     nodes.told(b.dir, b.name, 128 + mark, now / 1000 % 4294967296)
-    if from != "" and to != "" then fs.rename(from, to) ?? ()
+    if from != "" and to != "" then mirror.put(mirror.Moved(from, to))
     0
   }
 }

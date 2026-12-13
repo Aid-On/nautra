@@ -38,14 +38,16 @@ fn added(v: state.Desc, closing: Bool) -> Int = {
   }
 }
 
-effect fn let_go(d: Int) -> Unit = {
+fn let_go(d: Int) -> Unit = {
   let v = state.desc(d)
   if v.holders > 1 then state.put_desc(d, { ...v, holders: v.holders - 1 })
   else {
     state.drop_desc(d)
     state.stir()
     if v.kind == state.file_kind() then {
-      if writes(v) then vfs.saved(v.dir, vfs.base(v.name), v.ino)!
+      if writes(v) then {
+        vfs.saved(v.dir, vfs.base(v.name), v.ino)
+      }
       let had = state.flocks(v.ino)
       if list.any(had, (l) => l.owner == d) then state.put_flocks(v.ino, list.filter(had, (l) => l.owner != d))
       if state.all_notices() != [] then nodes.told(v.dir, vfs.base(v.name), if writes(v) then 8 else 16, 0)
@@ -71,7 +73,7 @@ effect fn let_go(d: Int) -> Unit = {
     }
     else if v.kind == state.socket_kind() then {
       for carried in socks.close(v.id) {
-        let_go(carried)!
+        let_go(carried)
       }
     }
     else if v.kind == state.master_kind() then {
@@ -101,17 +103,17 @@ effect fn let_go(d: Int) -> Unit = {
   }
 }
 
-effect fn close_at(p: Int, fd: Int) -> Unit = {
+fn close_at(p: Int, fd: Int) -> Unit = {
   let d = state.slot_of(p, fd) / 2
   let v = state.desc(d)
   state.clear_slot(p, fd)
   if v.kind == state.file_kind() and list.any(state.ranges(v.ino), (l) => l.owner == p) then state.put_ranges(v.ino, state.ranges(v.ino) |> list.filter((l) => l.owner != p))
-  let_go(d)!
+  let_go(d)
 }
 
-effect fn close_all(p: Int) -> Unit =
+fn close_all(p: Int) -> Unit =
   for fd in state.fds_of(p) {
-    close_at(p, fd)!
+    close_at(p, fd)
   }
 
 fn share_all(from: Int, to: Int) -> Unit =

@@ -74,7 +74,9 @@ var THREADS: Map[Int, Thread] = map.new()
 
 var SPACES: Map[Int, Space] = map.new()
 
-var CODES: Map[Int, jit.Jit] = map.new()
+var CODES: Map[Int, Int] = map.new()
+
+var JITS: Map[Int, jit.Jit] = map.new()
 
 var FDS: Map[Int, Int] = map.new()
 
@@ -123,6 +125,7 @@ fn start() -> Unit = {
   THREADS = map.new()
   SPACES = map.new()
   CODES = map.new()
+  JITS = map.new()
   FDS = map.new()
   OPENS = map.new()
   PIPES = map.new()
@@ -229,7 +232,9 @@ fn put_space(s: Int, v: Space) -> Unit = {
 
 fn drop_space(s: Int) -> Unit = {
   SPACES = map.remove(SPACES, s)
+  let had = map.get(CODES, s) ?? 0
   CODES = map.remove(CODES, s)
+  unused(had)
 }
 
 fn all_spaces() -> List[Int] = map.keys(SPACES)
@@ -241,18 +246,30 @@ fn put_room(s: Int, r: room.Room) -> Unit = {
 }
 
 fn take_code(s: Int) -> jit.Jit = {
-  let c = map.get(CODES, s) ?? jit.fresh(0, 0)
-  CODES = map.remove(CODES, s)
+  let id = map.get(CODES, s) ?? 0
+  let c = map.get(JITS, id) ?? jit.fresh(0, 0)
+  JITS = map.remove(JITS, id)
   c
 }
 
-fn code(s: Int) -> jit.Jit = map.get(CODES, s) ?? jit.fresh(0, 0)
-
 fn put_code(s: Int, c: jit.Jit) -> Unit = {
-  CODES[s] = c
+  let had = map.get(CODES, s) ?? 0
+  CODES[s] = c.space
+  JITS[c.space] = c
+  if had != c.space then unused(had)
 }
 
-fn code_users(id: Int) -> Int = map.values(CODES) |> list.filter((c) => c.space == id) |> list.len
+fn share_code(from: Int, to: Int) -> Unit = {
+  CODES[to] = map.get(CODES, from) ?? 0
+}
+
+fn unused(id: Int) -> Unit =
+  if id > 0 and code_users(id) == 0 then {
+    jit.ended(map.get(JITS, id) ?? jit.fresh(0, 0))
+    JITS = map.remove(JITS, id)
+  }
+
+fn code_users(id: Int) -> Int = map.values(CODES) |> list.filter((c) => c == id) |> list.len
 
 fn key(p: Int, fd: Int) -> Int = p * 1048576 + fd
 
