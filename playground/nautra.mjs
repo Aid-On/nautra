@@ -36,6 +36,9 @@ function pipe() {
     get ended() {
       return ended && chunks.length === 0;
     },
+    get done() {
+      return ended;
+    },
     take(most) {
       const out = [];
       let n = 0;
@@ -72,7 +75,6 @@ export async function createLinux({ write, layers, args, names = [], env: given 
   const open = new Map();
   let nextFd = 4;
   const stdin = pipe();
-  let gave = false;
   const conns = new Map();
   let nextConn = 1;
   let memory = null;
@@ -172,11 +174,6 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     fd_read: suspending(async (fd, ptr, n, out) => {
       let total = 0;
       if (fd === 0) {
-        if (!stdin.waiting && gave) {
-          gave = false;
-          dv().setUint32(out, 0, true);
-          return SUCCESS;
-        }
         await stdin.until();
         for (const [base, len] of iovs(ptr, n)) {
           const got = stdin.take(len);
@@ -184,7 +181,6 @@ export async function createLinux({ write, layers, args, names = [], env: given 
           total += got.length;
           if (got.length < len) break;
         }
-        gave = total > 0;
       } else {
         const f = open.get(fd);
         if (!f) return BADF;
@@ -362,11 +358,17 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       return BigInt((c.toGuest.waiting || c.toGuest.ended ? 1 : 0) | 4 | (c.toGuest.ended ? 16 : 0));
     },
     net_wait: suspending(async (ms) => {
-      const any = [...conns.values()].map((c) => c.toGuest.until());
-      const limit = ms < 0n ? [] : [new Promise((r) => setTimeout(r, Number(ms)))];
-      await Promise.race([...any, ...limit]);
-      return 1n;
+      const quiet = [stdin, ...[...conns.values()].map((c) => c.toGuest)].filter((p) => !p.waiting && !p.done);
+      const limit = ms < 0n ? [] : [new Promise((r) => setTimeout(() => r(0n), Number(ms)))];
+      return Promise.race([...quiet.map((p) => p.until().then(() => 1n)), ...limit]);
     }),
+    input: (m, at, count) => {
+      if (!stdin.waiting) return stdin.done ? 0n : -11n;
+      const got = stdin.take(Number(count));
+      u8().set(got, block(m).base + Number(at));
+      return BigInt(got.length);
+    },
+    input_ready: () => (stdin.waiting || stdin.done ? 1n : 0n),
     net_close: (id) => {
       const c = conns.get(Number(id));
       if (c) c.fromGuest.end();

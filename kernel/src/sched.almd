@@ -787,7 +787,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
     timers_due()
     files.noticed()
     turns = turns + 1
-    if turns % 64 == 0 and socks.busy() then {
+    if turns % 64 == 0 and (socks.busy() or net.asked()) then {
       if net.wait(0) > 0 then state.stir()
     }
     let cur = state.tid()

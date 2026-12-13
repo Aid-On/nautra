@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use wasmtime::{Caller, Error, Linker};
 
 use super::gate::Kept;
+use super::kernel_input::Input;
 use super::translated::{block, memory};
 use super::ModuleCtx;
 
@@ -159,14 +160,16 @@ impl Port {
 }
 
 pub(super) struct KernelNet {
-    kept: Kept,
+    kept: Option<Kept>,
+    input: Input,
+    asked: bool,
     open: HashMap<i64, Conn>,
     ports: Vec<Port>,
     next: i64,
 }
 
 impl KernelNet {
-    pub(super) fn of(kept: Kept, request: &Value) -> Result<KernelNet, String> {
+    pub(super) fn of(kept: Option<Kept>, input: Input, request: &Value) -> Result<KernelNet, String> {
         let mut ports = Vec::new();
         for entry in request["net"]["published"].as_array().into_iter().flatten() {
             let host = entry["host"].as_str().unwrap_or_default();
@@ -174,7 +177,7 @@ impl KernelNet {
             let listener = std::net::TcpListener::bind(host).and_then(|listener| listener.set_nonblocking(true).map(|()| listener)).map_err(|error| format!("-p {host}:{guest}: {error}"))?;
             ports.push(Port { guest, at: Listener::Bound(listener), door: 0, waiting: VecDeque::new() });
         }
-        Ok(KernelNet { kept, open: HashMap::new(), ports, next: 1 })
+        Ok(KernelNet { kept, input, asked: false, open: HashMap::new(), ports, next: 1 })
     }
 
     fn fresh(&mut self) -> i64 {
@@ -184,7 +187,7 @@ impl KernelNet {
     }
 
     fn poll_changed(&mut self, cx: &mut Context<'_>) -> bool {
-        let mut changed = false;
+        let mut changed = self.asked && self.input.poll_changed(cx);
         for conn in self.open.values_mut() {
             changed |= conn.poll_changed(cx);
         }
@@ -209,14 +212,15 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         };
         let Ok(port) = u16::try_from(port) else { return Ok(-22) };
         let Some(net) = net(&mut caller) else { return Ok(-101) };
-        if !net.kept.opens(&name, port) {
-            return Ok(-111);
-        }
+        let Some(kept) = net.kept.as_mut().filter(|kept| kept.opens(&name, port)) else { return Ok(-111) };
+        let _ = kept;
         if net.open.len() >= MAX_OPEN {
             return Ok(-24);
         }
         let (near, far) = tokio::io::duplex(WINDOW);
-        net.kept.serve(name, port, near);
+        if let Some(kept) = net.kept.as_mut() {
+            kept.serve(name, port, near);
+        }
         let (from, to) = tokio::io::split(far);
         let id = net.fresh();
         net.open.insert(id, Conn::of(to, from, None));
@@ -393,11 +397,40 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             None => 0,
         }
     })?;
+    linker.func_wrap_async("nautra_kernel", "input", |mut caller: Caller<'_, ModuleCtx>, (m, at, count): (i32, i64, i64)| {
+        Box::new(async move {
+            let (Ok(at), Ok(count)) = (usize::try_from(at), usize::try_from(count)) else { return Ok(-14i64) };
+            let Some(net) = net(&mut caller) else { return Ok(0) };
+            poll_fn(|cx| Poll::Ready(net.input.poll_changed(cx))).await;
+            if !net.input.ready() {
+                net.asked = true;
+                return Ok(-11);
+            }
+            net.asked = false;
+            let got = net.input.take(count);
+            let memory = memory(&mut caller)?;
+            let data = memory.data_mut(&mut caller);
+            let Some((base, len)) = block(data, m) else { return Ok(-14) };
+            if at + got.len() > len {
+                return Ok(-14);
+            }
+            data[base + at..base + at + got.len()].copy_from_slice(&got);
+            Ok(got.len() as i64)
+        })
+    })?;
+    linker.func_wrap_async("nautra_kernel", "input_ready", |mut caller: Caller<'_, ModuleCtx>, (): ()| {
+        Box::new(async move {
+            let Some(net) = net(&mut caller) else { return 1i64 };
+            poll_fn(|cx| Poll::Ready(net.input.poll_changed(cx))).await;
+            net.asked = !net.input.ready();
+            i64::from(net.input.ready())
+        })
+    })?;
     linker.func_wrap("nautra_kernel", "exit", |_caller: Caller<'_, ModuleCtx>, code: i64| -> Result<i64, Error> {
         Err(Error::new(wasmtime_wasi::I32Exit(code as i32)))
     })?;
     linker.func_wrap("nautra_kernel", "net_trust", |mut caller: Caller<'_, ModuleCtx>, buffer: i32| -> Result<i64, Error> {
-        let Some(pem) = net(&mut caller).map(|net| net.kept.pem().as_bytes().to_vec()) else { return Ok(0) };
+        let Some(pem) = net(&mut caller).and_then(|net| net.kept.as_ref()).map(|kept| kept.pem().as_bytes().to_vec()) else { return Ok(0) };
         let memory = memory(&mut caller)?;
         let data = memory.data_mut(&mut caller);
         if let Some((base, len)) = block(data, buffer) {

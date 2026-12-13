@@ -44,6 +44,16 @@ fn host_shut(id: Int) -> Int
 @extern(wasm, "nautra_kernel", "net_trust")
 fn host_trust(buffer: Bytes) -> Int
 
+@extern(rs, "host", "nk_input")
+@extern(wasm, "nautra_kernel", "input")
+fn host_input(m: Bytes, at: Int, count: Int) -> Int
+
+@extern(rs, "host", "nk_input_ready")
+@extern(wasm, "nautra_kernel", "input_ready")
+fn host_input_ready() -> Int
+
+var ASKED: Bool = false
+
 var NAMES: List[String] = []
 
 var ANY: Bool = false
@@ -104,6 +114,20 @@ fn wait(ms: Int) -> Int = host_wait(ms)
 fn close(id: Int) -> Int = host_close(id)
 
 fn listen(port: Int) -> Int = host_listen(port)
+
+fn asked() -> Bool = ASKED
+
+fn input(m: Bytes, at: Int, count: Int) -> Int = {
+  let n = host_input(m, at, count)
+  ASKED = n == -11
+  n
+}
+
+fn input_ready() -> Bool = {
+  let now = host_input_ready() != 0
+  ASKED = not now
+  now
+}
 
 fn accept(id: Int) -> Int = host_accept(id)
 

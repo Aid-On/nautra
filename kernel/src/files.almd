@@ -1,3 +1,4 @@
+import self.net
 import self.nodes
 import self.procfs
 import self.pty
@@ -147,14 +148,7 @@ effect fn read_some(d: Int, mut m: Bytes, buf: Int, count: Int, at: Int) -> Int 
     if at < 0 then moved(d, from + n)
     n
   }
-  else if v.kind == state.stdin_kind() then {
-    let got = match io.stdin() {
-      ok(h) => io.read(h, count) ?? bytes.new(),
-      err(_) => bytes.new(),
-    }
-    bytes.copy_from(m, got, buf, 0, bytes.len(got))
-    bytes.len(got)
-  }
+  else if v.kind == state.stdin_kind() then net.input(m, buf, count)
   else if v.kind == state.stdout_kind() or v.kind == state.stderr_kind() then -9
   else if v.kind == state.null_kind() then 0
   else if v.kind == state.zero_kind() or v.kind == state.full_kind() then {
@@ -390,6 +384,7 @@ fn readiness(d: Int) -> Int = {
   else if v.kind == state.master_kind() then pty.ready(v.id, true)
   else if v.kind == state.slave_kind() then pty.ready(v.id, false)
   else if v.kind == state.stdout_kind() or v.kind == state.stderr_kind() then 260
+  else if v.kind == state.stdin_kind() then (if net.input_ready() then 65 else 0)
   else 325
 }
 

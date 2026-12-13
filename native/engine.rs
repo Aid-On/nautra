@@ -76,6 +76,8 @@ mod tools;
 mod trees;
 #[path = "engine/translated.rs"]
 mod translated;
+#[path = "engine/kernel_input.rs"]
+mod kernel_input;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
 
@@ -467,14 +469,20 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        let net = if kernel && request["kernel_net"] == json!(true) {
-            let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
-            let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
-            match gate::Kept::of(outbound, scrubs) {
-                Ok(kept) => match kernel_net::KernelNet::of(kept, request) {
-                    Ok(net) => Some(net),
+        let net = if kernel {
+            let gate = if request["kernel_net"] == json!(true) {
+                let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
+                let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
+                match gate::Kept::of(outbound, scrubs) {
+                    Ok(kept) => Some(kept),
                     Err(reason) => return refused(reason),
-                },
+                }
+            } else {
+                None
+            };
+            let input = kernel_input::Input::of(request, capture.map(|capture| capture.stdin.as_slice()));
+            match kernel_net::KernelNet::of(gate, input, request) {
+                Ok(net) => Some(net),
                 Err(reason) => return refused(reason),
             }
         } else {

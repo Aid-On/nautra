@@ -64,6 +64,19 @@ pub fn nk_net_trust(_buffer: &[u8]) -> i64 {
     0
 }
 
+pub fn nk_input(buffer: &[u8], at: i64, count: i64) -> i64 {
+    use std::io::Read;
+    let mut got = vec![0; count as usize];
+    let n = std::io::stdin().lock().read(&mut got).unwrap_or(0);
+    let into = buffer.as_ptr() as *mut u8;
+    unsafe { std::ptr::copy_nonoverlapping(got.as_ptr(), into.add(at as usize), n) };
+    n as i64
+}
+
+pub fn nk_input_ready() -> i64 {
+    1
+}
+
 pub fn nk_exit(code: i64) -> i64 {
     std::process::exit(code as i32)
 }
