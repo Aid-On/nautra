@@ -66,7 +66,120 @@ def three_same():
                         yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"same u{u} opcode{opcode} size{size} q{q}"
 
 
-for word, text in list(three_different()) + list(three_same()):
+def shift_immediate():
+    pick = random.Random(20261216)
+    both = (0, 1)
+    forms = [(u, op) for op in (0, 2, 4, 6, 14, 18, 19, 20, 28, 31) for u in both] + [(1, 8), (0, 10), (1, 10), (1, 12), (0, 16), (1, 16), (0, 17), (1, 17)]
+    for u, opcode in forms:
+        for immh in range(1, 16):
+            if opcode in (16, 17, 18, 19, 20) and immh >= 8:
+                continue
+            if opcode in (28, 31) and immh < 4:
+                continue
+            for q in (0, 1):
+                if immh >= 8 and q == 0 and opcode not in (16, 17, 18, 19, 20):
+                    continue
+                for _ in range(2):
+                    immb, d, n = pick.randrange(8), pick.randrange(32), pick.randrange(32)
+                    yield (q << 30) | (u << 29) | (0b011110 << 23) | (immh << 19) | (immb << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"shift u{u} opcode{opcode} immh{immh} q{q}"
+
+
+def by_element():
+    pick = random.Random(20261217)
+    integer = [(0, 8), (1, 0), (1, 4), (0, 12), (0, 13), (1, 13), (1, 15), (0, 2), (1, 2), (0, 3), (0, 6), (1, 6), (0, 7), (0, 10), (1, 10), (0, 11)]
+    forms = [(u, op, size) for u, op in integer for size in (1, 2)] + [(0, 14, 2), (1, 14, 2)] + [(u, op, size) for u, op in ((0, 1), (0, 5), (0, 9), (1, 9)) for size in (2, 3)]
+    for u, opcode, size in forms:
+        for q in (0, 1):
+            if size == 3 and q == 0:
+                continue
+            for _ in range(4):
+                l = 0 if size == 3 else pick.randrange(2)
+                m4, rm, h, d, n = pick.randrange(2), pick.randrange(16), pick.randrange(2), pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01111 << 24) | (size << 22) | (l << 21) | (m4 << 20) | (rm << 16) | (opcode << 12) | (h << 11) | (n << 5) | d, f"element u{u} opcode{opcode} size{size} q{q}"
+
+
+def two_register_misc():
+    pick = random.Random(20261218)
+    s012, s0123 = (0, 1, 2), (0, 1, 2, 3)
+    integer = [(0, 0, s012), (1, 0, (0, 1)), (0, 1, (0,)), (0, 2, s012), (1, 2, s012), (0, 3, s0123), (1, 3, s0123), (0, 4, s012), (1, 4, s012), (0, 5, (0,)), (1, 5, (0, 1)),
+               (0, 6, s012), (1, 6, s012), (0, 7, s0123), (1, 7, s0123), (0, 8, s0123), (1, 8, s0123), (0, 9, s0123), (1, 9, s0123), (0, 10, s0123), (0, 11, s0123), (1, 11, s0123),
+               (0, 18, s012), (1, 18, s012), (1, 19, s012), (0, 20, s012), (1, 20, s012)]
+    fp = [(0, 26, 0), (0, 27, 0), (0, 28, 0), (0, 29, 0), (0, 26, 1), (0, 27, 1), (1, 26, 0), (1, 27, 0), (1, 28, 0), (1, 29, 0), (1, 26, 1), (1, 27, 1),
+          (0, 24, 0), (0, 25, 0), (0, 24, 1), (0, 25, 1), (1, 24, 0), (1, 25, 0), (1, 25, 1), (1, 31, 1), (0, 12, 1), (0, 13, 1), (0, 14, 1), (1, 12, 1), (1, 13, 1), (0, 15, 1), (1, 15, 1)]
+    forms = [(u, op, size, False) for u, op, sizes in integer for size in sizes] + [(u, op, a * 2 + sz, True) for u, op, a in fp for sz in (0, 1)] + [(0, 22, 1, False), (1, 22, 1, False), (0, 23, 1, False)]
+    for u, opcode, size, floating in forms:
+        for q in (0, 1):
+            if size == 3 and q == 0 and opcode not in (18, 19, 20, 22, 23):
+                continue
+            if floating and size & 1 and q == 0:
+                continue
+            if opcode in (22, 23) or (u, opcode) in ((0, 18), (1, 18), (1, 19), (0, 20), (1, 20)):
+                if size == 3:
+                    continue
+            for _ in range(3):
+                d, n = pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"misc u{u} opcode{opcode} size{size} q{q}"
+
+
+def across_lanes():
+    pick = random.Random(20261219)
+    forms = [(u, op, size) for u, op in ((0, 3), (1, 3), (0, 10), (1, 10), (0, 26), (1, 26), (0, 27)) for size in (0, 1, 2)] + [(1, op, size) for op in (12, 15) for size in (0, 2)]
+    for u, opcode, size in forms:
+        for q in (0, 1):
+            if (size == 2 or opcode in (12, 15)) and q == 0:
+                continue
+            for _ in range(3):
+                d, n = pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b11000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"across u{u} opcode{opcode} size{size} q{q}"
+
+
+def scalar_floating():
+    pick = random.Random(20261220)
+    gpr = [r for r in range(32) if r != 18]
+    def regs():
+        return pick.randrange(32), pick.randrange(32), pick.randrange(32)
+    for t in (0, 1):
+        base = (0b11110 << 24) | (t << 22) | (1 << 21)
+        for op in [0, 1, 2, 3, 8, 9, 10, 11, 12, 14, 15] + ([4] if t == 1 else [5]):
+            for _ in range(3):
+                d, n, _m = regs()
+                yield base | (op << 15) | (0b10000 << 10) | (n << 5) | d, f"fp1 t{t} op{op}"
+        for op in range(9):
+            for _ in range(3):
+                d, n, m = regs()
+                yield base | (m << 16) | (op << 12) | (0b10 << 10) | (n << 5) | d, f"fp2 t{t} op{op}"
+        for opc2 in (0, 8, 16, 24):
+            for _ in range(3):
+                _d, n, m = regs()
+                yield base | ((0 if opc2 & 8 else m) << 16) | (0b1000 << 10) | (n << 5) | opc2, f"fcmp t{t} {opc2}"
+        for c in range(16):
+            d, n, m = regs()
+            yield base | (m << 16) | (c << 12) | (0b11 << 10) | (n << 5) | d, f"fcsel t{t} c{c}"
+        for _ in range(4):
+            d, _n, _m = regs()
+            yield base | (pick.randrange(256) << 13) | (0b100 << 10) | d, f"fmov t{t} imm"
+        for sf in (0, 1):
+            for rmode, opcode in [(0, 2), (0, 3), (0, 4), (0, 5)] + [(r, o) for r in range(4) for o in (0, 1)] + ([(0, 6), (0, 7)] if sf == t else []):
+                for _ in range(3):
+                    d, n = pick.choice(gpr), pick.choice(gpr)
+                    yield (sf << 31) | base | (rmode << 19) | (opcode << 16) | (n << 5) | d, f"fcvt sf{sf} t{t} {rmode} {opcode}"
+        for o1 in (0, 1):
+            for o0 in (0, 1):
+                for _ in range(3):
+                    d, n, m = regs()
+                    yield (0b11111 << 24) | (t << 22) | (o1 << 21) | (m << 16) | (o0 << 15) | (pick.randrange(32) << 10) | (n << 5) | d, f"fmadd t{t} {o1}{o0}"
+    for u in (0, 1):
+        for _ in range(3):
+            d, n, m = regs()
+            yield (1 << 30) | (u << 29) | (0b11110 << 24) | (3 << 22) | (1 << 21) | (m << 16) | (16 << 11) | (1 << 10) | (n << 5) | d, f"scalar add u{u}"
+        for sz in (0, 1):
+            for size, opcode in ((sz, 29), (2 | sz, 27)):
+                for _ in range(3):
+                    d, n, _m = regs()
+                    yield (1 << 30) | (u << 29) | (0b11110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"scalar convert u{u} size{size} op{opcode}"
+
+
+for word, text in list(scalar_floating()) + list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
