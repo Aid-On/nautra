@@ -267,6 +267,7 @@ def ask(method, path, body=None):
     c = http.client.HTTPSConnection(host, timeout=100); c.request(method, path, body, {"Content-Length": str(len(body or b""))}); r = c.getresponse(); return r
 done = []
 def upload(): done.append(ask("POST", "/stall", b"u" * (48 << 20)).status)
+ask("GET", "/")
 stalled = threading.Thread(target=upload); stalled.start(); time.sleep(3)
 begun = time.time(); first = ask("GET", "/").status; took = time.time() - begun
 print("during a stalled upload", first, "quick" if took < 4 and not done else f"{took:.1f} s {done}", flush=True)
