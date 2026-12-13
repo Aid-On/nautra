@@ -12,8 +12,7 @@ out="${1:-site/public/playground}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 "$almide" build src/playground.almd --target wasm --host js -o "$out/policy.wasm"
-(cd playground/agent && "$almide" build agent.almd --target wasm --host js -o "$out/agent.wasm")
-cp playground/index.html playground/worker.js playground/nautra.mjs playground/proxy.mjs "$out/"
+cp playground/index.html playground/nautra.mjs playground/proxy.mjs "$out/"
 (cd kernel && "$almide" build src/main.almd --target wasm --allow-incomplete-verification -o "$out/kernel.wasm")
 token=$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/python:pull" | python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])')
 n=0
