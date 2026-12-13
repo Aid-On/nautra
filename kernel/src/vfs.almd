@@ -520,6 +520,7 @@ fn furnished() -> Unit = {
   linked(dev, "stderr", "/proc/self/fd/2")
   let _ = directories("/dev/pts")
   open_to_all(directories("/dev/shm"))
+  nodes.put(directories("/sys"), { ...nodes.get(directories("/sys")), mode: 365 })
   if nodes.child(nodes.root(), "tmp") == 0 then open_to_all(directories("/tmp"))
 }
 

@@ -40,7 +40,7 @@
   ],
   "[\"ls\", \"/\"]": [
    0,
-   "bin\ndev\netc\nhome\nlib\nlib64\nproc\nroot\ntmp\nusr\nvar\n"
+   "bin\ndev\netc\nhome\nlib\nlib64\nproc\nroot\nsys\ntmp\nusr\nvar\n"
   ],
   "[\"sh\", \"-c\", \"echo $((6 * 7)) $HOME $PATH\"]": [
    0,
@@ -49,6 +49,44 @@
   "[\"sh\", \"-c\", \"head -2 /etc/os-release\"]": [
    1,
    ""
+  ],
+  "[\"sh\", \"-c\", \"mkdir -p /tmp/a/b && echo x > /tmp/a/b/f && cat /tmp/a/b/f && ls -R /tmp/a\"]": [
+   0,
+   "x\n/tmp/a:\nb\n\n/tmp/a/b:\nf\n"
+  ],
+  "[\"sh\", \"-c\", \"seq 1 5 | sort -r | tr '\\\\n' ' '\"]": [
+   0,
+   "5 4 3 2 1 "
+  ],
+  "[\"uname\", \"-sm\"]": [
+   0,
+   "Linux aarch64\n"
+  ]
+ },
+ "docker.io/library/caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0": {
+  "[\"caddy\", \"fmt\", \"/etc/caddy/Caddyfile\"]": [
+   0,
+   "# The Caddyfile is an easy way to configure your Caddy web server.\n#\n# Unless the file starts with a global options block, the first\n# uncommented line is always the address of your site.\n#\n# To use your own domain name (with automatic HTTPS), first make\n# sure your domain's A/AAAA DNS records are properly pointed to\n# this machine's public IP, then replace \":80\" below with your\n# domain name.\n\n:80 {\n\t# Set this path to your site's directory.\n\troot * /usr/share/caddy\n\n\t# Enable the static file server.\n\tfile_server\n\n\t# Another common task is to set up a reverse proxy:\n\t# reverse_proxy localhost:8080\n\n\t# Or serve a PHP site through php-fpm:\n\t# php_fastcgi localhost:9000\n}\n\n# Refer to the Caddy docs for more information:\n# https://caddyserver.com/docs/caddyfile\n"
+  ],
+  "[\"caddy\", \"version\"]": [
+   0,
+   "v2.11.9 h1:bhZtcRKQOq0fuLvEgCdPYvUxXyGn9kzjG4lh2332DTE=\n"
+  ],
+  "[\"id\"]": [
+   0,
+   "uid=0(root) gid=0(root) groups=0(root),0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)\n"
+  ],
+  "[\"ls\", \"/\"]": [
+   0,
+   "bin\nconfig\ndata\ndev\netc\nhome\nlib\nmedia\nmnt\nopt\nproc\nroot\nrun\nsbin\nsrv\nsys\ntmp\nusr\nvar\n"
+  ],
+  "[\"sh\", \"-c\", \"echo $((6 * 7)) $HOME $PATH\"]": [
+   0,
+   "42 /root /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+  ],
+  "[\"sh\", \"-c\", \"head -2 /etc/os-release\"]": [
+   0,
+   "NAME=\"Alpine Linux\"\nID=alpine\n"
   ],
   "[\"sh\", \"-c\", \"mkdir -p /tmp/a/b && echo x > /tmp/a/b/f && cat /tmp/a/b/f && ls -R /tmp/a\"]": [
    0,
@@ -87,6 +125,44 @@
   "[\"sh\", \"-c\", \"head -2 /etc/os-release\"]": [
    0,
    "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nNAME=\"Debian GNU/Linux\"\n"
+  ],
+  "[\"sh\", \"-c\", \"mkdir -p /tmp/a/b && echo x > /tmp/a/b/f && cat /tmp/a/b/f && ls -R /tmp/a\"]": [
+   0,
+   "x\n/tmp/a:\nb\n\n/tmp/a/b:\nf\n"
+  ],
+  "[\"sh\", \"-c\", \"seq 1 5 | sort -r | tr '\\\\n' ' '\"]": [
+   0,
+   "5 4 3 2 1 "
+  ],
+  "[\"uname\", \"-sm\"]": [
+   0,
+   "Linux aarch64\n"
+  ]
+ },
+ "docker.io/library/golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59": {
+  "[\"go\", \"env\", \"GOOS\", \"GOARCH\"]": [
+   0,
+   "linux\narm64\n"
+  ],
+  "[\"go\", \"version\"]": [
+   0,
+   "go version go1.25.14 linux/arm64\n"
+  ],
+  "[\"id\"]": [
+   0,
+   "uid=0(root) gid=0(root) groups=0(root),0(root),1(bin),2(daemon),3(sys),4(adm),6(disk),10(wheel),11(floppy),20(dialout),26(tape),27(video)\n"
+  ],
+  "[\"ls\", \"/\"]": [
+   0,
+   "bin\ndev\netc\ngo\nhome\nlib\nmedia\nmnt\nopt\nproc\nroot\nrun\nsbin\nsrv\nsys\ntmp\nusr\nvar\n"
+  ],
+  "[\"sh\", \"-c\", \"echo $((6 * 7)) $HOME $PATH\"]": [
+   0,
+   "42 /root /go/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n"
+  ],
+  "[\"sh\", \"-c\", \"head -2 /etc/os-release\"]": [
+   0,
+   "NAME=\"Alpine Linux\"\nID=alpine\n"
   ],
   "[\"sh\", \"-c\", \"mkdir -p /tmp/a/b && echo x > /tmp/a/b/f && cat /tmp/a/b/f && ls -R /tmp/a\"]": [
    0,
