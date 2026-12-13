@@ -12,10 +12,18 @@ import zlib
 @extern(wasm, "nautra_kernel", "exit")
 fn host_exit(code: Int) -> Int
 
-effect fn layer(t: vfs.Tree, path: String) -> Result[vfs.Tree, String] = {
+effect fn layer_data(path: String) -> Result[Bytes, String] = {
   let raw = fs.read_bytes(path)!
-  let data = if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw
-  ok(vfs.add_layer(t, data))
+  ok(if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw)
+}
+
+effect fn layered(paths: List[String], parse: Bool) -> Result[vfs.Tree, String] = {
+  var t = vfs.empty()
+  for path in paths {
+    let data = layer_data(path)!
+    t = if parse then vfs.add_layer(t, data) else { ...t, layers: t.layers + [data] }
+  }
+  ok(t)
 }
 
 effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match string.split_once(spec, "=") {
@@ -35,7 +43,7 @@ fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
     vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
   })
 
-type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int, user: String, workdir: String, later: List[(String, String)], keep_to: String, resume: String }
+type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int, user: String, workdir: String, later: List[(String, String)], keep_to: String, resume: String, layers: List[String] }
 
 type Who = { uid: Int, gid: Int, home: String }
 
@@ -111,7 +119,7 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   let value = list.get(args, 1) ?? ""
   let rest = list.drop(args, 2)
   match flag {
-    "--layer" => setup(rest, { ...c, tree: layer(c.tree, value)! }),
+    "--layer" => setup(rest, { ...c, layers: c.layers + [value] }),
     "--file" => setup(rest, { ...c, later: c.later + [("file", value)] }),
     "--keep" => setup(rest, { ...c, keep_to: value }),
     "--resume" => setup(rest, { ...c, resume: value }),
@@ -160,7 +168,8 @@ effect fn ended(started: Result[Int, String]) -> Unit = match started {
 }
 
 effect fn main() -> Unit = {
-  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "", later: [], keep_to: "", resume: "" })!
+  let asked = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "", later: [], keep_to: "", resume: "", layers: [] })!
+  let given = { ...asked, tree: layered(asked.layers, asked.resume == "")! }
   let pem = if net.enabled() then net.trust() else bytes.new()
   if given.resume != "" then {
     let begin = match sched.restored_start(fs.read_bytes(given.resume)!, given.tree) {
