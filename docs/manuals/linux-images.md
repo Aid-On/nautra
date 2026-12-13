@@ -42,14 +42,25 @@ nautra run --linux \
 - **Secrets.** The program holds a placeholder, and the key is put on the
   request outside the guest ([Secrets](secrets.md)). For HTTPS nautra answers
   with a certificate made for this run, whose authority it adds to the
-  image's trust store.
+  image's trust store. `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  `REQUESTS_CA_BUNDLE` name that store for programs that carry a list of
+  their own, unless the line or the image sets them.
+- **Ports.** `-p 8080:80` listens on this machine and hands each connection to
+  the program that listens on port 80 in the guest. `-d` leaves it running.
 - **Files.** What a run writes to the image is gone when it ends. A
   directory given with `-v` is read when the run starts, and each change the
   program makes under it is written back to this machine; `:ro` and `:staged`
   mean what they do for a Wasm workload. A change made on this machine while
   the program runs is not seen by it.
+  `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are nautra's, as a
+  container engine's are.
 - **The image's own settings**: its entry point, command, user, working
   directory and environment are used.
+- **Memory.** A guest starts small and is given more as it asks, up to 1 GiB
+  in all, or what `-m` says. A program that asks for more than that is told
+  there is none, as Linux tells it.
+- **Signals.** Control-C and `nautra stop` reach the program's first process
+  as they would under any container engine.
 
 ## As an agent's tool
 
@@ -75,7 +86,7 @@ Each call is a guest of its own, started fresh and gone when it ends. It has
 the grants written under it and nothing of the agent's: this one reaches no
 host, sees no directory, and has neither the agent's key nor its
 placeholder. The image is pulled and unpacked before the agent starts. Each
-call takes the memory of a guest, 256 MiB unless `memory` says otherwise.
+call takes the memory of a guest, up to 1 GiB unless `memory` says otherwise.
 
 ## A program that is started beforehand
 
@@ -104,13 +115,69 @@ does not is run as it would be without `warm`, and nautra says so.
   `random`, and numpy's, are seeded again for each; another generator that is
   made before the input is read is not. What is drawn afterwards is new.
 
+## What is checked
+
+Each change to nautra runs these on an arm64 machine, once under nautra and
+once on that machine's own Linux, and the exit codes and the output have to be
+the same (`scripts/real_use.py`):
+
+- `apt-get install` in `debian`, and the command it installed
+- `pip install` in `python:3.13-slim` of packages with C extensions, numpy
+  among them
+- `npm install` in `node:22-slim`, and the package in use
+- `redis` with its port published, read and written from this machine
+- a web server in Go with its port published
+- Python threads and child processes at the same time
+- signals, faults and stops
+
+`scripts/compat.py` does the same for some eighty shorter commands on busybox,
+Alpine, Debian, Ubuntu, Python, Ruby, Node.js, redis, Go and Caddy images,
+with nothing but the default settings. Every night redis and a Python server
+are kept under load for an hour each, and have to answer every request rightly
+without growing (`scripts/soak.py`).
+
+## Measured
+
+From start to end on GitHub's four-core arm64 machine, 2026-12-14, the first
+time each was run there; the Linux column is the same command on the machine
+itself.
+
+| | Linux | nautra |
+| --- | --- | --- |
+| `apt-get install` in `debian`, and the command used | 3.8 s | 97 s |
+| `pip install` with a C extension, and the package used | 2.0 s | 74 s |
+| `pip install numpy`, and linear algebra with it | 4.5 s | 121 s |
+| `npm install`, and the package used | 1.9 s | 95 s |
+| a loop of JavaScript | 0.4 s | 3.1 s |
+| Python threads and child processes at once | 0.6 s | 9.9 s |
+| redis with its port published, written and read | 1.9 s | 8.0 s |
+| a web server in Go with its port published | 1.0 s | 3.2 s |
+
+An hour of load from six clients, every answer checked, and the memory nautra
+held at its most:
+
+| | x86-64 | arm64 |
+| --- | --- | --- |
+| redis | 21,721,642 answers, 264 MiB | 11,942,031 answers, 292 MiB |
+| a Python web server that starts a process every hundredth request | 684,164 answers, 476 MiB | 546,651 answers, 558 MiB |
+
+None was wrong, and in the last half hour none grew by more than 2 MiB.
+
 ## What it does not do
 
 - Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
-  no address in place of a name.
-- A program that pins a certificate, or carries its own trust store, cannot
-  connect.
-- `-p`, `--record` and `--fuel` are refused.
+  no address in place of a name. Between the guest's own programs, and to a
+  published port, any protocol goes.
+- A program that pins a certificate, or has a trust store built into it and
+  reads none of the variables above, cannot connect.
+- One processor. Threads take turns on it, so work spread over threads is
+  right but no faster. A guest has no more than 4 GiB.
+- Work that starts many large programs at once can need more than 1 GiB:
+  `go run`, which starts a compiler and a linker, does. Give it `-m 3g`.
+- x86-64 images, systemd, and anything that mounts, loads a module or makes a
+  namespace.
+- A Java virtual machine has not been made to work.
+- `--record` and `--fuel` are refused.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.
 

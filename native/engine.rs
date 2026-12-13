@@ -76,6 +76,12 @@ mod tools;
 mod trees;
 #[path = "engine/translated.rs"]
 mod translated;
+#[path = "engine/kernel_input.rs"]
+mod kernel_input;
+#[path = "engine/kernel_signals.rs"]
+mod kernel_signals;
+#[path = "engine/kernel_memory.rs"]
+mod kernel_memory;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
 
@@ -467,11 +473,20 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        let net = if kernel && request["kernel_net"] == json!(true) {
-            let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
-            let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
-            match gate::Kept::of(outbound, scrubs) {
-                Ok(kept) => Some(kernel_net::KernelNet::of(kept)),
+        let net = if kernel {
+            let gate = if request["kernel_net"] == json!(true) {
+                let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
+                let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
+                match gate::Kept::of(outbound, scrubs) {
+                    Ok(kept) => Some(kept),
+                    Err(reason) => return refused(reason),
+                }
+            } else {
+                None
+            };
+            let input = kernel_input::Input::of(request, capture.map(|capture| capture.stdin.as_slice()));
+            match kernel_net::KernelNet::of(gate, input, request) {
+                Ok(net) => Some(net),
                 Err(reason) => return refused(reason),
             }
         } else {
@@ -524,6 +539,10 @@ fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     }
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
+    }
+    if inline {
+        config.generate_address_map(false);
+        config.native_unwind_info(false);
     }
     if inline && std::env::var_os("NAUTRA_NO_INLINE").is_none() {
         config.compiler_inlining(wasmtime::Inlining::Yes);
@@ -890,6 +909,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         if module.imports().any(|import| import.module() == "nautra_kernel") {
             huge_pages(&instance, &mut store);
+            translated::give_back();
         }
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
@@ -917,6 +937,7 @@ fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
     translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_memory::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     kernel_net::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }

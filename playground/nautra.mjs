@@ -36,6 +36,9 @@ function pipe() {
     get ended() {
       return ended && chunks.length === 0;
     },
+    get done() {
+      return ended;
+    },
     take(most) {
       const out = [];
       let n = 0;
@@ -72,12 +75,14 @@ export async function createLinux({ write, layers, args, names = [], env: given 
   const open = new Map();
   let nextFd = 4;
   const stdin = pipe();
-  let gave = false;
   const conns = new Map();
   let nextConn = 1;
   let memory = null;
   const u8 = () => new Uint8Array(memory.buffer);
   const dv = () => new DataView(memory.buffer);
+  const unsigned = (f) => (...given) => f(...given.map((x) => (typeof x === "number" ? x >>> 0 : x)));
+  const suspending = (f) => new WebAssembly.Suspending(unsigned(f));
+  const all = (group) => Object.fromEntries(Object.entries(group).map(([name, f]) => [name, typeof f === "function" ? unsigned(f) : f]));
   const block = (handle) => ({ base: handle + PAYLOAD, len: dv().getUint32(handle + 4, true) });
   const text = (ptr, len) => new TextDecoder().decode(u8().subarray(ptr, ptr + len));
   const iovs = (ptr, n) => Array.from({ length: n }, (_, k) => [dv().getUint32(ptr + k * 8, true), dv().getUint32(ptr + k * 8 + 4, true)]);
@@ -166,14 +171,9 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       dv().setUint32(out, total, true);
       return SUCCESS;
     },
-    fd_read: new WebAssembly.Suspending(async (fd, ptr, n, out) => {
+    fd_read: suspending(async (fd, ptr, n, out) => {
       let total = 0;
       if (fd === 0) {
-        if (!stdin.waiting && gave) {
-          gave = false;
-          dv().setUint32(out, 0, true);
-          return SUCCESS;
-        }
         await stdin.until();
         for (const [base, len] of iovs(ptr, n)) {
           const got = stdin.take(len);
@@ -181,7 +181,6 @@ export async function createLinux({ write, layers, args, names = [], env: given 
           total += got.length;
           if (got.length < len) break;
         }
-        gave = total > 0;
       } else {
         const f = open.get(fd);
         if (!f) return BADF;
@@ -200,6 +199,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
 
   let translating = translate;
   const jit = {
+    pages: new Set(),
     table: new WebAssembly.Table({ element: "anyfunc", initial: 0 }),
     runs: [],
     entries: new Map(),
@@ -225,7 +225,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     exit: (code) => {
       throw new Exit(Number(code));
     },
-    load: new WebAssembly.Suspending(async (space, m, code, heads, spans) => {
+    load: suspending(async (space, m, code, heads, spans) => {
       if (!translating) return -1n;
       const longs = (h) => {
         const { base, len } = block(h);
@@ -238,7 +238,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       let count = 0;
       for (let k = 1; k < pairs.length; k += 2) count = Math.max(count, Number(pairs[k]) + 1);
       try {
-        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: (op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m) } });
+        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: unsigned((op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m)) } });
         const first = jit.table.grow(count);
         for (let k = 0; k < count; k++) {
           const run = instance.exports[String(k)];
@@ -248,6 +248,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
           const own = [];
           for (let t = 0; t + 2 < triples.length; t += 3) if (Number(triples[t]) === k) own.push([triples[t + 1], triples[t + 2]]);
           jit.spans.set(first + k, own);
+          for (const [lo, hi] of own) for (let page = lo >> 12n; page <= (hi - 1n) >> 12n; page++) jit.pages.add(page);
           jit.heads.set(first + k, []);
         }
         for (let p = 0; p + 1 < pairs.length; p += 2) {
@@ -291,11 +292,19 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     },
     clear: (space, lo, hi) => {
       if (hi <= lo) return 0n;
+      const first = lo >> 12n;
+      const last = (hi - 1n) >> 12n;
+      let found = last - first > 65536n;
+      for (let page = first; !found && page <= last; page++) found = jit.pages.has(page);
+      if (!found) return 0n;
       let gone = 0;
       for (const [slot, spans] of jit.spans) {
         if (!spans.some(([a, b]) => a < hi && lo < b)) continue;
-        for (const key of jit.heads.get(slot) ?? []) if (key.startsWith(`${space}:`) && jit.entries.get(key) === slot) jit.entries.delete(key);
-        jit.heads.set(slot, []);
+        const heads = jit.heads.get(slot) ?? [];
+        const own = heads.filter((key) => key.startsWith(`${space}:`));
+        if (!own.length) continue;
+        for (const key of own) if (jit.entries.get(key) === slot) jit.entries.delete(key);
+        jit.heads.set(slot, heads.filter((key) => !own.includes(key)));
         gone++;
       }
       if (gone) jit.wipe();
@@ -312,7 +321,17 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       jit.wipe();
       return 0n;
     },
+    vacate: (m, from, to) => {
+      const { base, len } = block(m);
+      if (from < 0n || to > BigInt(len) || from > to) return 0n;
+      u8().fill(0, base + Number(from), base + Number(to));
+      return 1n;
+    },
     net_trust: () => 0n,
+    net_listen: () => 0n,
+    net_accept: () => -11n,
+    net_peer: () => 0n,
+    net_shut: () => 0n,
     net_open: (namePtr, port) => {
       const { base, len } = block(namePtr);
       const name = text(base, len);
@@ -330,7 +349,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       c.fromGuest.push(u8().slice(base + Number(at), base + Number(at) + Number(count)));
       return count;
     },
-    net_recv: new WebAssembly.Suspending(async (id, m, at, count, wait) => {
+    net_recv: suspending(async (id, m, at, count, wait) => {
       const c = conns.get(Number(id));
       if (!c) return -9n;
       if (!c.toGuest.waiting && !c.toGuest.ended) {
@@ -347,12 +366,19 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       if (!c) return 8n;
       return BigInt((c.toGuest.waiting || c.toGuest.ended ? 1 : 0) | 4 | (c.toGuest.ended ? 16 : 0));
     },
-    net_wait: new WebAssembly.Suspending(async (ms) => {
-      const any = [...conns.values()].map((c) => c.toGuest.until());
-      const limit = ms < 0n ? [] : [new Promise((r) => setTimeout(r, Number(ms)))];
-      await Promise.race([...any, ...limit]);
-      return 1n;
+    net_wait: suspending(async (ms) => {
+      const quiet = [stdin, ...[...conns.values()].map((c) => c.toGuest)].filter((p) => !p.waiting && !p.done);
+      const limit = ms < 0n ? [] : [new Promise((r) => setTimeout(() => r(0n), Number(ms)))];
+      return Promise.race([...quiet.map((p) => p.until().then(() => 1n)), ...limit]);
     }),
+    input: (m, at, count) => {
+      if (!stdin.waiting) return stdin.done ? 0n : -11n;
+      const got = stdin.take(Number(count));
+      u8().set(got, block(m).base + Number(at));
+      return BigInt(got.length);
+    },
+    signalled: () => 0n,
+    input_ready: () => (stdin.waiting || stdin.done ? 1n : 0n),
     net_close: (id) => {
       const c = conns.get(Number(id));
       if (c) c.fromGuest.end();
@@ -361,7 +387,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     },
   };
 
-  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi, nautra_kernel });
+  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: all(wasi), nautra_kernel: all(nautra_kernel) });
   memory = instance.exports.memory;
   let line = "";
   let ended = false;

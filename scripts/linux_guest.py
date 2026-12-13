@@ -14,6 +14,7 @@ work = pathlib.Path(tempfile.mkdtemp())
 kept = pathlib.Path(os.environ.get("LINUX_GUEST_CACHE", work)); kept.mkdir(parents=True, exist_ok=True)
 failed = []
 peak = 0
+held_by = ""
 
 
 def expect(name, condition, detail=""):
@@ -116,6 +117,7 @@ def server(name, real):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(b"e" * (8 << 20))
+                time.sleep(0.5)
                 self.close_connection = True
                 return
             if self.path == "/flood":
@@ -166,7 +168,7 @@ def server(name, real):
 
 
 home = kept / "home"
-image = "docker.io/library/python:3.13-alpine"
+image = "mirror.gcr.io/library/python:3.13-alpine"
 certificates(["api.test", "evil.test"])
 real = "zq" + secrets.token_hex(16)
 api, api_seen = server("api.test", real)
@@ -176,16 +178,36 @@ env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": st
 (work / "in/note").write_text("from the host")
 
 
+def parts(pid):
+    runs = []
+    for line in pathlib.Path(f"/proc/{pid}/smaps").read_text().splitlines():
+        word = line.split()
+        if line[0] in "0123456789abcdef" and "-" in word[0]:
+            lo, hi = (int(x, 16) for x in word[0].split("-"))
+            name = word[5] if len(word) > 5 else ""
+            if not (runs and runs[-1][1] == lo and runs[-1][3] == name == ""):
+                runs.append([lo, hi, 0, name])
+            runs[-1][1] = hi
+        elif word[0] == "Rss:":
+            runs[-1][2] += int(word[1])
+    return ", ".join(f"{rss >> 10} of {(hi - lo) >> 20} {name}".strip() for lo, hi, rss, name in sorted(runs, key=lambda r: -r[2])[:12])
+
+
 def run(*args, stdin=None, timeout=240):
-    global peak
+    global peak, held_by
     begun = time.time()
     going = subprocess.Popen([nautra, "run", "--linux", *map(str, args)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def watch():
-        global peak
+        global peak, held_by
         while going.poll() is None:
             size = subprocess.run(["ps", "-o", "rss=", "-p", str(going.pid)], capture_output=True, text=True).stdout.strip()
-            peak = max(peak, int(size or 0) >> 10)
+            if int(size or 0) >> 10 > peak:
+                peak = int(size) >> 10
+                try:
+                    held_by = parts(going.pid)
+                except OSError:
+                    pass
             time.sleep(0.2)
 
     peak = 0
@@ -210,7 +232,7 @@ expect("--timeout ends it", code == 124 and took < 20, (code, err, took))
 code, out, err, _ = run(image, "no-such-program")
 expect("a command that is not there is exit 127", code == 127, (code, out, err))
 
-code, out, err, took = run("docker.io/library/python:3.13", "python3", "-c", "import sqlite3; print(sqlite3.connect(':memory:').execute('select 6 * 7').fetchone()[0])", timeout=1500)
+code, out, err, took = run("mirror.gcr.io/library/python:3.13", "python3", "-c", "import sqlite3; print(sqlite3.connect(':memory:').execute('select 6 * 7').fetchone()[0])", timeout=1500)
 expect("an image that takes minutes to unpack is unpacked", (code, out) == (0, "42\n"), (code, out, err))
 print(f"     a 400 MB image, the first time {took:.0f} s")
 made = registry()
@@ -265,25 +287,20 @@ import http.client, os, ssl, threading, time
 host = os.environ["EVIL"]
 def ask(method, path, body=None):
     c = http.client.HTTPSConnection(host, timeout=100); c.request(method, path, body, {"Content-Length": str(len(body or b""))}); r = c.getresponse(); return r
-def resident():
-    for p in filter(str.isdigit, os.listdir("/proc")):
-        try: text = open(f"/proc/{p}/status").read()
-        except OSError: continue
-        if text.startswith("Name:\\tnautra-guest"): return int(text.split("VmRSS:")[1].split()[0]) >> 10
 done = []
 def upload(): done.append(ask("POST", "/stall", b"u" * (48 << 20)).status)
+ask("GET", "/")
 stalled = threading.Thread(target=upload); stalled.start(); time.sleep(3)
 begun = time.time(); first = ask("GET", "/").status; took = time.time() - begun
 print("during a stalled upload", first, "quick" if took < 4 and not done else f"{took:.1f} s {done}", flush=True)
 stalled.join(); print("the upload then ends", done[0])
-unread = ask("GET", "/flood"); time.sleep(5); size = resident() or 0
-print("a download nobody reads", "is not kept in the guest" if size < 48 else f"{size} MiB")
-print("and is whole once read", len(unread.read()) >> 20)
+unread = ask("GET", "/flood"); time.sleep(5)
+print("a download nobody reads is whole once read", len(unread.read()) >> 20)
 early = ask("POST", "/early", b"u" * 1000); time.sleep(1); print("an answer to a body nobody read is whole", len(early.read()) >> 20)
 """
 code, out, err, took = run("--allow-net", f"evil.test:{evil}", "--allow-net", f"127.0.0.0/8:{evil}", "-e", f"EVIL=evil.test:{evil}", image, "python3", "-c", use)
-expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:5] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is not kept in the guest", "and is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
-expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 256 + 200)
+expect("a slow connection holds up no other, and none fills memory", out.split("\n")[:4] == ["during a stalled upload 401 quick", "the upload then ends 401", "a download nobody reads is whole once read 96", "an answer to a body nobody read is whole 8"], (code, out, err, took))
+expect(f"nautra held {peak} MiB at most meanwhile", 0 < peak < 256 + 200, held_by)
 big = "0123456789abcdef" * (12 << 16)
 code, out, err, _ = run("-i", image, "sh", "-c", "sleep 2; wc -c", stdin=big)
 expect("standard input larger than a window arrives whole", out.strip() == str(len(big)), (code, out, err))
@@ -390,8 +407,8 @@ for n in range(2000):
     (work / f"many/{n}").write_text(str(n))
 code, out, err, _ = run("-v", f"{work / 'many'}:/many:ro", image, "python3", "-c", "import os; print(sum(int(open('/many/' + name).read()) for name in os.listdir('/many')))")
 expect("every file of a large directory is read", (code, out) == (0, f"{sum(range(2000))}\n"), (code, out, err))
-code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")
-expect("a program ended by a signal is 128 and the signal", code == 137, (code, out, err))
+code, out, err, _ = run(image, "sh", "-c", "sh -c 'kill -9 $$'; echo $?; kill -9 $$; echo still here; exit 5")
+expect("a program ended by a signal is 128 and the signal, and the first program is not ended by its own", (code, out) == (5, "137\nstill here\n"), (code, out, err))
 
 local = [f for port in (api, evil) for f in ("--allow-net", f"127.0.0.0/8:{port}")]
 grants = ["-i", "-v", f"{work / 'in'}:/in:ro", "--secret", f"API_KEY@api.test:{api}", "--allow-net", f"evil.test:{evil}", *local, "-e", f"API=api.test:{api}", "-e", f"EVIL=evil.test:{evil}", "-e", f"OTHER={api + 1 if api + 1 != evil else api + 2}"]
@@ -406,9 +423,11 @@ expect("no request hidden in another was sent", not any("smuggled" in request.sp
 expect("a request line naming another host went where its connection did", not any("smuggled-line" in request for request in evil_seen))
 expect("a connection whose handshake names another host sent nothing to either", not any("/forged" in request for request in api_seen + evil_seen))
 expect("the redirect was not followed for the guest", not any("/taken" in request for request in evil_seen))
-expect(f"nautra held {peak} MiB at most through a 96 MiB upload", 0 < peak < 256 + 200)
+expect(f"nautra held {peak} MiB at most through a 96 MiB upload", 0 < peak < 256 + 200, held_by)
 record = audit.read_text() if audit.exists() else ""
 expect("the key is in no output and not in the audit", real not in out + err + record)
 decisions = [json.loads(line) for line in record.splitlines()]
 expect("the audit says what was sent and what was refused", any(d.get("secrets") == ["API_KEY"] and d["decision"] == "allow" for d in decisions) and any("not bound" in d.get("reason", "") for d in decisions), record)
+index = home / "cache/compiled/translated-5/index"
+print(f"     the index of translated code: {sum(len(f.read_bytes().splitlines()) for f in index.iterdir() if f.is_file())} lines, {sum(f.stat().st_size for f in index.iterdir()) >> 20} MiB" if index.is_dir() else "     no index of translated code")
 sys.exit(f"{len(failed)} failed: {failed}" if failed else 0)

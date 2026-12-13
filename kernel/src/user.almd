@@ -1,0 +1,97 @@
+fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
+
+let ZEROS = bytes.zeros(65536)
+
+@extern(rs, "host", "nk_vacate")
+@extern(wasm, "nautra_kernel", "vacate")
+fn host_vacate(m: Bytes, from: Int, to: Int) -> Int
+
+fn vacated(m: Bytes, from: Int, to: Int) -> Bool = to - from >= 1048576 and host_vacate(m, from, to) == 1
+
+fn clear(mut m: Bytes, from: Int, to: Int) -> Unit = {
+  let end = int.min(to, bytes.len(m))
+  var at = if vacated(m, from, end) then end else from
+  while at < end {
+    let n = int.min(65536, end - at)
+    bytes.copy_from(m, ZEROS, at, 0, n)
+    at = at + n
+  }
+}
+
+fn cstring(m: Bytes, a: Int) -> Option[String] = match text_at(m, a, 4096) {
+  some(b) => some(bytes.to_string_lossy(b)),
+  none => none,
+}
+
+fn text_at(m: Bytes, a: Int, most: Int) -> Option[Bytes] =
+  if a < 4096 or a >= bytes.len(m) then none
+  else {
+    let limit = int.min(a + most, bytes.len(m))
+    var end = a
+    while end < limit and (bytes.get_u8(m, end) ?? 0) != 0 {
+      end = end + 1
+    }
+    if end == limit then none else some(bytes.slice(m, a, end))
+  }
+
+fn fits(m: Bytes, a: Int, n: Int) -> Bool = a >= 4096 and n >= 0 and a <= bytes.len(m) - n
+
+fn give(mut m: Bytes, a: Int, b: Bytes) -> Bool =
+  if not fits(m, a, bytes.len(b)) then false
+  else {
+    bytes.copy_from(m, b, a, 0, bytes.len(b))
+    true
+  }
+
+fn take(m: Bytes, a: Int, n: Int) -> Option[Bytes] = if fits(m, a, n) then some(bytes.slice(m, a, a + n)) else none
+
+fn long(m: Bytes, a: Int) -> Int = if fits(m, a, 8) then bytes.get_i64_le(m, a) ?? 0 else 0
+
+fn word(m: Bytes, a: Int) -> Int = if fits(m, a, 4) then bytes.get_u32_le(m, a) ?? 0 else 0
+
+fn int32(m: Bytes, a: Int) -> Int = signed(word(m, a))
+
+fn signed(v: Int) -> Int = {
+  let low = int.band(v, 4294967295)
+  if low >= 2147483648 then low - 4294967296 else low
+}
+
+fn give_word(mut m: Bytes, a: Int, v: Int) -> Bool =
+  if fits(m, a, 4) then {
+    bytes.put_u32_le(m, a, int.band(v, 4294967295))
+    true
+  } else false
+
+fn give_long(mut m: Bytes, a: Int, v: Int) -> Bool =
+  if fits(m, a, 8) then {
+    bytes.put_i64_le(m, a, v)
+    true
+  } else false
+
+fn longs(values: List[Int]) -> Bytes = {
+  var b = bytes.zeros(list.len(values) * 8)
+  for (k, v) in list.enumerate(values) {
+    bytes.put_i64_le(b, k * 8, v)
+  }
+  b
+}
+
+fn words(values: List[Int]) -> Bytes = {
+  var b = bytes.zeros(list.len(values) * 4)
+  for (k, v) in list.enumerate(values) {
+    bytes.put_u32_le(b, k * 4, int.band(v, 4294967295))
+  }
+  b
+}
+
+fn time_at(m: Bytes, a: Int) -> Option[Int] =
+  if not fits(m, a, 16) then none
+  else {
+    let s = long(m, a)
+    let ns = long(m, a + 8)
+    if s < 0 or ns < 0 or ns >= 1000000000 then none else some(int.min(s, 4000000000) * 1000000000 + ns)
+  }
+
+fn time_bytes(ns: Int) -> Bytes = longs([ns / 1000000000, ns % 1000000000])
+
+fn octal(n: Int) -> String = if n < 8 then int.to_string(n) else octal(n / 8) + int.to_string(n % 8)

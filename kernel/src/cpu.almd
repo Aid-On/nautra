@@ -1,5 +1,5 @@
 import self.bits
-import self.simd
+import self.fpvector
 
 fn at_pc() -> Int = 256
 fn at_flags() -> Int = 264
@@ -338,7 +338,8 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
     let expected = bits.fit(x(m, s), if n == 8 then 1 else 0)
     let masked_expected = if n < 4 then int.band(expected, bits.ones(n * 8)) else expected
     if stop(m) == running() then {
-      if old == masked_expected then store(m, a, n, x(m, t))
+      let fresh_word = x(m, t)
+      if old == masked_expected then store(m, a, n, fresh_word)
       set_x(m, s, old)
     }
   }
@@ -360,7 +361,8 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
       release(m)
       if held then {
         store(m, a, n, x(m, t))
-        if two then store(m, a + n, n, x(m, t2))
+        let second = x(m, t2)
+        if two then store(m, a + n, n, second)
       }
       set_x(m, s, if held then 0 else 1)
     }
@@ -690,7 +692,7 @@ fn three_source(mut regs: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Un
 }
 
 fn floating(mut regs: Bytes, i: Int) -> Unit = {
-  let f = simd.execute(regs, i, flags(regs))
+  let f = fpvector.execute(regs, i, flags(regs))
   if f < 0 then undefined(regs, i) else set_flags(regs, f)
 }
 

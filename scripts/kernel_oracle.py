@@ -5,8 +5,9 @@ import hashlib, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, u
 HERE = pathlib.Path(__file__).resolve().parent
 import argparse
 parser = argparse.ArgumentParser()
-parser.add_argument("nautra")
-parser.add_argument("kernel")
+parser.add_argument("nautra", nargs="?", default="")
+parser.add_argument("kernel", nargs="?", default="")
+parser.add_argument("--record", default="")
 parser.add_argument("--expected", default=str(pathlib.Path(__file__).resolve().parent.parent / "kernel/check/oracle-expected.json"))
 given = parser.parse_args()
 nautra = pathlib.Path(given.nautra).resolve()
@@ -86,7 +87,7 @@ python_lines = [
 python_cases = [["/usr/local/bin/python3", "-c", line] for line in python_lines]
 
 
-def unkernel(image, home, args):
+def recorded(image, home, args):
     kept = answers.get(image, {}).get(json.dumps(args))
     return (kept[0], kept[1]) if kept else (-2, "no answer was recorded")
 
@@ -109,6 +110,35 @@ def ours(args, parts, extra):
 
 
 busybox = fetch_busybox()
+
+
+def on_linux(image, image_cases):
+    root = work / hashlib.sha256(image.encode()).hexdigest()[:12]
+    root.mkdir()
+    subprocess.run(["docker", "pull", "-q", "--platform", "linux/arm64", image], check=True, capture_output=True)
+    said = {}
+    config = json.loads(subprocess.run(["docker", "image", "inspect", image], check=True, capture_output=True, text=True).stdout)[0]["Config"]
+    for at, args in enumerate(image_cases):
+        here = root / str(at)
+        here.mkdir()
+        made = subprocess.run(["docker", "create", "--platform", "linux/arm64", image, "true"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(f"docker export {made} | sudo tar -x -C {here}", shell=True, check=True)
+        subprocess.run(["docker", "rm", made], check=True, capture_output=True)
+        if image != python_image:
+            subprocess.run(["sudo", "install", "-m", "755", str(busybox), str(here / "bin/busybox")], check=True)
+        subprocess.run(["sudo", "rm", "-f", str(here / ".dockerenv")], check=True)
+        done = subprocess.run(["sudo", "unshare", "--mount", "--pid", "--fork", "sh", "-c", f'mount -t proc proc {here}/proc && mount --rbind /dev {here}/dev && exec chroot {here} /usr/bin/env -i HOME=/root "$@"', "sh", *config["Env"], *args], capture_output=True, text=True)
+        said[json.dumps(args)] = [done.returncode, done.stdout]
+    return said
+
+
+if given.record:
+    taken = {image: on_linux(image, image_cases) for image, image_cases in [(image, cases), (python_image, python_cases)]}
+    pathlib.Path(given.record).write_text(json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    wrong = [(command, answers.get(image, {}).get(command), said) for image, every in taken.items() for command, said in every.items() if answers.get(image, {}).get(command) != said]
+    for command, had, said in wrong:
+        print(f"{command}\n   recorded: {had}\n   Linux:    {said}")
+    sys.exit(f"{len(wrong)} of the recorded answers are not Linux's" if wrong else 0)
 failed = 0
 total = 0
 for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybox}"]), (python_image, python_cases, ["--memory", "256"])]:
@@ -120,26 +150,26 @@ for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybo
     extra = own + [x for e in image_env for x in ("--env", e)]
     for args in image_cases:
         total += 1
-        expected = unkernel(image, home, args)
+        expected = recorded(image, home, args)
         got_code, got_out, got_err = ours(args, parts, extra)
         same = expected == (got_code, got_out)
         print(("ok   " if same else "FAIL ") + image.split("/")[-1] + " " + " ".join(args).replace("\n", "; ")[:120], flush=True)
         if not same:
             failed += 1
-            print(f"     unkernel: {expected!r}")
+            print(f"     recorded: {expected!r}")
             print(f"     nautra:   {(got_code, got_out)!r}")
             print(f"     stderr:   {got_err[-600:]!r}")
     if image != python_image:
         continue
     for args in image_cases[:4]:
         total += 1
-        expected = unkernel(image, home, args)
+        expected = recorded(image, home, args)
         done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home)}, capture_output=True, text=True, timeout=900)
         same = expected == (done.returncode, done.stdout)
         print(("ok   " if same else "FAIL ") + "nautra run --linux " + " ".join(args).replace("\n", "; ")[:110], flush=True)
         if not same:
             failed += 1
-            print(f"     unkernel: {expected!r}")
+            print(f"     recorded: {expected!r}")
             print(f"     nautra:   {(done.returncode, done.stdout)!r}")
             print(f"     stderr:   {done.stderr[-600:]!r}")
 print(f"{total - failed} of {total} agree")

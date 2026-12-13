@@ -85,7 +85,7 @@ local let MOUNTS = "/nautra-mounts"
 
 local let KEPT = "/nautra-kept"
 
-local let GUEST_MEMORY = 268435456
+local let GUEST_MEMORY = 1073741824
 
 local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
 
@@ -155,7 +155,7 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
   let given = g.mounts |> list.enumerate |> list.map(((k, mt)) => { ...mt, guest: "${MOUNTS}/${k}" })
   let kept_mounts = if kept == "" then [] else [grants.Mount { host: kept_dir, guest: KEPT, readonly: true, staged: false }]
   let held = { ...g, mounts: [layers_mount] + kept_mounts + given, memory_bytes: 4294967296 - 65536 }
-  value.merge(engine.request(kernel, ["nautra_kernel"] + words, own, held, secrets, auths), value.object([("kernel_net", value.bool(kernel_names(g) != []))]))
+  value.merge(engine.request(kernel, ["nautra_kernel"] + words, own, held, secrets, auths), value.object([("kernel_net", value.bool(kernel_names(g) != [] or g.listen != []))]))
 }
 
 local let KEPT_SUFFIX = ".kept"

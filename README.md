@@ -274,6 +274,25 @@ to accept connections from elsewhere. Requests are handled side by side,
 `--timeout` is a deadline per request, and the service is given the same
 grants as any run: nothing by default. It stops on Ctrl-C or SIGTERM.
 
+## Linux images
+
+Most software is built for Linux and has no WebAssembly build. `--linux` runs
+an ordinary `linux/arm64` image under the same grants, with no hypervisor and
+no Linux kernel: its system calls are answered by a kernel of nautra's own,
+itself a Wasm workload.
+
+```bash
+nautra run --linux docker.io/library/debian:bookworm-slim sh -c 'echo $((6 * 7))'
+nautra run --linux -d -p 6379:6379 docker.io/library/redis:7-alpine
+```
+
+What it runs is held to what the same commands do on an arm64 machine's own
+Linux, in CI: `apt-get install`, `pip install` with C extensions, `npm
+install`, redis and Go servers on published ports, threads and child
+processes. It is slower than the machine, uses one processor, and runs no Java
+and no x86-64 image yet.
+[Linux images](docs/manuals/linux-images.md) has what it does and does not do.
+
 ## Agents and tools
 
 An agent here is an ordinary component whose every dealing with the world is
@@ -663,7 +682,7 @@ Any registry that speaks the OCI Distribution API works. A name without a
 registry (`app:v1`) is local only — nautra has no default registry, so it
 never contacts one you did not name. Everything pulled is hashed and compared
 with the digest that named it before it enters the store, and an image with
-no Wasm layer (a Linux container image) is refused.
+no Wasm layer is refused, unless `--linux` says it is a Linux image to run.
 
 A registry that asks who you are is answered with the login stored for it:
 
@@ -724,6 +743,10 @@ What has been tried, and how far:
   modules from Go (`GOOS=wasip1`) and Rust (`wasm32-wasip1`), and components
   from Rust (`wasm32-wasip2`), were run by hand with files, environment,
   stdin, exit codes and, for the component, sockets.
+- **Linux images.** `scripts/compat.py` compares 81 commands over twelve
+  public images with arm64 Linux, and `scripts/real_use.py` compares what
+  people do with them. Redis and a Python server are put under load for an
+  hour each every night.
 - **Registries.** Push and pull are tested in CI against `registry:2`, and
   logins against a registry that asks for one, directly and through a token.
   By hand, a public Wasm image was pulled from `ghcr.io` without a login;
@@ -747,7 +770,6 @@ Not there yet:
 - several workloads together (compose) and networking between them
 - signing, provenance and policy on what may be pulled
 - credential helpers: a stored login is a file only its owner reads
-- a compiled-code cache: a binary is compiled each time a run starts
 - releases for macOS on Intel and for Windows
 
 ## Licence
