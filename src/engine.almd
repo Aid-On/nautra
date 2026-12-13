@@ -37,6 +37,9 @@ fn nt_bundle(request: String) -> String
 @extern(rs, "engine", "nt_kernel")
 fn nt_kernel(dir: String) -> String
 
+@extern(rs, "engine", "nt_kernel_code")
+fn nt_kernel_code(out: String) -> String
+
 @extern(rs, "engine", "nt_make_program")
 fn nt_make_program(path: String) -> String
 

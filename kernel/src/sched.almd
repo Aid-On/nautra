@@ -399,7 +399,7 @@ fn begun(mut m: Bytes, mut regs: Bytes, ex: kernel.Exec, shown: String, seed: By
     let sp = elf.prepare_stack(m, img, ex.args, ex.envs, ex.path, seed, state.us())
     let floor = user.page(img.end)
     let p = state.us()
-    state.put_space(p.space, { users: 1, size: state.space(p.space).size, brk: floor, floor: floor, stack: img.stack, top: user.page(img.top), high: user.page(img.top), peak: floor, gaps: [], regions: [] })
+    state.put_space(p.space, { users: 1, size: state.space(p.space).size, brk: floor, floor: floor, stack: img.stack, top: user.page(img.top), high: user.page(img.top), peak: floor, gaps: [], clean: [], regions: [] })
     state.put_code(p.space, jit.fresh(code, heat))
     state.put_proc({ ...p, exe: shown, args: joined(ex.args) })
     let t = state.me()
@@ -685,7 +685,7 @@ effect fn boot(f: Fresh) -> Result[Bytes, String] = {
   state.start()
   state.booted(random.bytes(16))
   clock()!
-  state.put_space(1, { users: 1, size: f.memory, brk: 0, floor: 0, stack: 0, top: 0, high: 0, peak: 0, gaps: [], regions: [] })
+  state.put_space(1, { users: 1, size: f.memory, brk: 0, floor: 0, stack: 0, top: 0, high: 0, peak: 0, gaps: [], clean: [], regions: [] })
   state.put_proc({ ...state.no_one(), pid: 1, pgid: 1, sid: 1, space: 1, cwd: f.cwd, uid: f.uid, euid: f.uid, suid: f.uid, gid: f.gid, egid: f.gid, sgid: f.gid, groups: f.groups, caps: if f.uid == 0 then 5 else 0, state: state.running(), born: state.mono() })
   state.put_thread({ ...state.no_thread(), tid: 1, pid: 1, state: state.running() })
   state.become(1)

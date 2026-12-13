@@ -11,10 +11,17 @@ fn file_object(ino: Int) -> Int = 4398046511104 + ino
 
 fn inode_of(object: Int) -> Int = if object >= 4398046511104 then object - 4398046511104 else 0
 
+fn reach() -> Int = 3221225472
+
+fn allowed(s: state.Space, more: Int) -> Bool = more <= 0 or s.brk - s.floor + held_of(s) + more <= s.size
+
+fn held_of(s: state.Space) -> Int =
+  list.fold(room.rest(s.gaps + s.clean, base_of(s), s.top), 0, (acc, (lo, hi)) => acc + hi - lo)
+
 fn grow(mut m: Bytes, want: Int) -> Int = {
   let at = state.us().space
   let s = state.space(at)
-  if want < s.floor or want > s.stack - 65536 then s.brk
+  if want < s.floor or want > s.stack - 65536 or not allowed(s, want - s.brk) then s.brk
   else {
     if want > s.brk then user.clear(m, s.brk, int.min(want, s.peak))
     state.put_space(at, { ...s, brk: want, peak: int.max(s.peak, want) })
@@ -133,12 +140,14 @@ fn copied(to: Int) -> Unit =
 fn used(s: state.Space) -> List[(Int, Int)] = {
   let ends = (s.gaps |> list.map(((lo, _)) => lo)) + [s.top]
   let begins = [s.stack] + (s.gaps |> list.map(((_, hi)) => hi))
-  [(4096, user.page(s.brk))] + (list.zip(begins, ends) |> list.filter(((lo, hi)) => hi > lo))
+  [(4096, user.page(s.brk))] + (list.zip(begins, ends) |> list.flat_map(((lo, hi)) => room.rest(s.clean, lo, hi)))
 }
 
 fn wiped(mut m: Bytes, s: state.Space) -> Unit = {
   user.clear(m, 4096, user.page(s.peak))
-  user.clear(m, s.stack, s.high)
+  for (lo, hi) in room.rest(s.clean, s.stack, s.high) {
+    user.clear(m, lo, hi)
+  }
 }
 
 fn copied_into(mut to: Bytes, m: Bytes, s: state.Space) -> Unit =
@@ -148,9 +157,9 @@ fn copied_into(mut to: Bytes, m: Bytes, s: state.Space) -> Unit =
 
 fn widened(mut m: Bytes, s: state.Space, need: Int) -> Bool =
   if need <= bytes.len(m) then true
-  else if need > s.size or not pool.can(pool.rounded(need)) then false
+  else if need > reach() or not pool.can(pool.rounded(need)) then false
   else {
-    var wide = pool.blank(pool.enough(bytes.len(m), need, s.size))
+    var wide = pool.blank(pool.enough(bytes.len(m), need, reach()))
     copied_into(wide, m, s)
     var old = m
     m = wide
@@ -159,15 +168,30 @@ fn widened(mut m: Bytes, s: state.Space, need: Int) -> Bool =
     true
   }
 
-fn emptied_at(mut m: Bytes, space: Int, at: Int, size: Int) -> Unit = {
+fn emptied_at(mut m: Bytes, space: Int, at: Int, size: Int, reserved: Bool) -> Unit = {
   let s = state.space(space)
   if at >= base_of(s) then {
-    user.clear(m, at, int.min(at + size, s.high))
-    if at + size > s.high then state.put_space(space, { ...s, high: at + size })
+    for (lo, hi) in room.rest(s.clean, at, int.min(at + size, s.high)) {
+      user.clear(m, lo, hi)
+    }
+    let fresh = if at > s.high then room.with(s.clean, s.high, at) else s.clean
+    state.put_space(space, { ...s, high: int.max(s.high, at + size), clean: if reserved then room.with(fresh, at, at + size) else room.without(fresh, at, at + size) })
   }
   else {
     user.clear(m, at, at + size)
     if at >= s.floor and at + size <= s.stack then state.put_space(space, { ...s, peak: int.max(s.peak, at + size) })
+  }
+}
+
+fn opened(m: Bytes, at: Int, len: Int) -> Int = {
+  let space = state.us().space
+  let s = state.space(space)
+  let left = room.without(s.clean, at, at + user.page(len))
+  if left == s.clean then 0
+  else if not allowed(s, held_of({ ...s, clean: left }) - held_of(s)) then -12
+  else {
+    state.put_space(space, { ...s, clean: left })
+    0
   }
 }
 
@@ -199,7 +223,7 @@ fn unmap(m: Bytes, at: Int, len: Int) -> Int =
   }
 
 fn placed(s: state.Space, want: Int, size: Int, fixed: Bool) -> Option[(Int, room.Room)] =
-  if not fixed then room.take(state.room_of(s), size, s.size)
+  if not fixed then room.take(state.room_of(s), size, reach())
   else if want < base_of(s) then some((want, state.room_of(s)))
   else some((want, room.claim(state.room_of(s), want, want + size)))
 
@@ -217,14 +241,15 @@ fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: In
   else if not anonymous and v.kind != state.file_kind() and v.kind != state.zero_kind() then -19
   else if not anonymous and v.kind == state.file_kind() and int.band(v.flags, 3) == 1 then -13
   else if not anonymous and shared and int.band(rights, 2) != 0 and v.kind == state.file_kind() and int.band(v.flags, 3) != 2 then -13
-  else if fixed and (want < 4096 or want + size > s.size) then -12
+  else if fixed and (want < 4096 or want + size > reach()) then -12
+  else if rights != 0 and not allowed(s, size) then -12
   else if int.band(flags, 1048576) != 0 and (want < s.peak or not room.free(state.room_of(s), want, want + size)) then -17
   else match placed(s, want, size, fixed) {
     none => -12,
     some((addr, left)) => if not widened(m, s, addr + size) then -12 else {
       if fixed then cut(m, at, addr, addr + size)
       state.put_room(at, left)
-      emptied_at(m, at, addr, size)
+      emptied_at(m, at, addr, size, rights == 0 and anonymous and not shared)
       if v.kind == state.file_kind() then {
         let _ = nodes.fill(m, v.ino, off, addr, size)
       }
@@ -261,18 +286,18 @@ fn remap(mut m: Bytes, old: Int, old_size: Int, new_size: Int, flags: Int, to: I
   }
   else if int.band(flags, 2) == 0 and old >= base_of(s) and room.free(r, old + had, old + want) and region == none and widened(m, s, old + want) then {
     state.put_room(at, room.claim(r, old + had, old + want))
-    emptied_at(m, at, old + had, want - had)
+    emptied_at(m, at, old + had, want - had, false)
     touched(old + had, old + want)
     old
   }
   else if int.band(flags, 1) == 0 then -12
-  else match (if int.band(flags, 2) != 0 then placed(s, to, want, true) else room.take(r, want, s.size)) {
+  else match (if int.band(flags, 2) != 0 then placed(s, to, want, true) else room.take(r, want, reach())) {
     none => -12,
     some((addr, left)) => if not widened(m, s, addr + want) then -12 else {
       if int.band(flags, 2) != 0 then cut(m, at, addr, addr + want)
       state.put_room(at, left)
       let kept = bytes.slice(m, old, old + int.min(had, want))
-      emptied_at(m, at, addr, want)
+      emptied_at(m, at, addr, want, false)
       bytes.copy_from(m, kept, addr, 0, bytes.len(kept))
       match region {
         some(x) => {

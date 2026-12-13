@@ -98,7 +98,8 @@ fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
   while cpu.stop(m) == cpu.running() {
     let here = cpu.pc(m)
     let fresh_head = here != expect
-    let ran = if on and fresh_head then enter(j.space, m, m, j.cache, left) else 0
+    let asks = on and fresh_head and (map.contains(done, here) or not map.contains(heat, here))
+    let ran = if asks then enter(j.space, m, m, j.cache, left) else 0
     if ran < 0 then on = false
     else if ran > 0 then {
       cpu.put(m, cpu.at_count(), cpu.word(m, cpu.at_count()) + ran)

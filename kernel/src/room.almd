@@ -29,6 +29,30 @@ fn claim(r: Room, from: Int, to: Int) -> Room = {
 
 fn free(r: Room, from: Int, to: Int) -> Bool = from >= r.end or list.any(r.gaps, ((lo, hi)) => lo <= from and to <= hi)
 
+fn without(all: List[(Int, Int)], from: Int, to: Int) -> List[(Int, Int)] = all |> list.flat_map(((lo, hi)) =>
+  if hi <= from or lo >= to then [(lo, hi)]
+  else (if lo < from then [(lo, from)] else []) + (if hi > to then [(to, hi)] else []))
+
+fn with(all: List[(Int, Int)], from: Int, to: Int) -> List[(Int, Int)] =
+  if to <= from then all
+  else {
+    let near = all |> list.filter(((lo, hi)) => hi >= from and lo <= to)
+    let (start, end) = near |> list.fold((from, to), ((x, y), (a, b)) => (int.min(x, a), int.max(y, b)))
+    (all |> list.filter(((lo, hi)) => hi < from or lo > to)) + [(start, end)] |> list.sort
+  }
+
+fn rest(all: List[(Int, Int)], from: Int, to: Int) -> List[(Int, Int)] =
+  list.fold(all, if to > from then [(from, to)] else [], (acc, (lo, hi)) => without(acc, lo, hi))
+
+test "ranges are joined, cut and left out" {
+  let a = with(with([], 10, 20), 30, 40)
+  assert_eq(a, [(10, 20), (30, 40)])
+  assert_eq(with(a, 20, 30), [(10, 40)])
+  assert_eq(without(a, 15, 35), [(10, 15), (35, 40)])
+  assert_eq(rest(a, 0, 50), [(0, 10), (20, 30), (40, 50)])
+  assert_eq(rest(a, 12, 18), [])
+}
+
 fn take(r: Room, size: Int, limit: Int) -> Option[(Int, Room)] =
   match r.gaps |> list.find(((lo, hi)) => hi - lo >= size) {
     some((lo, _)) => some((lo, claim(r, lo, lo + size))),

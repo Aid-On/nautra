@@ -1620,7 +1620,7 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
   222 => maps.map_memory(m, a0, a1, a2, a3, a4, a5),
   226 => {
     if int.band(a2, 4) != 0 then maps.runs(a0, a0 + a1)
-    if int.band(a0, 4095) != 0 then -22 else 0
+    if int.band(a0, 4095) != 0 then -22 else if a2 != 0 then maps.opened(m, a0, a1) else 0
   },
   227 => maps.synced(m, a0, a1),
   228 => 0,

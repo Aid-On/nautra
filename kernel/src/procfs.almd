@@ -175,9 +175,14 @@ fn letter(p: state.Proc) -> String =
 
 fn short(p: state.Proc) -> String = state.thread(p.pid).name
 
+fn maps_total(s: state.Space) -> Int = {
+  let reserved = list.fold(s.clean, 0, (acc, (lo, hi)) => acc + hi - lo - list.fold(s.gaps, 0, (n, (a, b)) => n + int.max(int.min(b, hi) - int.max(a, lo), 0)))
+  s.top - s.stack - list.fold(s.gaps, 0, (acc, (lo, hi)) => acc + hi - lo) - reserved
+}
+
 fn resident(p: state.Proc) -> Int = {
   let s = state.space(p.space)
-  if s.size == 0 then 0 else (s.brk - s.floor + (s.top - s.stack) - list.fold(s.gaps, 0, (acc, (lo, hi)) => acc + hi - lo)) / 1024
+  if s.size == 0 then 0 else (s.brk - s.floor + maps_total(s)) / 1024
 }
 
 fn line(k: String, v: String) -> String = "${k}:\t${v}\n"
