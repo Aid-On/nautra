@@ -1,4 +1,4 @@
-const SUCCESS = 0, BADF = 8, NOENT = 44, INVAL = 28;
+const SUCCESS = 0, BADF = 8, NOENT = 44, INVAL = 28, NOTDIR = 54, ROFS = 69;
 const PAYLOAD = 12;
 const AT_PC = 256, AT_STOP = 280, AT_CACHE = 400, CACHE_SLOTS = 65536;
 const enc = new TextEncoder();
@@ -149,6 +149,11 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       const f = open.get(fd);
       return f ? filestat(buf, f.data.length) : BADF;
     },
+    fd_readdir: () => NOTDIR,
+    path_create_directory: () => ROFS,
+    path_remove_directory: () => ROFS,
+    path_unlink_file: () => ROFS,
+    path_rename: () => ROFS,
     fd_close: (fd) => (open.delete(fd) ? SUCCESS : SUCCESS),
     fd_write: (fd, ptr, n, out) => {
       let total = 0;

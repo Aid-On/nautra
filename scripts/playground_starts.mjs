@@ -1,0 +1,80 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: Apache-2.0
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { gunzipSync } from "node:zlib";
+
+const site = resolve(process.argv[2] ?? "site/public/playground");
+const prompt = "~ # ";
+const limit = 120000;
+
+globalThis.fetch = async (name) => new Response(await readFile(join(site, name)), { headers: { "content-type": "application/wasm" } });
+const { createLinux } = await import(pathToFileURL(join(site, "nautra.mjs")));
+const layers = await Promise.all([0, 1, 2, 3].map(async (n) => ({ name: `layer${n}.tar`, data: new Uint8Array(gunzipSync(await readFile(join(site, `layer${n}.tar.gz`)))) })));
+
+let seen = "";
+let asked = [];
+const heard = () => {
+  asked = asked.filter(({ ready, done }) => !ready() || done());
+};
+const until = (what, ready) =>
+  new Promise((done, fail) => {
+    const timer = setTimeout(() => fail(new Error(`${what}: nothing after ${limit / 1000} s; the terminal says: ${seen.slice(-600)}`)), limit);
+    asked.push({ ready, done: () => (clearTimeout(timer), done(), false) });
+    heard();
+  });
+
+async function answer({ name, port, read, write }) {
+  let request = "";
+  while (!request.includes("\r\n\r\n")) {
+    const got = await read();
+    if (!got) return;
+    request += new TextDecoder().decode(got);
+  }
+  const body = `${request.split("\r\n")[0]} at ${name}:${port}\n`;
+  await write(new TextEncoder().encode(`HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`));
+}
+
+const vm = await createLinux({
+  layers,
+  memoryMiB: 256,
+  args: ["/bin/sh", "-i"],
+  names: ["api.test"],
+  env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=dumb", "LANG=C.UTF-8", `PS1=${prompt}`],
+  files: [],
+  connect: answer,
+  write: (text) => {
+    seen += text;
+    heard();
+  },
+});
+const ended = vm.done.then((code) => {
+  throw new Error(`the guest ended with ${code}; the terminal says: ${seen.slice(-600)}`);
+});
+ended.catch(() => {});
+
+let failed = 0;
+async function check(what, line, wanted) {
+  const from = seen.length;
+  try {
+    if (line) vm.write(`${line}\r`);
+    await Promise.race([ended, until(what, () => seen.slice(from).trimEnd().endsWith(prompt.trimEnd()) && (!line || seen.slice(from).includes("\n")))]);
+    const said = seen.slice(from + line.length).replaceAll("\r", "");
+    if (!said.includes(wanted)) throw new Error(`wanted ${JSON.stringify(wanted)}, and the terminal says ${JSON.stringify(said.slice(0, 600))}`);
+    console.log(`ok   ${what}`);
+  } catch (error) {
+    console.log(`FAIL ${what}: ${error.message}`);
+    failed++;
+  }
+}
+
+await check("the shell starts", "", prompt);
+if (!failed) {
+  await check("a command runs", "echo $((6 * 7))", "\n42\n");
+  await check("a file is written, moved and listed", "mkdir /tmp/d && echo kept > /tmp/d/a && mv /tmp/d/a /tmp/d/b && ls /tmp/d && cat /tmp/d/b", "\nb\nkept\n");
+  await check("python runs", `python3 -c "print(sum(range(1001)))"`, "\n500500\n");
+  await check("a granted name is reached", "wget -qO- http://api.test/hello", "\nGET /hello HTTP/1.1 at api.test:80\n");
+  await check("another name is not found", "wget -qO- http://other.test/ || echo refused", "\nrefused\n");
+}
+process.exit(failed ? 1 : 0);
