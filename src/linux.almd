@@ -175,7 +175,7 @@ local effect fn plain_of(store_dir: String, dir: String, digest: String) -> Stri
     if magic == ZSTD_MAGIC then {
       PLAIN_ROOM = MOST_UNPACKED
       plain_layer(data, scratch)!
-    } else if string.starts_with(magic, "1f8b") then fs.write_bytes(scratch, zlib.gunzip(data)!)!
+    } else if string.starts_with(magic, "1f8b") then fs.write_bytes(scratch, zlib.gunzip_max(data, MOST_UNPACKED)!)!
     else fs.write_bytes(scratch, data)!
     fs.rename(scratch, made)!
     name
