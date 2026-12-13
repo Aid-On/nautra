@@ -21,17 +21,23 @@ fn put_data(mut b: Bytes, d: Bytes) -> Unit = {
 
 fn page() -> Int = 4096
 
+fn used(m: Bytes, at: Int, word: Int) -> Bool =
+  if word >= page() then false
+  else if (bytes.get_i64_le(m, at + word) ?? 0) != 0 then true
+  else used(m, at, word + 8)
+
 fn put_memory(mut b: Bytes, m: Bytes) -> Unit = {
-  put_int(b, bytes.len(m))
-  let zero = bytes.zeros(page())
-  for k in 0..<(bytes.len(m) / page()) {
-    let chunk = bytes.slice(m, k * page(), k * page() + page())
-    if chunk != zero then {
-      put_int(b, k * page())
-      bytes.append_bytes(b, chunk)
-    }
+  let pages = list.range(0, bytes.len(m) / page()) |> list.filter((k) => used(m, k * page(), 0))
+  var out = bytes.zeros(16 + list.len(pages) * (8 + page()))
+  bytes.put_i64_le(out, 0, bytes.len(m))
+  var at = 8
+  for k in pages {
+    bytes.put_i64_le(out, at, k * page())
+    bytes.copy_from(out, m, at + 8, k * page(), page())
+    at = at + 8 + page()
   }
-  put_int(b, -1)
+  bytes.put_i64_le(out, at, -1)
+  bytes.append_bytes(b, out)
 }
 
 fn int_at(r: Reader) -> (Int, Reader) = (bytes.get_i64_le(r.data, r.at) ?? 0, { ...r, at: r.at + 8 })
