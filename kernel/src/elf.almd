@@ -12,7 +12,7 @@ type Head = { off: Int, va: Int, filesz: Int, memsz: Int, kind: Int }
 
 fn stack_room() -> Int = 8388608
 
-fn heap_room() -> Int = 33554432
+fn heap_room(cap: Int) -> Int = int.min(33554432, cap / 8)
 
 fn restorer() -> Int = 8192
 
@@ -84,7 +84,7 @@ fn load(mut m: Bytes, ino: Int, loader: Int, cap: Int) -> Image = {
     let ld_head = if loader == 0 then bytes.new() else head_of(loader)
     let ld_all = if loader == 0 then [] else heads(loader, ld_head)
     let (low, high) = if loader == 0 then (0, 0) else span(ld_all)
-    let stack = int.band(base + highest + heap_room() + 65535, int.bnot(65535))
+    let stack = int.band(base + highest + heap_room(cap) + 65535, int.bnot(65535))
     let at = stack + stack_room() + 65536
     let top = at + high - low
     if top <= cap and bytes.len(m) < top then {
