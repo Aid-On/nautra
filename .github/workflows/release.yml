@@ -69,6 +69,15 @@ jobs:
       # unless told otherwise; `portable` is for any x86-64 CPU.
       - name: Build
         run: .tools/almide/almide build src/main.almd --release --target-cpu portable ${{ matrix.link }} -o target/nautra
+      - name: Build again with the kernel compiled in
+        run: |
+          before=$(wc -c < target/nautra)
+          target/nautra __kernel_code native/engine/kernel.cwasm
+          test -s native/engine/kernel.cwasm
+          .tools/almide/almide build src/main.almd --release --target-cpu portable ${{ matrix.link }} -o target/nautra
+          after=$(wc -c < target/nautra)
+          echo "$before -> $after bytes"
+          test "$after" -gt $((before + $(wc -c < native/engine/kernel.cwasm) / 2))
       - name: The Linux binary is linked against nothing
         if: runner.os == 'Linux'
         run: |

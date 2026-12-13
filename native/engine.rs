@@ -185,6 +185,47 @@ pub fn nt_bundle(request: &str) -> String {
 }
 
 static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
+static KERNEL_CODE: &[u8] = include_bytes!("engine/kernel.cwasm");
+
+fn kernel_code(engine: &Engine, bytes: &[u8]) -> Option<Module> {
+    let (digest, code) = (KERNEL_CODE.get(..32)?, KERNEL_CODE.get(32..)?);
+    if code.is_empty() || bytes != KERNEL || digest != ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref() {
+        return None;
+    }
+    unsafe { Module::deserialize(engine, code) }.ok()
+}
+
+pub fn nt_kernel_code(out: &str) -> String {
+    let mut config = config_for(false, false, true);
+    if !cfg!(target_os = "macos") {
+        let abi = if cfg!(target_env = "musl") { "musl" } else { "gnu" };
+        if let Err(error) = config.target(&format!("{}-unknown-linux-{abi}", std::env::consts::ARCH)) {
+            return error.to_string();
+        }
+        let features: &[&str] = if cfg!(target_arch = "x86_64") {
+            &["has_sse3", "has_ssse3", "has_sse41", "has_sse42", "has_popcnt", "has_avx", "has_avx2", "has_fma", "has_bmi1", "has_bmi2", "has_lzcnt"]
+        } else {
+            &["has_lse"]
+        };
+        for feature in features {
+            unsafe {
+                config.cranelift_flag_enable(feature);
+            }
+        }
+    }
+    let made = Engine::new(&config).and_then(|engine| engine.precompile_module(KERNEL));
+    match made {
+        Ok(code) => {
+            let mut data = ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref().to_vec();
+            data.extend_from_slice(&code);
+            match std::fs::write(out, data) {
+                Ok(()) => String::new(),
+                Err(error) => error.to_string(),
+            }
+        }
+        Err(error) => error.to_string(),
+    }
+}
 
 pub fn nt_kernel(dir: &str) -> String {
     let digest: String = ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();

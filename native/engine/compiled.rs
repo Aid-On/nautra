@@ -31,6 +31,9 @@ pub(super) trait Code: Sized {
     /// # Safety
     /// The file is native code for `engine`; see the module's note.
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self>;
+    fn built_in(_: &Engine, _: &[u8]) -> Option<Self> {
+        None
+    }
 }
 
 impl Code for Module {
@@ -43,6 +46,9 @@ impl Code for Module {
     }
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
         unsafe { Module::deserialize_file(engine, file) }
+    }
+    fn built_in(engine: &Engine, bytes: &[u8]) -> Option<Self> {
+        super::kernel_code(engine, bytes)
     }
 }
 
@@ -115,6 +121,9 @@ pub(super) fn digest_hex(bytes: &[u8]) -> String {
 /// there, else compiled and kept for the next run. With no directory, it is
 /// compiled and nothing is kept.
 pub(super) fn code<C: Code>(dir: Option<&Path>, engine: &Engine, bytes: &[u8]) -> wasmtime::Result<C> {
+    if let Some(made) = C::built_in(engine, bytes) {
+        return Ok(made);
+    }
     let Some(dir) = dir else { return C::compile(engine, bytes) };
     let file = file_for::<C>(dir, engine, bytes);
     if trusted(dir) && trusted(&file) {
