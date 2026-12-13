@@ -465,7 +465,7 @@ local effect fn whole_request(line: grants.RunLine, composed: compose.Compositio
       for k in c.checks {
         checks = checks + [check_entry(k, line.grants, live)!]
       }
-      let reaching = if line.grants.linux and not list.is_empty(tools) then value.object([
+      let reaching = if line.grants.linux and value.get(base, "linux") == none and not list.is_empty(tools) then value.object([
         ("args", value.array(((value.get_array(base, "args") ?? []) |> list.take(1)) + [value.string("--name"), value.string("tools.nautra")] + ((value.get_array(base, "args") ?? []) |> list.drop(1)))),
         ("kernel_net", value.bool(true)),
       ]) else value.object([])
