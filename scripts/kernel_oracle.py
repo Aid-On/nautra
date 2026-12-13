@@ -121,5 +121,18 @@ for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybo
             print(f"     unkernel: {expected!r}")
             print(f"     nautra:   {(got_code, got_out)!r}")
             print(f"     stderr:   {got_err[-600:]!r}")
+    if image != "docker.io/library/python:3.13-alpine":
+        continue
+    for args in image_cases[:4]:
+        total += 1
+        expected = unkernel(image, home, args)
+        done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home)}, capture_output=True, text=True, timeout=900)
+        same = expected == (done.returncode, done.stdout)
+        print(("ok   " if same else "FAIL ") + "nautra run --linux " + " ".join(args).replace("\n", "; ")[:110], flush=True)
+        if not same:
+            failed += 1
+            print(f"     unkernel: {expected!r}")
+            print(f"     nautra:   {(done.returncode, done.stdout)!r}")
+            print(f"     stderr:   {done.stderr[-600:]!r}")
 print(f"{total - failed} of {total} agree")
 sys.exit(1 if failed else 0)

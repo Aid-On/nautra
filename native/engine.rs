@@ -862,7 +862,9 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
     let linker = module_linker(engine)?;
     wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
-        huge_pages(&instance, &mut store);
+        if module.imports().any(|import| import.module() == "nautra_kernel") {
+            huge_pages(&instance, &mut store);
+        }
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
