@@ -84,10 +84,10 @@ fn restored(data: Bytes, base: vfs.Tree, translating: Bool, threshold: Int) -> R
     let (state, a5) = keep.int_at(a4)
     let (code, a6) = keep.int_at(a5)
     let (task_lender, a7) = keep.int_at(a6)
-    tasks = map.set(tasks, k, { proc: proc, mem: mem, regs: task_regs, state: state, code: code, lender: task_lender })
+    tasks = map.set(tasks, k, { proc: kernel.drawn_again({ ...proc, files: kernel.unsilenced(proc.files) }), mem: mem, regs: task_regs, state: state, code: code, lender: task_lender })
     at = a7
   }
-  ok({ m: m, regs: regs, p: p, tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
+  ok({ m: m, regs: regs, p: kernel.drawn_again({ ...p, files: kernel.unsilenced(p.files) }), tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
 }
 
 fn waits_for_input(p: kernel.Proc, regs: Bytes) -> Bool = {
@@ -223,7 +223,7 @@ effect fn run_from(begin: Result[Start, String], keep_to: String) -> Result[Int,
     ok(s) => {
       var m = s.m
       var regs = s.regs
-      var p = s.p
+      var p = if keep_to == "" then s.p else { ...s.p, files: kernel.silenced(s.p.files) }
       var tasks = s.tasks
       var cur = s.cur
       var lender = s.lender
