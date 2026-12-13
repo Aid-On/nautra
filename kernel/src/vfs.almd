@@ -522,6 +522,9 @@ fn furnished() -> Unit = {
   open_to_all(directories("/dev/shm"))
   nodes.put(directories("/sys"), { ...nodes.get(directories("/sys")), mode: 365 })
   if nodes.child(nodes.root(), "tmp") == 0 then open_to_all(directories("/tmp"))
+  for (path, text) in [("/etc/hosts", "127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n127.0.1.1\tnautra\n"), ("/etc/hostname", "nautra\n"), ("/etc/resolv.conf", "nameserver 127.0.0.1\n")] {
+    let _ = add_file(path, bytes.from_string(text), 420)
+  }
 }
 
 fn open_to_all(ino: Int) -> Unit = nodes.put(ino, { ...nodes.get(ino), mode: 1023 })

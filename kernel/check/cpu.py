@@ -179,7 +179,78 @@ def scalar_floating():
                     yield (1 << 30) | (u << 29) | (0b11110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"scalar convert u{u} size{size} op{opcode}"
 
 
-for word, text in list(scalar_floating()) + list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
+def vector_floating():
+    pick = random.Random(20261221)
+    def regs():
+        return pick.randrange(32), pick.randrange(32), pick.randrange(32)
+    same = {(0, 0): (24, 25, 26, 27, 28, 30, 31), (0, 1): (24, 25, 26, 30, 31), (1, 0): (24, 26, 27, 28, 29, 30, 31), (1, 1): (24, 26, 28, 29, 30)}
+    alone = {(0, 0): (27, 28, 31), (0, 1): (31,), (1, 0): (28, 29), (1, 1): (26, 28, 29)}
+    for (u, a), opcodes in same.items():
+        for opcode in opcodes:
+            for sz in (0, 1):
+                for q in (0, 1):
+                    if sz == 1 and q == 0:
+                        continue
+                    for _ in range(3):
+                        d, n, m = regs()
+                        yield (q << 30) | (u << 29) | (0b01110 << 24) | (a << 23) | (sz << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"vfp u{u} a{a} opcode{opcode} sz{sz} q{q}"
+    for (u, a), opcodes in alone.items():
+        for opcode in opcodes:
+            for sz in (0, 1):
+                for _ in range(3):
+                    d, n, m = regs()
+                    yield (1 << 30) | (u << 29) | (0b11110 << 24) | (a << 23) | (sz << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"sfp u{u} a{a} opcode{opcode} sz{sz}"
+    for a, opcode in ((0, 12), (1, 12), (0, 13), (0, 15), (1, 15)):
+        for sz in (0, 1):
+            for _ in range(3):
+                d, n, _m = regs()
+                yield (3 << 29) | (0b11110 << 24) | (a << 23) | (sz << 22) | (0b11000 << 17) | (opcode << 12) | (2 << 10) | (n << 5) | d, f"pair a{a} opcode{opcode} sz{sz}"
+    for u, opcode, sizes in ((0, 28, (2,)), (1, 28, (2,)), (0, 29, (2, 3)), (1, 29, (2, 3))):
+        for size in sizes:
+            for q in (0, 1):
+                if size == 3 and q == 0:
+                    continue
+                for _ in range(8):
+                    d, n, _m = regs()
+                    yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (2 << 10) | (n << 5) | d, f"estimate u{u} opcode{opcode} size{size} q{q}"
+
+
+def scalar_rest():
+    pick = random.Random(20261222)
+    def regs():
+        return pick.randrange(32), pick.randrange(32), pick.randrange(32)
+    for u in (0, 1):
+        for opcode in (1, 5, 6, 7, 8, 9, 10, 11, 16, 17, 22):
+            for size in range(4):
+                if (opcode in (6, 7, 8, 10, 16, 17) and size != 3) or (opcode == 22 and size not in (1, 2)):
+                    continue
+                for _ in range(3):
+                    d, n, m = regs()
+                    yield (1 << 30) | (u << 29) | (0b11110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"salone u{u} opcode{opcode} size{size}"
+    for opcode in (9, 11, 13):
+        for size in (1, 2):
+            for _ in range(3):
+                d, n, m = regs()
+                yield (1 << 30) | (0b11110 << 24) | (size << 22) | (1 << 21) | (m << 16) | (opcode << 12) | (n << 5) | d, f"slong opcode{opcode} size{size}"
+    elements = [(u, op, size) for u, op in ((0, 12), (0, 13), (1, 13), (1, 15), (0, 3), (0, 7), (0, 11)) for size in (1, 2)] + [(u, op, size) for u, op in ((0, 1), (0, 5), (0, 9), (1, 9)) for size in (2, 3)]
+    for u, opcode, size in elements:
+        for _ in range(4):
+            d, n, m = regs()
+            yield (1 << 30) | (u << 29) | (0b11111 << 24) | (size << 22) | ((0 if size == 3 else pick.randrange(2)) << 21) | (m << 16) | (opcode << 12) | (pick.randrange(2) << 11) | (n << 5) | d, f"selement u{u} opcode{opcode} size{size}"
+    misc = [(u, op, size) for u in (0, 1) for op in (3, 7) for size in range(4)] + [(u, op, 3) for u, op in ((0, 8), (1, 8), (0, 9), (1, 9), (0, 10), (0, 11), (1, 11))]
+    misc += [(u, op, size) for u, op in ((0, 20), (1, 20), (1, 18)) for size in range(3)] + [(1, 22, 1)]
+    misc += [(u, op, size) for u in (0, 1) for op, sizes in ((26, range(4)), (27, range(4)), (28, (0, 1)), (29, range(4)), (12, (2, 3)), (13, (2, 3))) for size in sizes] + [(0, 14, 2), (0, 14, 3), (0, 31, 2), (0, 31, 3)]
+    for u, opcode, size in misc:
+        for _ in range(4):
+            d, n, _m = regs()
+            yield (1 << 30) | (u << 29) | (0b11110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (2 << 10) | (n << 5) | d, f"smisc u{u} opcode{opcode} size{size}"
+
+
+generated = set()
+for word, text in list(vector_floating()) + list(scalar_rest()) + list(scalar_floating()):
+    generated.add(word)
+    words.setdefault(word, text)
+for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
@@ -196,12 +267,27 @@ def value(kind):
         return rng.getrandbits(8)
     return rng.getrandbits(64)
 
+doubles = [0, 1 << 63, 0x3FF0000000000000, 0xBFF0000000000000, 0x7FF0000000000000, 0xFFF0000000000000, 0x7FF8000000000000, 0xFFF8000000000123, 0x7FF0000000000001, 0xFFF4000000000000, 1, 0x000FFFFFFFFFFFFF, 0x8010000000000000, 0x7FEFFFFFFFFFFFFF, 0x4008000000000000]
+singles = [0, 1 << 31, 0x3F800000, 0xBF800000, 0x7F800000, 0xFF800000, 0x7FC00000, 0xFFC00123, 0x7F800001, 0xFFA00000, 1, 0x007FFFFF, 0x80800000, 0x7F7FFFFF, 0x40400000]
+
+def floating_value():
+    r = rng.random()
+    if r < 0.25:
+        return rng.choice(doubles)
+    if r < 0.5:
+        return rng.choice(singles) | (rng.choice(singles) << 32)
+    if r < 0.65:
+        return (rng.getrandbits(1) << 63) | (rng.randrange(1010, 1036) << 52) | rng.getrandbits(52)
+    if r < 0.85:
+        return sum(((rng.getrandbits(1) << 31) | (rng.randrange(117, 139) << 23) | rng.getrandbits(23)) << s for s in (0, 32))
+    return rng.getrandbits(64)
+
 lines = []
 for word in sorted(words):
     rng.seed(word * 2654435761 + 20261212)
     fused = words[word].split()[0] in ("fmadd", "fmsub", "fnmadd", "fnmsub")
-    for _ in range(200 if fused else 3):
-        state = [value("x") for _ in range(31)] + [rng.getrandbits(4)] + [value("v") for _ in range(64)]
+    for turn in range(200 if fused else 40 if word in generated else 3):
+        state = [value("x") for _ in range(31)] + [rng.getrandbits(4)] + [floating_value() if fused and turn % 2 or word in generated else value("v") for _ in range(64)]
         lines.append(" ".join(str(n - (1 << 64) if n >= (1 << 63) else n) for n in [word] + state))
 text = "\n".join(lines) + "\n"
 if only_lines:

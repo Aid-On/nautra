@@ -1,0 +1,261 @@
+import self.bits
+import self.neon
+import self.simd
+
+fn execute(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let class = int.band(i, 520093696)
+  if class == 234881024 and bits.bit(i, 31) == 0 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) >= 24 then same(regs, i, flags)
+  else if class == 234881024 and bits.bit(i, 31) == 0 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 and estimating(i) then estimates(regs, i, flags)
+  else if bits.field(i, 30, 2) == 1 and (class == 503316480 or class == 520093696) then single(regs, i, flags)
+  else simd.execute(regs, i, flags)
+}
+
+fn estimating(i: Int) -> Bool = bits.bit(i, 23) == 1 and (bits.field(i, 12, 5) == 29 or (bits.field(i, 12, 5) == 28 and bits.bit(i, 22) == 0))
+
+fn same_known(u: Int, a: Int, opcode: Int) -> Bool = match (u, a) {
+  (0, 0) => list.contains([24, 25, 26, 27, 28, 30, 31], opcode),
+  (0, 1) => list.contains([24, 25, 26, 30, 31], opcode),
+  (1, 0) => list.contains([24, 26, 27, 28, 29, 30, 31], opcode),
+  _ => list.contains([24, 26, 28, 29, 30], opcode),
+}
+
+fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let u = bits.bit(i, 29)
+  let a = bits.bit(i, 23)
+  let double = bits.bit(i, 22) == 1
+  let eb = if double then 8 else 4
+  let opcode = bits.field(i, 11, 5)
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  let d = bits.field(i, 0, 5)
+  let count = simd.lanes(eb, q)
+  let pairs = u == 1 and (opcode == 24 or opcode == 30 or (opcode == 26 and a == 0))
+  if not same_known(u, a, opcode) or (double and q == 0) then -1
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, count) {
+      let v = if pairs then {
+        let from = if k < count / 2 then n else mm
+        let j = (k % (count / 2)) * 2
+        paired(opcode, a, simd.lane(regs, from, eb, j), simd.lane(regs, from, eb, j + 1), double)
+      } else between(u, a, opcode, simd.lane(regs, n, eb, k), simd.lane(regs, mm, eb, k), simd.lane(regs, d, eb, k), double)
+      simd.put_lane(out, eb, k, v)
+    }
+    simd.set_vec(regs, d, out, q)
+    flags
+  }
+}
+
+fn paired(opcode: Int, a: Int, x: Int, y: Int, double: Bool) -> Int =
+  if opcode == 26 then simd.result_bits(simd.as_float(x, double) + simd.as_float(y, double), double, [x, y])
+  else simd.extreme(x, y, double, a == 0, opcode == 24)
+
+fn between(u: Int, a: Int, opcode: Int, x: Int, y: Int, acc: Int, double: Bool) -> Int = {
+  let fx = simd.as_float(x, double)
+  let fy = simd.as_float(y, double)
+  let whole = bits.ones(if double then 64 else 32)
+  let truth = (yes: Bool) => if yes then whole else 0
+  match (u, a, opcode) {
+    (0, _, 24) => simd.extreme(x, y, double, a == 0, true),
+    (0, _, 30) => simd.extreme(x, y, double, a == 0, false),
+    (0, 0, 25) => simd.accumulate(acc, x, y, double),
+    (0, _, 25) => simd.accumulate(acc, int.bxor(x, simd.sign_mask(double)), y, double),
+    (0, 0, 26) => simd.result_bits(fx + fy, double, [x, y]),
+    (0, _, 26) => simd.result_bits(fx - fy, double, [x, y]),
+    (1, _, 26) => int.band(simd.result_bits(fx - fy, double, [x, y]), int.bnot(simd.sign_mask(double))),
+    (0, _, 27) => simd.multiply_extended(x, y, double),
+    (1, _, 27) => simd.result_bits(fx * fy, double, [x, y]),
+    (0, _, 28) => truth(fx == fy),
+    (1, 0, 28) => truth(fx >= fy),
+    (1, _, 28) => truth(fx > fy),
+    (1, 0, 29) => truth(float.abs(fx) >= float.abs(fy)),
+    (1, _, 29) => truth(float.abs(fx) > float.abs(fy)),
+    (0, 0, 31) => step(int.bxor(x, simd.sign_mask(double)), y, double, false),
+    (0, _, 31) => step(int.bxor(x, simd.sign_mask(double)), y, double, true),
+    _ => simd.result_bits(fx / fy, double, [x, y]),
+  }
+}
+
+fn step(x: Int, y: Int, double: Bool, root: Bool) -> Int = {
+  let fx = simd.as_float(x, double)
+  let fy = simd.as_float(y, double)
+  let v = if simd.zero_times_infinity(fx, fy) then (if root then 1.5 else 2.0)
+    else if not root then simd.fused_sum(fx, fy, 2.0, double)
+    else if not double then simd.fused_sum(fx, fy, 3.0, false) / 2.0
+    else if float.abs(fx) > simd.power(-1000) then simd.fma(fx / 2.0, fy, 1.5)
+    else simd.fma(fx, fy / 2.0, 1.5)
+  simd.result_bits(v, double, [x, y])
+}
+
+fn reciprocal(scaled: Int) -> Int = (524288 / (scaled * 2 + 1) + 1) / 2
+
+fn root_from(a: Int, b: Int) -> Int = if a * (b + 1) * (b + 1) < 268435456 then root_from(a, b + 1) else b
+
+fn reciprocal_root(scaled: Int) -> Int = {
+  let a = if scaled < 256 then scaled * 2 + 1 else (int.bor(scaled, 1)) * 2
+  (root_from(a, 512) + 1) / 2
+}
+
+fn assembled(sign: Int, exponent: Int, fraction: Int, double: Bool) -> Int =
+  if double then int.bor(sign, int.bor(int.bshl(exponent, 52), fraction))
+  else int.bor(sign, int.bor(int.bshl(exponent, 23), int.bshr_logical(fraction, 29)))
+
+fn leveled(exponent: Int, fraction: Int) -> (Int, Int) =
+  if bits.bit(fraction, 51) == 1 then (exponent, int.band(int.bshl(fraction, 1), bits.ones(52)))
+  else leveled(exponent - 1, int.band(int.bshl(fraction, 1), bits.ones(52)))
+
+fn inverse(x: Int, double: Bool) -> Int = {
+  let sign = int.band(x, simd.sign_mask(double))
+  let size = float.abs(simd.as_float(x, double))
+  let infinite = simd.exponent_mask(double)
+  let exponent = if double then bits.field(x, 52, 11) else bits.field(x, 23, 8)
+  let fraction = if double then bits.field(x, 0, 52) else int.bshl(bits.field(x, 0, 23), 29)
+  if simd.is_nan(x, double) then int.bor(x, simd.quiet_mask(double))
+  else if float.is_infinite(size) then sign
+  else if (double and exponent == 0 and bits.field(fraction, 50, 2) == 0) or size < simd.power(-128) and not double then int.bor(sign, infinite)
+  else {
+    let (e, f) = if exponent != 0 then (exponent, fraction)
+      else if bits.bit(fraction, 51) == 0 then (-1, int.band(int.bshl(fraction, 2), bits.ones(52)))
+      else (0, int.band(int.bshl(fraction, 1), bits.ones(52)))
+    let result = (if double then 2045 else 253) - e
+    let found = int.bshl(int.band(reciprocal(256 + bits.field(f, 44, 8)), 255), 44)
+    let (re, rf) = if result == 0 then (0, int.bor(int.bshl(1, 51), int.bshr(found, 1)))
+      else if result == -1 then (0, int.bor(int.bshl(1, 50), int.bshr(found, 2)))
+      else (result, found)
+    assembled(sign, re, rf, double)
+  }
+}
+
+fn inverse_root(x: Int, double: Bool) -> Int = {
+  let sign = int.band(x, simd.sign_mask(double))
+  let v = simd.as_float(x, double)
+  let exponent = if double then bits.field(x, 52, 11) else bits.field(x, 23, 8)
+  let fraction = if double then bits.field(x, 0, 52) else int.bshl(bits.field(x, 0, 23), 29)
+  if simd.is_nan(x, double) then int.bor(x, simd.quiet_mask(double))
+  else if v == 0.0 then int.bor(sign, simd.exponent_mask(double))
+  else if sign != 0 then simd.default_nan(double)
+  else if float.is_infinite(v) then 0
+  else {
+    let (e, f) = if exponent != 0 then (exponent, fraction) else leveled(0, fraction)
+    let scaled = if int.band(e, 1) == 0 then 256 + bits.field(f, 44, 8) else 128 + bits.field(f, 45, 7)
+    let result = int.bshr((if double then 3068 else 380) - e, 1)
+    assembled(0, result, int.bshl(int.band(reciprocal_root(scaled), 255), 44), double)
+  }
+}
+
+fn turned_over(x: Int, double: Bool) -> Int = {
+  let sign = int.band(x, simd.sign_mask(double))
+  let infinite = simd.exponent_mask(double)
+  let lowest = if double then int.bshl(1, 52) else int.bshl(1, 23)
+  if simd.is_nan(x, double) then int.bor(x, simd.quiet_mask(double))
+  else if int.band(x, infinite) == 0 then int.bor(sign, infinite - lowest)
+  else int.bor(sign, int.band(int.bxor(x, infinite), infinite))
+}
+
+fn estimate(u: Int, opcode: Int, x: Int, double: Bool) -> Int = match (u, opcode) {
+  (0, 29) => inverse(x, double),
+  (1, 29) => inverse_root(x, double),
+  (0, 28) => if bits.bit(x, 31) == 0 then bits.ones(32) else int.bshl(reciprocal(bits.field(x, 23, 9)), 23),
+  _ => if bits.field(x, 30, 2) == 0 then bits.ones(32) else int.bshl(reciprocal_root(bits.field(x, 23, 9)), 23),
+}
+
+fn estimates(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let double = bits.bit(i, 22) == 1
+  let eb = if double then 8 else 4
+  let n = bits.field(i, 5, 5)
+  if double and q == 0 then -1
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, simd.lanes(eb, q)) {
+      simd.put_lane(out, eb, k, estimate(bits.bit(i, 29), bits.field(i, 12, 5), simd.lane(regs, n, eb, k), double))
+    }
+    simd.set_vec(regs, bits.field(i, 0, 5), out, q)
+    flags
+  }
+}
+
+fn single(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let u = bits.bit(i, 29)
+  let size = bits.field(i, 22, 2)
+  let width = int.bshl(1, size)
+  let fp_width = if int.band(size, 1) == 1 then 8 else 4
+  let n = bits.field(i, 5, 5)
+  let d = bits.field(i, 0, 5)
+  let double = int.band(size, 1) == 1
+  if bits.bit(i, 24) == 1 then {
+    if bits.bit(i, 10) == 1 then simd.execute(regs, i, flags)
+    else match (u, bits.field(i, 12, 4)) {
+      (0, 1) => one_lane(regs, i, flags, 1, fp_width),
+      (0, 5) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 9) => one_lane(regs, i, flags, 1, fp_width),
+      (0, 12) => one_lane(regs, i, flags, 1, width),
+      (_, 13) => one_lane(regs, i, flags, 1, width),
+      (1, 15) => one_lane(regs, i, flags, 1, width),
+      (0, 3) => one_lane(regs, i, flags, 0, width * 2),
+      (0, 7) => one_lane(regs, i, flags, 0, width * 2),
+      (0, 11) => one_lane(regs, i, flags, 0, width * 2),
+      _ => -1,
+    }
+  }
+  else if bits.bit(i, 21) == 0 then simd.execute(regs, i, flags)
+  else if bits.bit(i, 10) == 1 then {
+    let opcode = bits.field(i, 11, 5)
+    let a = bits.bit(i, 23)
+    if opcode >= 24 then {
+      if list.contains(match (u, a) {
+        (0, 0) => [27, 28, 31],
+        (0, _) => [31],
+        (_, 0) => [28, 29],
+        _ => [26, 28, 29],
+      }, opcode) then one_lane(regs, i, flags, 1, fp_width) else -1
+    }
+    else if list.contains([1, 5, 9, 11], opcode) or (opcode == 22 and (size == 1 or size == 2)) or (size == 3 and list.contains([6, 7, 8, 10, 16, 17], opcode)) then one_lane(regs, i, flags, 1, width)
+    else -1
+  }
+  else if bits.field(i, 10, 2) == 0 then {
+    if u == 0 and (size == 1 or size == 2) and list.contains([9, 11, 13], bits.field(i, 12, 4)) then one_lane(regs, i, flags, 0, width * 2)
+    else simd.execute(regs, i, flags)
+  }
+  else if bits.field(i, 10, 2) == 2 and bits.field(i, 17, 5) == 24 and u == 1 then {
+    let opcode = bits.field(i, 12, 5)
+    let x = simd.lane(regs, n, fp_width, 0)
+    let y = simd.lane(regs, n, fp_width, 1)
+    if opcode == 12 or opcode == 15 or (opcode == 13 and size < 2) then {
+      simd.set_pair(regs, d, paired(if opcode == 12 then 24 else if opcode == 13 then 26 else 30, int.bshr(size, 1), x, y, double), 0)
+      flags
+    } else -1
+  }
+  else if bits.field(i, 10, 2) == 2 and bits.field(i, 17, 5) == 16 then {
+    let opcode = bits.field(i, 12, 5)
+    let a = int.bshr(size, 1)
+    match (u, a, opcode) {
+      (_, _, 3) => one_lane(regs, i, flags, 1, width),
+      (_, _, 7) => one_lane(regs, i, flags, 1, width),
+      (_, _, 20) => if size == 3 then -1 else one_lane(regs, i, flags, 0, width),
+      (1, _, 18) => if size == 3 then -1 else one_lane(regs, i, flags, 0, width),
+      (1, 0, 22) => if size == 1 then one_lane(regs, i, flags, 0, 4) else -1,
+      (_, _, 26) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 0, 27) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 0, 28) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 1, 29) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 1, 12) => one_lane(regs, i, flags, 1, fp_width),
+      (_, 1, 13) => one_lane(regs, i, flags, 1, fp_width),
+      (0, 1, 14) => one_lane(regs, i, flags, 1, fp_width),
+      (0, 1, 31) => {
+        simd.set_pair(regs, d, turned_over(simd.lane(regs, n, fp_width, 0), double), 0)
+        flags
+      },
+      _ => simd.execute(regs, i, flags),
+    }
+  }
+  else simd.execute(regs, i, flags)
+}
+
+fn one_lane(mut regs: Bytes, i: Int, flags: Int, q: Int, width: Int) -> Int = {
+  let many = int.bor(int.band(i, int.bnot(1342177280)), int.bshl(q, 30))
+  let done = execute(regs, many, flags)
+  if done >= 0 then simd.set_pair(regs, bits.field(i, 0, 5), simd.lane(regs, bits.field(i, 0, 5), width, 0), 0)
+  done
+}

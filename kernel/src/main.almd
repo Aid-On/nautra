@@ -47,7 +47,7 @@ fn text_of(path: String) -> String = {
 }
 
 fn trusted(pem: Bytes) -> Unit =
-  for path in ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"] {
+  for path in [bundle(), "/etc/ssl/cert.pem"] {
     let had = vfs.at(path)
     let before = if had != 0 and nodes.get(had).kind == nodes.regular() then nodes.contents(had) else bytes.new()
     let text = before + bytes.from_string("\n") + pem
@@ -58,6 +58,10 @@ fn trusted(pem: Bytes) -> Unit =
       let _ = vfs.add_file(path, text, 420)
     }
   }
+
+fn bundle() -> String = "/etc/ssl/certs/ca-certificates.crt"
+
+fn believing() -> List[String] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"] |> list.map((name) => "${name}=${bundle()}")
 
 fn field_of(line: String, k: Int) -> String = list.get(string.split(line, ":"), k) ?? ""
 
@@ -238,7 +242,7 @@ effect fn main() -> Unit = {
         err(e) => ended(err(e))!,
         ok(w) => {
           let home = if w.uid == 0 then "/root" else if w.home == "" then "/" else w.home
-          let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=${home}"]
+          let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=${home}"] + (if bytes.len(pem) > 0 then believing() else [])
           let given = if c.envs == [] then defaults + ["TERM=xterm"] else c.envs
           let all_envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
           let envs = if c.keep_to == "" then all_envs else python_path(all_envs)

@@ -1,5 +1,5 @@
 import self.bits
-import self.simd
+import self.fpvector
 
 fn at_pc() -> Int = 256
 fn at_flags() -> Int = 264
@@ -690,7 +690,7 @@ fn three_source(mut regs: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Un
 }
 
 fn floating(mut regs: Bytes, i: Int) -> Unit = {
-  let f = simd.execute(regs, i, flags(regs))
+  let f = fpvector.execute(regs, i, flags(regs))
   if f < 0 then undefined(regs, i) else set_flags(regs, f)
 }
 
