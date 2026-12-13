@@ -63,10 +63,10 @@ function pipe() {
   };
 }
 
-export async function createLinux({ write, layers, args, names = [], env: given = [], connect, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
+export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
   const module = await WebAssembly.compileStreaming(fetch(kernel));
-  const files = new Map(layers.map((l) => [l.name, l.data]));
-  const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), ...given.flatMap((e) => ["--env", e]), "--", ...args];
+  const files = new Map([...layers, ...placed].map((l) => [l.name, l.data]));
+  const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), ...placed.flatMap((f) => ["--file", `${f.path}=/layers/${f.name}`]), ...given.flatMap((e) => ["--env", e]), "--", ...args];
   const open = new Map();
   let nextFd = 4;
   const stdin = pipe();

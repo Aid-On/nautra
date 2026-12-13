@@ -192,7 +192,7 @@ async function bootLinux(text){
       log:(m)=>logExit(m,$("cable2")),
     });
     const names=[...new Set([...run.net.map((r)=>r.host),...run.secrets.flatMap((s)=>s.hosts.map((r)=>r.host))])];
-    const env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LANG=C.UTF-8","PS1=~ # ",...run.env.map(([n,v])=>`${n}=${v}`),...run.secrets.map((s)=>`${s.name}=${s.placeholder}`)];
+    const env=["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","HOME=/root","TERM=dumb","LANG=C.UTF-8","PS1=~ # ","ENV=/etc/nautra-profile",...run.env.map(([n,v])=>`${n}=${v}`),...run.secrets.map((s)=>`${s.name}=${s.placeholder}`)];
     const box=$("xt");box.innerHTML="";
     const term=new Terminal({fontFamily:'"DotGothic16", ui-monospace, monospace',fontSize:15,cursorBlink:true,theme:{background:"#0a0c0f",foreground:"#eef0f2",cursor:"#ffcc4d"}});
     const fit=new FitAddon.FitAddon();term.loadAddon(fit);term.open(box);fit.fit();
@@ -201,7 +201,7 @@ async function bootLinux(text){
     term.write("試す: wget -qO- --header \"Authorization: Bearer $API_TOKEN\" http://httpbin.org/headers\r\n");
     term.write("Python も（初回は訳しながら動くので十数秒、2 回目からは速くなります）:\r\n");
     term.write("python3 -c \"import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())\"\r\n\r\n");
-    const vm=await createLinux({write:(t)=>term.write(t),layers:rootfs,memoryMiB:256,args:["/bin/sh","-i"],names,env,connect:(conn)=>proxy(conn)});
+    const vm=await createLinux({write:(t)=>term.write(t),layers:rootfs,memoryMiB:256,files:[{name:"profile",path:"/etc/nautra-profile",data:new TextEncoder().encode("python() { if [ $# -eq 0 ]; then command python3 -i; else command python3 \"$@\"; fi; }\npython3() { if [ $# -eq 0 ]; then command python3 -i; else command python3 \"$@\"; fi; }\n")}],args:["/bin/sh","-i"],names,env,connect:(conn)=>proxy(conn)});
     vm.done.then((code)=>{term.write(`\r\n\x1b[33m(終了 ${code})\x1b[0m\r\n`)});
     linux={vm,term};$("lamp2").classList.add("on");$("cable2").classList.remove("cut");btn.textContent="電源を切る";
     term.onData((d)=>vm.write(d));
