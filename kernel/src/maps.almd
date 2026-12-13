@@ -55,12 +55,18 @@ fn loaded(mut m: Bytes, r: state.Region) -> Unit = {
 
 fn left(m: Bytes, s: Int) -> Unit =
   for r in state.space(s).regions {
-    if state.users(r.object) > 1 then stored(m, r)
+    if state.users(r.object) > 1 then {
+      stored(m, r)
+      if r.writes then state.latest(r.object, s)
+    }
   }
 
 fn entered(mut m: Bytes, s: Int) -> Unit =
   for r in state.space(s).regions {
-    if state.users(r.object) > 1 then loaded(m, r)
+    if state.newer(r.object, s) then {
+      loaded(m, r)
+      state.latest(r.object, s)
+    }
   }
 
 fn flushed(m: Bytes, s: Int, ino: Int) -> Unit =
@@ -68,10 +74,30 @@ fn flushed(m: Bytes, s: Int, ino: Int) -> Unit =
     if r.object == file_object(ino) then stored(m, r)
   }
 
+fn flushed_all(m: Bytes) -> Unit = {
+  for r in state.ours().regions {
+    if inode_of(r.object) != 0 then stored(m, r)
+  }
+  let _ = nodes.take_turned()
+}
+
+fn refreshed(mut m: Bytes) -> Unit = {
+  let s = state.us().space
+  for ino in nodes.take_turned() {
+    for r in state.space(s).regions {
+      if r.object == file_object(ino) then loaded(m, r)
+    }
+    state.latest(file_object(ino), s)
+  }
+}
+
 fn dropped(r: state.Region) -> Unit = {
   let ino = inode_of(r.object)
-  let _ = state.use_shared(r.object, -1)
-  if ino != 0 then nodes.release(ino)
+  let left = state.use_shared(r.object, -1)
+  if ino != 0 then {
+    if left <= 0 then nodes.mapped(ino, false)
+    nodes.release(ino)
+  }
 }
 
 fn cut(m: Bytes, s: Int, from: Int, to: Int) -> Unit = {
@@ -79,6 +105,7 @@ fn cut(m: Bytes, s: Int, from: Int, to: Int) -> Unit = {
   if list.any(had, (r) => r.at < to and from < r.at + r.size) then {
     let kept = had |> list.flat_map((r) => if r.at >= to or from >= r.at + r.size then [r] else {
       stored(m, r)
+      if r.writes then state.latest(r.object, s)
       let below = if r.at < from then [{ ...r, size: from - r.at }] else []
       let above = if r.at + r.size > to then [{ ...r, at: to, size: r.at + r.size - to, off: r.off + to - r.at }] else []
       let pieces = below + above
@@ -161,7 +188,11 @@ fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: In
       }
       if shared then {
         let object = if v.kind == state.file_kind() then file_object(v.ino) else state.new_id()
-        if v.kind == state.file_kind() then nodes.hold(v.ino) else state.put_shared(object, bytes.zeros(size))
+        if v.kind == state.file_kind() then {
+          nodes.hold(v.ino)
+          nodes.mapped(v.ino, true)
+        }
+        else state.put_shared(object, bytes.zeros(size))
         let _ = state.use_shared(object, 1)
         let now = state.space(at)
         state.put_space(at, { ...now, regions: now.regions + [{ at: addr, size: size, object: object, off: if v.kind == state.file_kind() then off else 0, writes: v.kind != state.file_kind() or int.band(v.flags, 3) == 2 }] })

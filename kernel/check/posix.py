@@ -246,8 +246,20 @@ def mapped_files():
         m[5000:5003] = b"two"
         m.flush()
         seen = open("map", "rb").read()
+        f.seek(100)
+        f.write(b"written")
+        f.flush()
+        through = m[99:108]
+        if os.fork() == 0:
+            with open("map", "r+b") as other:
+                other.seek(200)
+                other.write(b"by a child")
+            m[300:304] = b"both"
+            os._exit(0)
+        os.wait()
+        shared = m[199:211], m[299:305], open("map", "rb").read()[299:305]
         m.close()
-    return seen[:6], seen[4999:5004]
+    return seen[:6], seen[4999:5004], through, shared
 
 
 @check
@@ -418,6 +430,35 @@ def datagrams():
 
 
 @check
+def ports_by_address():
+    def refused(*addresses):
+        held = []
+        try:
+            for family, host, only in addresses:
+                s = socket.socket(family)
+                held.append(s)
+                if family == socket.AF_INET6:
+                    s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, only)
+                s.bind((host, held[0].getsockname()[1] if len(held) > 1 else 0))
+                s.listen()
+            return "both"
+        except OSError as e:
+            return errno.errorcode[e.errno]
+        finally:
+            for s in held:
+                s.close()
+    four, six = socket.AF_INET, socket.AF_INET6
+    both = socket.create_server(("::", 0), family=six, dualstack_ipv6=True)
+    plain = socket.create_connection(("127.0.0.1", both.getsockname()[1]))
+    name, peer = both.accept()
+    only_four = socket.create_server(("127.0.0.1", 0))
+    s = socket.socket(six)
+    return (refused((four, "127.0.0.1", 0), (six, "::1", 1)), refused((four, "0.0.0.0", 0), (six, "::", 1)), refused((four, "0.0.0.0", 0), (six, "::", 0)),
+            refused((four, "127.0.0.1", 0), (four, "0.0.0.0", 0)), refused((four, "127.0.0.1", 0), (four, "127.0.0.2", 0)),
+            peer[0], name.getsockname()[0], named(lambda: s.connect(("::1", only_four.getsockname()[1]))))
+
+
+@check
 def a_descriptor_is_passed():
     a, b = socket.socketpair()
     pathlib.Path("passed").write_text("through")
@@ -535,7 +576,10 @@ def a_pseudo_terminal():
     os.write(a, b"typed\n")
     got = os.read(b, 100)
     os.write(b, b"shown\n")
-    return os.isatty(b), got, os.read(a, 100)
+    seen = b""
+    while b"shown\r\n" not in seen:
+        seen += os.read(a, 100)
+    return os.isatty(b), got, seen
 
 
 @check

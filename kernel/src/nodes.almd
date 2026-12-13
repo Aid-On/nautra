@@ -22,6 +22,10 @@ var CHUNKS: Map[Int, Bytes] = map.new()
 
 var LAYERS: List[Bytes] = []
 
+var MAPPED: List[Int] = []
+
+var TURNED: List[Int] = []
+
 var NEXT: Int = 2
 
 var WATCHED: Int = 0
@@ -31,6 +35,8 @@ var CHANGES: List[Change] = []
 fn blank(kind: Int, mode: Int) -> Node = { kind: kind, mode: mode, uid: 0, gid: 0, size: 0, atime: 0, mtime: 0, ctime: 0, link: "", layer: -1, at: 0, base: 0, nlink: if kind == directory() then 2 else 0, up: 0, rdev: 0, held: 0 }
 
 fn start() -> Unit = {
+  MAPPED = []
+  TURNED = []
   NODES = map.new()
   KIDS = map.new()
   CHUNKS = map.new()
@@ -201,6 +207,24 @@ fn owned(ino: Int, n: Node, k: Int) -> Bytes = match map.get(CHUNKS, ino * 16777
   },
 }
 
+fn mapped(ino: Int, now: Bool) -> Unit = {
+  let rest = list.filter(MAPPED, (x) => x != ino)
+  MAPPED = if now then rest + [ino] else rest
+}
+
+fn any_mapped() -> Bool = MAPPED != []
+
+fn turned(ino: Int) -> Unit =
+  if MAPPED != [] and list.contains(MAPPED, ino) and not list.contains(TURNED, ino) then {
+    TURNED = TURNED + [ino]
+  }
+
+fn take_turned() -> List[Int] = {
+  let all = TURNED
+  TURNED = []
+  all
+}
+
 fn write(ino: Int, at: Int, src: Bytes, from: Int, count: Int, now: Int) -> Unit = {
   let n = get(ino)
   var done = 0
@@ -217,9 +241,11 @@ fn write(ino: Int, at: Int, src: Bytes, from: Int, count: Int, now: Int) -> Unit
     done = done + run
   }
   NODES[ino] = { ...n, size: int.max(n.size, at + count), mtime: now, ctime: now }
+  turned(ino)
 }
 
 fn resize(ino: Int, size: Int, now: Int) -> Unit = {
+  turned(ino)
   let n = get(ino)
   if size < n.size then {
     let edge = size % chunk()
