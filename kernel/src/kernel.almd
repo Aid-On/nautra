@@ -600,6 +600,35 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     }
   },
   159 => (0, p),
+  167 => match a0 {
+    16 => {
+      var name = bytes.zeros(16)
+      let shown = bytes.from_string(vfs.base(p.exe))
+      bytes.copy_from(name, shown, 0, 0, int.min(bytes.len(shown), 15))
+      if give(m, a1, name) then (0, p) else (errno(14), p)
+    },
+    3 => (1, p),
+    7 => (0, p),
+    23 => if a1 >= 0 and a1 <= 40 then (1, p) else (errno(22), p),
+    39 => (0, p),
+    _ => if list.contains([1, 4, 8, 15, 24, 36, 38, 47, 1398164801], a0) then (0, p) else (errno(22), p),
+  },
+  90 => {
+    let version = bytes.get_u32_le(take(m, a0, 4) ?? bytes.zeros(4), 0) ?? 0
+    if not list.contains([429392688, 537333798, 537396514], version) then {
+      let _ = give(m, a0, ids(537396514))
+      (if a1 == 0 then 0 else errno(22), p)
+    }
+    else if a1 == 0 then (0, p)
+    else {
+      let caps = if p.uid == 0 then 2818844155 else 0
+      var data = bytes.zeros(if version == 429392688 then 12 else 24)
+      bytes.put_u32_le(data, 0, caps)
+      bytes.put_u32_le(data, 4, caps)
+      if give(m, a1, data) then (0, p) else (errno(14), p)
+    }
+  },
+  91 => (0, p),
   223 => (0, p),
   293 => (errno(38), p),
   198 => new_socket(p, a0, a1),
