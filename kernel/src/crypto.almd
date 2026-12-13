@@ -62,12 +62,13 @@ fn times(b: Int, k: Int) -> Int = {
 
 fn rounded(regs: Bytes, d: Int, n: Int, decrypt: Bool) -> Bytes = {
   var out = bytes.zeros(16)
+  let table = if decrypt then INVERSE else SBOX
   for k in 0..<16 {
     let r = k % 4
     let c = k / 4
     let from = if decrypt then r + 4 * ((c - r + 4) % 4) else r + 4 * ((c + r) % 4)
     let x = int.bxor(byte_of(regs, d, from), byte_of(regs, n, from))
-    bytes.put_u8(out, k, bits.byte(if decrypt then INVERSE else SBOX, x))
+    bytes.put_u8(out, k, bits.byte(table, x))
   }
   out
 }
@@ -224,12 +225,13 @@ fn rcon(r: Int) -> Int = match r {
 }
 
 fn expand(key: Bytes) -> List[Bytes] = {
+  let table = SBOX
   var w: List[Int] = list.range(0, 16) |> list.map((k) => bits.byte(key, k))
   for k in 16..<176 {
     let t = if k % 16 < 4 then {
       let j = k % 4
       let rot = list.get(w, k - 4 + (j + 1) % 4 - j) ?? 0
-      let sub = bits.byte(SBOX, rot)
+      let sub = bits.byte(table, rot)
       if j == 0 then int.bxor(sub, rcon(k / 16)) else sub
     } else list.get(w, k - 4) ?? 0
     w = w + [int.bxor(list.get(w, k - 16) ?? 0, t)]
