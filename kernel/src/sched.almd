@@ -700,7 +700,7 @@ effect fn boot(f: Fresh) -> Result[Bytes, String] = {
       _ => "${f.path}: cannot be started (${e})",
     }),
     ok(ex) => {
-      var m = pool.blank(int.min(START, f.memory))
+      var m = pool.blank(int.min(START * 4, f.memory))
       var regs = cpu.fresh()
       let code = if translating()! then state.new_code() else 0
       let heat = threshold()!
