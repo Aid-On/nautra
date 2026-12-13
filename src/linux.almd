@@ -107,7 +107,7 @@ local effect fn plain_of(store_dir: String, dir: String, digest: String) -> Stri
         PLAIN_ROOM = MOST_UNPACKED
         plain_layer(data, scratch)
       },
-      "gzip" => match zlib.gunzip(data) {
+      "gzip" => match zlib.gunzip_max(data, MOST_UNPACKED) {
         ok(plain) => fs.write_bytes(scratch, plain),
         err(e) => err(e),
       },
