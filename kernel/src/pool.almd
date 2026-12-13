@@ -1,3 +1,5 @@
+import self.user
+
 type Block = { at: Int, size: Int }
 
 var SPARE: List[Bytes] = []
@@ -68,6 +70,7 @@ fn blank(size: Int) -> Bytes = {
     BLOCKS = BLOCKS + [{ at: at, size: size }]
     FRONT = int.max(FRONT, at + size)
     var b = bytes.zeros(size)
+    let _ = user.vacated(b, 0, size)
     bytes.put_i64_le(b, label(), at)
     b
   }

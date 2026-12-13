@@ -321,6 +321,12 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       jit.wipe();
       return 0n;
     },
+    vacate: (m, from, to) => {
+      const { base, len } = block(m);
+      if (from < 0n || to > BigInt(len) || from > to) return 0n;
+      u8().fill(0, base + Number(from), base + Number(to));
+      return 1n;
+    },
     net_trust: () => 0n,
     net_listen: () => 0n,
     net_accept: () => -11n,

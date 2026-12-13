@@ -80,6 +80,8 @@ mod translated;
 mod kernel_input;
 #[path = "engine/kernel_signals.rs"]
 mod kernel_signals;
+#[path = "engine/kernel_memory.rs"]
+mod kernel_memory;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
 
@@ -930,6 +932,7 @@ fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
     translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_memory::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     kernel_net::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }

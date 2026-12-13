@@ -2,9 +2,15 @@ fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
 
 let ZEROS = bytes.zeros(65536)
 
+@extern(rs, "host", "nk_vacate")
+@extern(wasm, "nautra_kernel", "vacate")
+fn host_vacate(m: Bytes, from: Int, to: Int) -> Int
+
+fn vacated(m: Bytes, from: Int, to: Int) -> Bool = to - from >= 1048576 and host_vacate(m, from, to) == 1
+
 fn clear(mut m: Bytes, from: Int, to: Int) -> Unit = {
   let end = int.min(to, bytes.len(m))
-  var at = from
+  var at = if vacated(m, from, end) then end else from
   while at < end {
     let n = int.min(65536, end - at)
     bytes.copy_from(m, ZEROS, at, 0, n)
