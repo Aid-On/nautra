@@ -1,6 +1,8 @@
 type Node = { kind: Int, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, link: String, layer: Int, at: Int, ino: Int }
 
-type Tree = { nodes: Map[String, Node], children: Map[String, List[String]], layers: List[Bytes], written: Map[Int, Bytes], next_id: Int }
+type Mount = { guest: String, host: String, readonly: Bool }
+
+type Tree = { nodes: Map[String, Node], children: Map[String, List[String]], layers: List[Bytes], written: Map[Int, Bytes], next_id: Int, mounts: List[Mount] }
 
 fn regular() -> Int = 32768
 fn directory() -> Int = 16384
@@ -15,7 +17,7 @@ fn eloop() -> Int = 40
 
 fn root_node() -> Node = { kind: directory(), mode: 493, uid: 0, gid: 0, size: 0, mtime: 0, link: "", layer: -1, at: 0, ino: 1 }
 
-fn empty() -> Tree = { nodes: map.set(map.new(), "/", root_node()), children: map.set(map.new(), "/", []), layers: [], written: map.new(), next_id: 1 }
+fn empty() -> Tree = { nodes: map.set(map.new(), "/", root_node()), children: map.set(map.new(), "/", []), layers: [], written: map.new(), next_id: 1, mounts: [] }
 
 fn text(b: Bytes, at: Int, n: Int) -> String = {
   let raw = bytes.slice(b, at, at + n)
@@ -155,6 +157,11 @@ fn add_file(t: Tree, path: String, data: Bytes, mode: Int) -> Tree = {
   let node = { kind: regular(), mode: mode, uid: 0, gid: 0, size: bytes.len(data), mtime: 0, link: "", layer: layer, at: 0, ino: map.len(t.nodes) + 2 }
   place({ ...t, layers: t.layers + [data] }, clean(path), node)
 }
+
+fn mount_of(t: Tree, path: String) -> Option[Mount] =
+  t.mounts |> list.find((m) => path == m.guest or string.starts_with(path, m.guest + "/"))
+
+fn host_of(m: Mount, path: String) -> String = m.host + string.slice(path, string.len(m.guest), string.len(path))
 
 fn node(t: Tree, path: String) -> Option[Node] = map.get(t.nodes, path)
 

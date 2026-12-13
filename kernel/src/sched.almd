@@ -4,6 +4,7 @@ import self.kernel
 import self.vfs
 import datetime
 import env
+import fs
 import io
 import random
 
@@ -84,6 +85,25 @@ fn deliverable(p: kernel.Proc) -> Int = {
   let any = int.bor(open, forced)
   if any == 0 then 0 else int.count_trailing_zeros(any) + 1
 }
+
+effect fn flush(tree: vfs.Tree, ops: List[kernel.HostOp]) -> Unit =
+  for op in ops {
+    match vfs.mount_of(tree, op.path) {
+      none => (),
+      some(mt) => {
+        let host = vfs.host_of(mt, op.path)
+        match op.op {
+          1 => match vfs.node(tree, op.path) {
+            some(n) => if n.kind == vfs.regular() then fs.write_bytes(host, vfs.contents(tree, n)) ?? () else (),
+            none => (),
+          },
+          2 => fs.mkdir_p(host) ?? (),
+          3 => if fs.is_dir(host) then fs.remove_all(host) ?? () else fs.remove(host) ?? (),
+          _ => fs.rename(host, vfs.host_of(mt, op.to)) ?? (),
+        }
+      },
+    }
+  }
 
 effect fn say(text: String) -> Unit = io.write(io.stderr()!, bytes.from_string("nautra: ${text}\n")) ?? ()
 
@@ -166,6 +186,10 @@ effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[St
             let a1 = cpu.x(regs, 1)
             let a2 = cpu.x(regs, 2)
             p = kernel.syscall(m, regs, p)!
+            if p.outbox != [] then {
+              flush(p.tree, p.outbox)
+              p = { ...p, outbox: [] }
+            }
             let r0 = cpu.x(regs, 0)
             p = match nr {
               63 => { ...p, code: jit.touched(p.code, a1, a1 + a2) },

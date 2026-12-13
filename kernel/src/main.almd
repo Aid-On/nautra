@@ -73,6 +73,31 @@ fn who(t: vfs.Tree, spec: String) -> Result[Who, String] = {
   } })
 }
 
+fn mode_for(data: Bytes) -> Int =
+  if bytes.slice(data, 0, 2) == bytes.from_string("#!") or bytes.slice(data, 0, 4) == bytes.from_string("\u{7f}ELF") then 493 else 420
+
+effect fn copied_in(t: vfs.Tree, host: String, guest: String) -> vfs.Tree =
+  (fs.list_dir(host) ?? []) |> list.fold(t, (acc, name) => {
+    let from = host + "/" + name
+    let to = if guest == "/" then "/" + name else guest + "/" + name
+    if fs.is_dir(from) then copied_in(vfs.create(acc, to, vfs.directory(), 493, "", 0) ?? acc, from, to)
+    else match fs.read_bytes(from) {
+      ok(data) => vfs.add_file(acc, to, data, mode_for(data)),
+      err(_) => acc,
+    }
+  })
+
+effect fn mounted(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = {
+  let parts = string.split(spec, ":")
+  guard list.len(parts) >= 2 else err("--mount wants HOST:GUEST[:ro]")
+  let host = list.get(parts, 0) ?? ""
+  let guest = vfs.clean(list.get(parts, 1) ?? "/")
+  let readonly = list.get(parts, 2) == some("ro")
+  let cleared = if guest == "/" then t else vfs.remove(t, guest)
+  let base = made_dirs(cleared, guest)
+  ok({ ...copied_in(base, host, guest), mounts: base.mounts + [{ guest: guest, host: host, readonly: readonly }] })
+}
+
 fn made_dirs(t: vfs.Tree, dir: String) -> vfs.Tree = {
   let (made, _) = string.split(dir, "/") |> list.filter((part) => part != "") |> list.fold((t, ""), ((acc, at), part) => {
     let next = at + "/" + part
@@ -90,6 +115,7 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
     "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
     "--user" => setup(rest, { ...c, user: value }),
+    "--mount" => setup(rest, { ...c, tree: mounted(c.tree, value)! }),
     "--workdir" => setup(rest, { ...c, workdir: value }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
     "--name" => {

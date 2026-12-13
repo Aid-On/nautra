@@ -37,7 +37,10 @@ type Proc = {
   code: jit.Jit,
   uid: Int,
   gid: Int,
+  outbox: List[HostOp],
 }
+
+type HostOp = { op: Int, path: String, to: String }
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
 
@@ -94,6 +97,7 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   code: jit.fresh(0, 0),
   uid: 0,
   gid: 0,
+  outbox: [],
 }
 
 fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }
@@ -130,7 +134,7 @@ fn set_fd(p: Proc, fd: Int, o: Open) -> Proc = {
 fn drop_fd(p: Proc, fd: Int) -> Proc = match map.get(p.files, fd) {
   none => p,
   some(o) => {
-    let counted = refs_change(p, o, -1)
+    let counted = refs_change(if o.kind == file_kind() and int.band(o.flags, 3) != 0 then note(p, 1, o.path, "") else p, o, -1)
     { ...counted, files: map.remove(counted.files, fd) }
   },
 }
@@ -413,9 +417,9 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   34 => made(p, m, a0, a1, vfs.directory(), int.band(a2, int.bnot(p.umask)), ""),
   35 => match lookup(p, m, a0, a1, false) {
     err(e) => (errno(e), p),
-    ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.unlink(p.tree, path, int.band(a2, 512) != 0, datetime.now_ms() / 1000) {
+    ok(path) => if frozen(p, path) then (errno(30), p) else if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.unlink(p.tree, path, int.band(a2, 512) != 0, datetime.now_ms() / 1000) {
       err(e) => (errno(e), p),
-      ok(tree) => (0, { ...p, tree: tree }),
+      ok(tree) => (0, note({ ...p, tree: tree }, 3, path, "")),
     },
   },
   36 => match cstring(m, a0) {
@@ -452,8 +456,14 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     some(o) => (0, { ...p, tree: vfs.change(p.tree, o.path, (n) => { ...n, uid: if bits_all(a1) then n.uid else a1, gid: if bits_all(a2) then n.gid else a2 }) }),
     none => (errno(9), p),
   },
-  82 => (0, p),
-  83 => (0, p),
+  82 => match map.get(p.files, a0) {
+    some(o) => (0, if o.kind == file_kind() then note(p, 1, o.path, "") else p),
+    none => (errno(9), p),
+  },
+  83 => match map.get(p.files, a0) {
+    some(o) => (0, if o.kind == file_kind() then note(p, 1, o.path, "") else p),
+    none => (errno(9), p),
+  },
   88 => {
     let now = datetime.now_ms() / 1000
     let when = if a2 == 0 then now else bytes.get_i64_le(m, a2 + 16) ?? now
@@ -693,22 +703,35 @@ fn may(p: Proc, path: String, want: Int) -> Bool = match vfs.node(p.tree, path) 
   none => true,
 }
 
+fn note(p: Proc, op: Int, path: String, to: String) -> Proc = match vfs.mount_of(p.tree, path) {
+  some(mt) => if mt.readonly then p else { ...p, outbox: p.outbox + [{ op: op, path: path, to: to }] },
+  none => p,
+}
+
+fn frozen(p: Proc, path: String) -> Bool = match vfs.mount_of(p.tree, path) {
+  some(mt) => mt.readonly,
+  none => false,
+}
+
+fn crossing(p: Proc, from: String, to: String) -> Bool =
+  (vfs.mount_of(p.tree, from) |> option.map((mt) => mt.guest)) != (vfs.mount_of(p.tree, to) |> option.map((mt) => mt.guest))
+
 fn owned(t: vfs.Tree, path: String, p: Proc) -> vfs.Tree =
   if p.uid == 0 and p.gid == 0 then t else vfs.change(t, path, (n) => { ...n, uid: p.uid, gid: p.gid })
 
 fn made(p: Proc, m: Bytes, dirfd: Int, path_at: Int, kind: Int, mode: Int, link: String) -> (Int, Proc) =
   match place_of(p, m, dirfd, path_at) {
     err(e) => (errno(e), p),
-    ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, kind, mode, link, 0) {
+    ok(path) => if frozen(p, path) then (errno(30), p) else if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, kind, mode, link, 0) {
       err(e) => (errno(e), p),
-      ok(tree) => (0, { ...p, tree: owned(tree, path, p) }),
+      ok(tree) => (0, note({ ...p, tree: owned(tree, path, p) }, if kind == vfs.directory() then 2 else 1, path, "")),
     },
   }
 
 fn moved(p: Proc, m: Bytes, fd1: Int, from_at: Int, fd2: Int, to_at: Int) -> (Int, Proc) =
   match (lookup(p, m, fd1, from_at, false), place_of(p, m, fd2, to_at)) {
-    (ok(from), ok(to)) => if not may(p, vfs.parent(from), 3) or not may(p, vfs.parent(to), 3) then (errno(13), p) else match vfs.rename(p.tree, from, to, 0) {
-      ok(tree) => (0, { ...p, tree: tree }),
+    (ok(from), ok(to)) => if frozen(p, from) or frozen(p, to) then (errno(30), p) else if crossing(p, from, to) then (errno(18), p) else if not may(p, vfs.parent(from), 3) or not may(p, vfs.parent(to), 3) then (errno(13), p) else match vfs.rename(p.tree, from, to, 0) {
+      ok(tree) => (0, note({ ...p, tree: tree }, 4, from, to)),
       err(e) => (errno(e), p),
     },
     (err(e), _) => (errno(e), p),
@@ -801,7 +824,7 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
       err(2) => if not creating then (errno(2), p)
         else match place_of(p, m, dirfd, path_at) {
           err(e) => (errno(e), p),
-          ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
+          ok(path) => if frozen(p, path) then (errno(30), p) else if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
             err(e) => (errno(e), p),
             ok(tree) => (fd, set_fd({ ...p, tree: owned(tree, path, p) }, fd, { path: path, at: 0, kind: file_kind(), flags: flags })),
           },
@@ -814,6 +837,7 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
         else if int.band(flags, 16384) != 0 and not dir then (errno(20), p)
         else if dir and (writing or creating) then (errno(21), p)
         else if n.kind == vfs.symlink() then (errno(40), p)
+        else if (writing or int.band(flags, 512) != 0) and frozen(p, path) then (errno(30), p)
         else if not may_node(p, n, int.bor(match int.band(flags, 3) {
           0 => 4,
           1 => 2,
