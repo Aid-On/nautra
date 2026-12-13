@@ -45,7 +45,6 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
       net.allow(value)
       setup(rest, c)
     },
-    "--trust" => setup(rest, { ...c, tree: trusted(c.tree, fs.read_bytes(value)!) }),
     "--" => ok({ ...c, command: list.drop(args, 1) }),
     _ => ok({ ...c, command: args }),
   }
@@ -60,7 +59,9 @@ fn searched(t: vfs.Tree, envs: List[String], program: String) -> String =
   }
 
 effect fn main() -> Unit = {
-  let c = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let pem = if net.enabled() then net.trust() else bytes.new()
+  let c = if bytes.len(pem) > 0 then { ...given, tree: trusted(given.tree, pem) } else given
   match c.command {
     [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {

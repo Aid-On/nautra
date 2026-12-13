@@ -386,6 +386,40 @@ struct Gate {
     scrubs: bool,
 }
 
+pub(super) struct Kept {
+    gate: Arc<Gate>,
+}
+
+impl Kept {
+    pub(super) fn of(outbound: Outbound, scrubs: bool) -> Result<Kept, String> {
+        Ok(Kept { gate: Arc::new(Gate { outbound: Mutex::new(outbound), authority: Arc::new(Authority::new()?), scrubs }) })
+    }
+
+    pub(super) fn pem(&self) -> &str {
+        &self.gate.authority.pem
+    }
+
+    pub(super) fn serve(&self, name: String, port: u16, near: tokio::io::DuplexStream) {
+        tokio::spawn(serve_stream(self.gate.clone(), name, port, near));
+    }
+}
+
+async fn serve_stream(gate: Arc<Gate>, name: String, port: u16, near: tokio::io::DuplexStream) {
+    let (mut from, to) = tokio::io::split(near);
+    let mut first = [0u8; 1];
+    let Ok(1) = from.read(&mut first).await else { return };
+    let secure = first[0] == 0x16;
+    let stream = tokio::io::join(std::io::Cursor::new(vec![first[0]]).chain(from), to);
+    if !secure {
+        return converse(gate, stream, name, port, false).await;
+    }
+    let Ok(config) = gate.authority.server(&name) else { return };
+    let Ok(stream) = tokio_rustls::TlsAcceptor::from(config).accept(stream).await else { return };
+    if stream.get_ref().1.server_name().is_none_or(|asked| same_name(asked, &name)) {
+        converse(gate, stream, name, port, true).await;
+    }
+}
+
 async fn connection(gate: Arc<Gate>, name: String, port: u16, end: End) {
     let End { id, mut fed, held, room, frames } = end;
     let Some(first) = fed.recv().await else { return };

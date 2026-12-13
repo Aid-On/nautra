@@ -24,6 +24,10 @@ fn host_wait(ms: Int) -> Int
 @extern(wasm, "nautra_kernel", "net_close")
 fn host_close(id: Int) -> Int
 
+@extern(rs, "host", "nk_net_trust")
+@extern(wasm, "nautra_kernel", "net_trust")
+fn host_trust(buffer: Bytes) -> Int
+
 var NAMES: List[String] = []
 
 var ANY: Bool = false
@@ -57,6 +61,18 @@ fn lookup(name: String) -> Int = {
 fn name_at(address: Int) -> String = {
   let k = address - first_address() - 1
   if k < 0 then "" else list.get(NAMES, k) ?? ""
+}
+
+fn enabled() -> Bool = ANY or NAMES != []
+
+fn trust() -> Bytes = {
+  let need = host_trust(bytes.new())
+  if need <= 0 then bytes.new()
+  else {
+    let buffer = bytes.zeros(need)
+    let _ = host_trust(buffer)
+    buffer
+  }
 }
 
 fn open(name: String, port: Int) -> Int = host_open(bytes.from_string(name), port)

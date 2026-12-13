@@ -43,3 +43,7 @@ pub fn nk_net_wait(_ms: i64) -> i64 {
 pub fn nk_net_close(_id: i64) -> i64 {
     0
 }
+
+pub fn nk_net_trust(_buffer: &[u8]) -> i64 {
+    0
+}
