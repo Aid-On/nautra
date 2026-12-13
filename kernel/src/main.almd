@@ -80,12 +80,12 @@ effect fn copied_in(t: vfs.Tree, host: String, guest: String) -> vfs.Tree =
   (fs.list_dir(host) ?? []) |> list.fold(t, (acc, name) => {
     let from = host + "/" + name
     let to = if guest == "/" then "/" + name else guest + "/" + name
-    if fs.is_dir(from) then copied_in(vfs.create(acc, to, vfs.directory(), 493, "", 0) ?? acc, from, to)
+    if fs.is_dir(from) then copied_in(vfs.create(acc, to, vfs.directory(), 493, "", 0) ?? acc, from, to)!
     else match fs.read_bytes(from) {
       ok(data) => vfs.add_file(acc, to, data, mode_for(data)),
       err(_) => acc,
     }
-  })
+  })!
 
 effect fn mounted(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = {
   let parts = string.split(spec, ":")
@@ -95,7 +95,7 @@ effect fn mounted(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = {
   let readonly = list.get(parts, 2) == some("ro")
   let cleared = if guest == "/" then t else vfs.remove(t, guest)
   let base = made_dirs(cleared, guest)
-  ok({ ...copied_in(base, host, guest), mounts: base.mounts + [{ guest: guest, host: host, readonly: readonly }] })
+  ok({ ...copied_in(base, host, guest)!, mounts: base.mounts + [{ guest: guest, host: host, readonly: readonly }] })
 }
 
 fn made_dirs(t: vfs.Tree, dir: String) -> vfs.Tree = {
