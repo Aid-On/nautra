@@ -24,7 +24,7 @@ effect fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[Str
         ok(both) => both,
         err(_) => (vfs.contents(tree, node), args),
       }
-      var m = bytes.zeros(bytes.len(m))
+      var m = bytes.zeros(memory)
       let img = kernel.load_program(m, tree, file)
       guard img.problem == "" else err(img.problem)
       let seed16 = random.bytes(16)
@@ -414,7 +414,7 @@ p = { ...p, status: some(11) }
                 ok(ex) => {
                   if lender != 0 then {
                     tasks = given_back(tasks, lender, m)
-                    m = bytes.zeros(memory)
+                    m = bytes.zeros(bytes.len(m))
                     lender = 0
                   } else bytes.copy_from(m, bytes.zeros(bytes.len(m)), 0, 0, bytes.len(m))
                   let img = kernel.load_program(m, p.tree, ex.file)
