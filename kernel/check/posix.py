@@ -26,6 +26,42 @@ def sh(line, **more):
 
 
 @check
+def far_up_in_memory():
+    import platform
+    libc = ctypes.CDLL(None)
+    libc.mmap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    words = [0xad400400, 0x3dc00803, 0x529fffe2, 0x4e032004, 0x4ea41c83, 0x71000442, 0x54ffffa1, 0x3d800024, 0xd65f03c0]
+
+    def looked_up(data):
+        if platform.machine() == "aarch64":
+            code = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
+            code.write(struct.pack(f"<{len(words)}I", *words))
+            out = ctypes.create_string_buffer(16)
+            run = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_char_p)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
+            for _ in range(4):
+                run(data, ctypes.cast(out, ctypes.c_char_p))
+            return out.raw.hex()
+        table, at = data[:32], data[32:]
+        for _ in range(65535):
+            found = bytes(table[x] if x < 32 else 0 for x in at)
+            at = found
+        return found.hex()
+
+    reserved = libc.mmap(None, 940 << 20, 0, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)
+    r, w = os.pipe()
+    for depth in range(3):
+        os.write(w, looked_up(bytes((x * 7 + 3 + depth) % 32 for x in range(48))).encode() + b" ")
+        if depth == 2:
+            os._exit(0)
+        if os.fork() != 0:
+            os.wait()
+            if depth:
+                os._exit(0)
+            return reserved not in (None, 2**64 - 1), os.read(r, 4096)
+
+
+@check
 def children_share_an_offset():
     return sh("(echo a; sh -c 'echo b'; cat /dev/null; echo c) > f; cat f; { read x; cat; } < f")[1]
 
@@ -620,42 +656,6 @@ def a_child_is_its_parents():
         os._exit(3)
     _, status = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(status), os.read(r, 9), named(lambda: os.waitpid(-1, 0))
-
-
-@check
-def far_up_in_memory():
-    import platform
-    libc = ctypes.CDLL(None)
-    libc.mmap.restype = ctypes.c_void_p
-    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
-    words = [0xad400400, 0x3dc00803, 0x529fffe2, 0x4e032004, 0x4ea41c83, 0x71000442, 0x54ffffa1, 0x3d800024, 0xd65f03c0]
-
-    def looked_up(data):
-        if platform.machine() == "aarch64":
-            code = mmap.mmap(-1, 4096, prot=mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC)
-            code.write(struct.pack(f"<{len(words)}I", *words))
-            out = ctypes.create_string_buffer(16)
-            run = ctypes.CFUNCTYPE(None, ctypes.c_char_p, ctypes.c_char_p)(ctypes.addressof(ctypes.c_char.from_buffer(code)))
-            for _ in range(4):
-                run(data, ctypes.cast(out, ctypes.c_char_p))
-            return out.raw.hex()
-        table, at = data[:32], data[32:]
-        for _ in range(65535):
-            found = bytes(table[x] if x < 32 else 0 for x in at)
-            at = found
-        return found.hex()
-
-    reserved = libc.mmap(None, 940 << 20, 0, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0)
-    r, w = os.pipe()
-    for depth in range(3):
-        os.write(w, looked_up(bytes((x * 7 + 3 + depth) % 32 for x in range(48))).encode() + b" ")
-        if depth == 2:
-            os._exit(0)
-        if os.fork() != 0:
-            os.wait()
-            if depth:
-                os._exit(0)
-            return reserved not in (None, 2**64 - 1), os.read(r, 4096)
 
 
 only = sys.argv[1:]
