@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-import argparse, os, pathlib, subprocess, sys, tempfile, time
+import argparse, json, os, pathlib, subprocess, sys, tempfile, time
 
 common = [
     ["sh", "-c", "head -2 /etc/os-release"],
@@ -13,22 +13,24 @@ common = [
 ]
 
 images = {
-    "docker.io/library/alpine:3.22": [],
-    "docker.io/library/busybox:1.37": [["busybox", "--help"]],
-    "docker.io/library/python:3.13-alpine": [["python3", "-c", "import json, sys; print(json.dumps({'v': sys.version_info[:2]}))"]],
-    "docker.io/library/python:3.13-slim": [["python3", "-c", "import sqlite3; print(sqlite3.sqlite_version)"]],
-    "docker.io/library/debian:bookworm-slim": [["sh", "-c", "dpkg -l | wc -l"], ["apt-get", "--version"]],
-    "docker.io/library/ubuntu:24.04": [["sh", "-c", "dpkg -l | wc -l"], ["bash", "-c", "for i in 1 2 3; do echo $i; done"]],
-    "docker.io/library/node:22-alpine": [["node", "-e", "console.log([1, 2, 3].map((x) => x * 2).join(','))"]],
-    "docker.io/library/node:22-slim": [["node", "-e", "console.log(require('os').platform())"]],
-    "docker.io/library/redis:7-alpine": [["redis-server", "--version"]],
-    "docker.io/library/ruby:3.3-alpine": [["ruby", "-e", "puts [1, 2, 3].sum"]],
+    "docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f": [],
+    "docker.io/library/busybox:1.37@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec": [["busybox", "--help"]],
+    "docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d": [["python3", "-c", "import json, sys; print(json.dumps({'v': sys.version_info[:2]}))"]],
+    "docker.io/library/python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7": [["python3", "-c", "import sqlite3; print(sqlite3.sqlite_version)"]],
+    "docker.io/library/debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e": [["sh", "-c", "dpkg -l | wc -l"], ["apt-get", "--version"]],
+    "docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391": [["sh", "-c", "dpkg -l | wc -l"], ["bash", "-c", "for i in 1 2 3; do echo $i; done"]],
+    "docker.io/library/node:22-alpine@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498": [["node", "-e", "console.log([1, 2, 3].map((x) => x * 2).join(','))"]],
+    "docker.io/library/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070": [["node", "-e", "console.log(require('os').platform())"]],
+    "docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe": [["redis-server", "--version"]],
+    "docker.io/library/ruby:3.3-alpine@sha256:0de7723f84a4dbb502c197e3aa48da12f26b5e292e1fe39be84f83d37c9506d8": [["ruby", "-e", "puts [1, 2, 3].sum"]],
 }
 
 parser = argparse.ArgumentParser()
 parser.add_argument("nautra")
 parser.add_argument("--floor", default="")
 parser.add_argument("--only", default="")
+parser.add_argument("--record", default="")
+parser.add_argument("--expected", default="")
 args = parser.parse_args()
 nautra = pathlib.Path(args.nautra).resolve()
 home = pathlib.Path(os.environ.get("COMPAT_HOME") or tempfile.mkdtemp())
@@ -47,6 +49,19 @@ def run(route, image, command):
         return -1, "", "timed out"
 
 
+answers = json.loads(pathlib.Path(args.expected).read_text()) if args.expected else {}
+recorded = {}
+
+
+def reference(image, command):
+    if args.expected:
+        kept = answers.get(image, {}).get(json.dumps(command))
+        return (kept[0], kept[1], "") if kept else (-2, "", "no answer was recorded")
+    got = run("helper", image, command)
+    recorded.setdefault(image, {})[json.dumps(command)] = [got[0], got[1]]
+    return got
+
+
 agree = total = 0
 rows = []
 for image, own in images.items():
@@ -61,7 +76,7 @@ for image, own in images.items():
     for command in cases:
         total += 1
         began = time.time()
-        expected = run("helper", image, command)
+        expected = reference(image, command)
         middle = time.time()
         got = run("kernel", image, command)
         ended = time.time()
@@ -79,6 +94,8 @@ print()
 for image, here, count in rows:
     print(f"{here:3}/{count:<3} {image}")
 print(f"{agree} of {total} agree")
+if args.record:
+    pathlib.Path(args.record).write_text(json.dumps(recorded, indent=1, sort_keys=True) + "\n")
 if args.floor:
     floor = int(pathlib.Path(args.floor).read_text().split()[0])
     if agree < floor:
