@@ -184,6 +184,25 @@ pub fn nt_linux_id(_: &str) -> String {
     linux::linux_id()
 }
 
+static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
+
+pub fn nt_kernel(dir: &str) -> String {
+    let digest: String = ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let made = std::path::Path::new(dir).join(format!("kernel-{digest}.wasm"));
+    if made.is_file() {
+        return made.to_string_lossy().into_owned();
+    }
+    let scratch = std::path::Path::new(dir).join(format!("kernel-{digest}.wasm.tmp-{}", std::process::id()));
+    let written = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&scratch, KERNEL)).and_then(|_| std::fs::rename(&scratch, &made));
+    match written {
+        Ok(()) => made.to_string_lossy().into_owned(),
+        Err(_) => {
+            let _ = std::fs::remove_file(&scratch);
+            String::new()
+        }
+    }
+}
+
 pub fn nt_machine(_: &str) -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }

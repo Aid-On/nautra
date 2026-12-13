@@ -9,8 +9,10 @@ import hex
 import json
 import path
 import process
+import zlib
 import zstd
 import self.engine
+import self.grants
 import self.image
 import self.oci
 import self.parts
@@ -141,6 +143,55 @@ local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: S
   ])
   let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
   guard outcome.exit_code == 0 else err(outcome.error)!
+}
+
+local let LAYERS = "/layers"
+
+local let GUEST_MEMORY = 268435456
+
+local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
+
+effect fn kernel_grants(g: grants.Grants) -> Bool =
+  env.get("NAUTRA_LINUX_RUNNER") != some("helper")
+    and list.is_empty(g.mounts) and list.is_empty(g.net) and list.is_empty(g.secrets) and list.is_empty(g.auths)
+    and list.is_empty(g.only) and list.is_empty(g.listen) and g.publish == "" and not g.warm
+
+fn kernel_starts(launch: Launch) -> Bool =
+  list.contains(["", "root", "0", "0:0"], launch.user) and list.contains(["", "/"], launch.workdir)
+
+local effect fn plain_of(store_dir: String, dir: String, digest: String) -> String = {
+  let name = "${string.strip_prefix(digest, "sha256:") ?? digest}.tar"
+  let made = path.join(dir, name)
+  if fs.is_file(made) then name else {
+    let data = store.read_blob(store_dir, digest)!
+    let scratch = "${made}.tmp-${process.pid()}"
+    let magic = hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data))))
+    if magic == ZSTD_MAGIC then {
+      PLAIN_ROOM = MOST_UNPACKED
+      plain_layer(data, scratch)!
+    } else if string.starts_with(magic, "1f8b") then fs.write_bytes(scratch, zlib.gunzip(data)!)!
+    else fs.write_bytes(scratch, data)!
+    fs.rename(scratch, made)!
+    name
+  }
+}
+
+// A run of an image on nautra's own kernel (ADR-0013): the kernel, a Wasm
+// module, reads the image's layers unpacked once and kept by their digests.
+effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pairs: List[(String, String)], g: grants.Grants) -> Value = {
+  let dir = path.join(disks()!, "plain")
+  fs.mkdir_p(dir)!
+  let names = m.layers |> list.map((layer) => plain_of(store_dir, dir, layer.digest)!)!
+  let kernel = engine.kernel(path.join(disks()!, "kernel"))
+  guard kernel != "" else err("cannot keep nautra's kernel under ${disks()!}")!
+  let guest = if g.memory_bytes > 0 then g.memory_bytes else GUEST_MEMORY
+  let words = (names |> list.flat_map((name) => ["--layer", "${LAYERS}/${name}"]))
+    + ["--memory", int.to_string(int.max(guest / 1048576, 16))]
+    + (env_pairs |> list.flat_map(((name, text)) => ["--env", "${name}=${text}"]))
+    + ["--"] + launch.args
+  let own = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
+  let held = { ...g, mounts: [grants.Mount { host: dir, guest: LAYERS, readonly: true, staged: false }], memory_bytes: 4294967296 - 65536 }
+  engine.request(kernel, ["nautra_kernel"] + words, own, held, [], [])
 }
 
 local let READY = ".ready"

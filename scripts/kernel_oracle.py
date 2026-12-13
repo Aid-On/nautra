@@ -79,7 +79,7 @@ python_cases = [["/usr/local/bin/python3", "-c", line] for line in python_lines]
 
 
 def unkernel(image, home, args):
-    done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home)}, capture_output=True, text=True, timeout=600)
+    done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home), "NAUTRA_LINUX_RUNNER": "helper"}, capture_output=True, text=True, timeout=600)
     return done.returncode, done.stdout
 
 
@@ -97,8 +97,7 @@ def ours(args, parts, extra):
         command += ["--layer", str(part)]
     command += [*extra, "--", *args]
     done = subprocess.run(command, capture_output=True, text=True, timeout=900)
-    said = re.findall(r"^nautra_kernel: exit (\d+)$", done.stderr, re.M)
-    return (int(said[-1]) if said else -1), done.stdout, done.stderr
+    return done.returncode, done.stdout, done.stderr
 
 
 busybox = fetch_busybox()
