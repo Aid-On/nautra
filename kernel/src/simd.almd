@@ -306,7 +306,7 @@ fn vector_misc_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
         1 => if u == 1 then to_unsigned(round_plain(v, mode), size) else to_signed(round_plain(v, mode), size),
         2 => fp_bits(if u == 1 then from_unsigned(raw_lane) else float.from(if double then raw_lane else bits.sx(raw_lane, 32)), double),
         3 => result_bits(round_to(v, mode), double, [raw_lane]),
-        4 => result_bits(float.sqrt(v), double, [raw_lane]),
+        4 => result_bits(math.sqrt(v), double, [raw_lane]),
         _ => if zero_compare(u, opcode, v) then bits.ones(size) else 0,
       }
       put_lane(out, eb, k, r)
