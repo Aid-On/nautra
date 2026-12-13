@@ -239,7 +239,82 @@ fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) == 27 and bits.bit(i, 29) == 1 then vector_fp(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) == 31 and bits.bit(i, 29) == 1 then vector_fp(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 15 and bits.bit(i, 23) == 1 and bits.field(i, 12, 4) == 9 and bits.bit(i, 10) == 0 then fp_by_element(regs, i, flags)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 then vector_misc_fp(regs, i, flags)
   else -1
+
+fn misc_fp_kind(u: Int, a: Int, opcode: Int) -> Int = match (u, a, opcode) {
+  (_, 0, 26) => 1,
+  (_, 0, 27) => 1,
+  (_, 1, 26) => 1,
+  (_, 1, 27) => 1,
+  (_, 0, 28) => 1,
+  (_, 0, 29) => 2,
+  (0, _, 24) => 3,
+  (0, _, 25) => 3,
+  (1, 0, 24) => 3,
+  (1, _, 25) => 3,
+  (1, 1, 31) => 4,
+  (_, 1, 12) => 5,
+  (_, 1, 13) => 5,
+  (0, 1, 14) => 5,
+  _ => 0,
+}
+
+fn misc_fp_mode(u: Int, a: Int, opcode: Int) -> Int = match (u, a, opcode) {
+  (_, 0, 26) => 0,
+  (_, 0, 27) => 2,
+  (_, 1, 26) => 1,
+  (_, 1, 27) => 3,
+  (_, 0, 28) => 4,
+  (0, 0, 24) => 0,
+  (0, 0, 25) => 2,
+  (0, 1, 24) => 1,
+  (0, 1, 25) => 3,
+  (1, 0, 24) => 4,
+  _ => 0,
+}
+
+fn zero_compare(u: Int, opcode: Int, v: Float) -> Bool =
+  if float.is_nan(v) then false
+  else match (u, opcode) {
+    (0, 12) => v > 0.0,
+    (0, 13) => v == 0.0,
+    (0, 14) => v < 0.0,
+    (1, 12) => v >= 0.0,
+    _ => v <= 0.0,
+  }
+
+fn vector_misc_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let u = bits.bit(i, 29)
+  let a = bits.bit(i, 23)
+  let double = bits.bit(i, 22) == 1
+  let eb = if double then 8 else 4
+  let size = eb * 8
+  let opcode = bits.field(i, 12, 5)
+  let n = bits.field(i, 5, 5)
+  let d = bits.field(i, 0, 5)
+  let kind = misc_fp_kind(u, a, opcode)
+  let mode = misc_fp_mode(u, a, opcode)
+  if kind == 0 or (double and q == 0) then -1
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, lanes(eb, q)) {
+      let raw_lane = lane(regs, n, eb, k)
+      let v = fp_lane(regs, n, double, k)
+      let r = match kind {
+        1 => if u == 1 then to_unsigned(round_plain(v, mode), size) else to_signed(round_plain(v, mode), size),
+        2 => fp_bits(if u == 1 then from_unsigned(raw_lane) else float.from(if double then raw_lane else bits.sx(raw_lane, 32)), double),
+        3 => result_bits(round_to(v, mode), double, [raw_lane]),
+        4 => result_bits(float.sqrt(v), double, [raw_lane]),
+        _ => if zero_compare(u, opcode, v) then bits.ones(size) else 0,
+      }
+      put_lane(out, eb, k, r)
+    }
+    set_vec(regs, d, out, q)
+    flags
+  }
+}
 
 fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let ftype = bits.field(i, 22, 2)
