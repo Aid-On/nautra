@@ -52,9 +52,8 @@ fn data_at(r: Reader) -> (Bytes, Reader) = {
   (bytes.slice(after.data, after.at, after.at + n), { ...after, at: after.at + n })
 }
 
-fn memory_at(r: Reader) -> (Bytes, Reader) = {
-  let (size, first) = int_at(r)
-  var m = bytes.zeros(size)
+fn memory_into(mut m: Bytes, r: Reader) -> Reader = {
+  let (_, first) = int_at(r)
   var at = first
   var going = true
   while going {
@@ -67,7 +66,14 @@ fn memory_at(r: Reader) -> (Bytes, Reader) = {
       at = { ...next, at: next.at + page() }
     }
   }
-  (m, at)
+  at
+}
+
+fn memory_at(r: Reader) -> (Bytes, Reader) = {
+  let (size, _) = int_at(r)
+  var m = bytes.zeros(size)
+  let after = memory_into(m, r)
+  (m, after)
 }
 
 fn put_tree(mut b: Bytes, t: vfs.Tree) -> Unit = {

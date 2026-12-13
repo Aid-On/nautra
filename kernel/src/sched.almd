@@ -11,11 +11,13 @@ import random
 
 type Task = { proc: kernel.Proc, mem: Bytes, regs: Bytes, state: Int, code: Int, lender: Int }
 
-type Start = { m: Bytes, regs: Bytes, p: kernel.Proc, tasks: Map[Int, Task], cur: Int, lender: Int, next_pid: Int, next_space: Int }
+type Start = { regs: Bytes, p: kernel.Proc, tasks: Map[Int, Task], cur: Int, lender: Int, next_pid: Int, next_space: Int }
 
-fn kept_mark() -> String = "nautra-kept-1"
+fn kept_mark() -> String = "nautra-kept-2"
 
-effect fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int) -> Result[Start, String] =
+type Fresh = { tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String }
+
+effect fn begun(mut m: Bytes, tree: vfs.Tree, path: String, args: List[String], envs: List[String], uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int) -> Result[Start, String] =
   match vfs.resolve(tree, cwd, path, true) {
     err(e) => err("${path}: not found (${e})"),
     ok(real) => {
@@ -24,7 +26,6 @@ effect fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[Str
         ok(both) => both,
         err(_) => (vfs.contents(tree, node), args),
       }
-      var m = bytes.zeros(memory)
       let img = kernel.load_program(m, tree, file)
       guard img.problem == "" else err(img.problem)
       let seed16 = random.bytes(16)
@@ -34,19 +35,20 @@ effect fn begun(tree: vfs.Tree, path: String, args: List[String], envs: List[Str
       cpu.set_pc(regs, img.entry)
       let start = kernel.page(img.end)
       let p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, caps: if uid == 0 then 1 else 0, cwd: cwd }
-      ok({ m: m, regs: regs, p: p, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
+      ok({ regs: regs, p: p, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
     },
   }
 
-fn kept_state(s: Start) -> Bytes = {
+fn kept_state(s: Start, m: Bytes) -> Bytes = {
   var b = bytes.new()
   keep.put_text(b, kept_mark())
+  keep.put_int(b, bytes.len(m))
   for v in [s.cur, s.lender, s.next_pid, s.next_space] {
     keep.put_int(b, v)
   }
   keep.put_tree(b, s.p.tree)
   keep.put_proc(b, s.p)
-  keep.put_memory(b, s.m)
+  keep.put_memory(b, m)
   keep.put_data(b, s.regs)
   keep.put_int(b, map.len(s.tasks))
   for k in map.keys(s.tasks) {
@@ -62,16 +64,33 @@ fn kept_state(s: Start) -> Bytes = {
   b
 }
 
-fn restored(data: Bytes, base: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
+fn kept_size(data: Bytes) -> Int = {
+  let (_, r0) = keep.text_at(keep.reader(data))
+  let (size, _) = keep.int_at(r0)
+  size
+}
+
+fn kept_tree(data: Bytes, base: vfs.Tree) -> Result[vfs.Tree, String] = {
   let (mark, r0) = keep.text_at(keep.reader(data))
   guard mark == kept_mark() else err("the kept guest is not one this kernel made")
+  let (_, r1) = keep.int_at(r0)
+  let after = { ...r1, at: r1.at + 32 }
+  let (tree, _) = keep.tree_at(after, base)!
+  ok(tree)
+}
+
+fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
+  let (mark, r00) = keep.text_at(keep.reader(data))
+  guard mark == kept_mark() else err("the kept guest is not one this kernel made")
+  let (_, r0) = keep.int_at(r00)
   let (cur, r1) = keep.int_at(r0)
   let (lender, r2) = keep.int_at(r1)
   let (next_pid, r3) = keep.int_at(r2)
   let (next_space, r4) = keep.int_at(r3)
-  let (tree, r5) = keep.tree_at(r4, base)!
+  let (_, r5) = keep.tree_at(r4, base)!
+  let tree = tree_now
   let (p, r6) = keep.proc_at(r5, tree, translating, threshold)
-  let (m, r7) = keep.memory_at(r6)
+  let r7 = keep.memory_into(m, r6)
   let (regs, r8) = keep.data_at(r7)
   let (count, r9) = keep.int_at(r8)
   var at = r9
@@ -87,7 +106,7 @@ fn restored(data: Bytes, base: vfs.Tree, translating: Bool, threshold: Int) -> R
     tasks = map.set(tasks, k, { proc: kernel.drawn_again({ ...proc, files: kernel.unsilenced(proc.files) }), mem: mem, regs: task_regs, state: state, code: code, lender: task_lender })
     at = a7
   }
-  ok({ m: m, regs: regs, p: kernel.drawn_again({ ...p, files: kernel.unsilenced(p.files) }), tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
+  ok({ regs: regs, p: kernel.drawn_again({ ...p, files: kernel.unsilenced(p.files) }), tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
 }
 
 fn waits_for_input(p: kernel.Proc, regs: Bytes) -> Bool = {
@@ -200,28 +219,18 @@ effect fn translating() -> Bool = env.get("NAUTRA_KERNEL_JIT") != some("off")
 effect fn threshold() -> Int = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
 
 effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Int, String] =
-  run_from(begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!), "")
+  run_from({ tree: tree, path: path, args: args, envs: envs, memory: memory, uid: uid, gid: gid, cwd: cwd }, bytes.new(), tree, "")
 
-effect fn restored_start(data: Bytes, base: vfs.Tree) -> Result[Start, String] =
-  restored(data, base, translating()!, threshold()!)
-
-effect fn begun_start(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Start, String] =
-  begun(tree, path, args, envs, memory, uid, gid, cwd, translating()!, threshold()!)
-
-fn with_tree(s: Start, tree: vfs.Tree) -> Start = {
-  ...s,
-  p: { ...s.p, tree: tree },
-  tasks: s.tasks |> map.map((t) => { ...t, proc: { ...t.proc, tree: tree } }),
-}
-
-effect fn run_from(begin: Result[Start, String], keep_to: String) -> Result[Int, String] = {
+effect fn run_from(fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: String) -> Result[Int, String] = {
   let counting = env.get("NAUTRA_KERNEL_STATS") != none
   let translate = translating()!
   let heat = threshold()!
+  let resuming = bytes.len(kept) > 0
+  var m = bytes.zeros(if resuming then kept_size(kept) else fresh.memory)
+  let begin = if resuming then restored(m, kept, fresh.tree, tree_now, translate, heat) else begun(m, fresh.tree, fresh.path, fresh.args, fresh.envs, fresh.uid, fresh.gid, fresh.cwd, translate, heat)
   match begin {
     err(e) => err(e),
     ok(s) => {
-      var m = s.m
       var regs = s.regs
       var p = if keep_to == "" then s.p else { ...s.p, files: kernel.silenced(s.p.files) }
       var tasks = s.tasks
@@ -275,7 +284,7 @@ effect fn run_from(begin: Result[Start, String], keep_to: String) -> Result[Int,
           if why == cpu.system_call() and keep_to != "" and waits_for_input(p, regs) then {
             cpu.set_pc(regs, cpu.pc(regs) - 4)
             cpu.resume(regs)
-            fs.write_bytes(keep_to, kept_state({ m: m, regs: regs, p: p, tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space }))!
+            fs.write_bytes(keep_to, kept_state({ regs: regs, p: p, tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space }, m))!
             result = some(0)
           }
           else if why == cpu.system_call() then {
