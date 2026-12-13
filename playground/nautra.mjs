@@ -1,5 +1,6 @@
 const SUCCESS = 0, BADF = 8, NOENT = 44, INVAL = 28;
 const PAYLOAD = 12;
+const AT_PC = 256, AT_STOP = 280, AT_CACHE = 400, CACHE_SLOTS = 65536;
 const enc = new TextEncoder();
 
 class Exit extends Error {
@@ -62,10 +63,10 @@ function pipe() {
   };
 }
 
-export async function createLinux({ write, layers, args, names = [], connect, kernel = "kernel.wasm", memoryMiB = 64 }) {
+export async function createLinux({ write, layers, args, names = [], env: given = [], connect, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
   const module = await WebAssembly.compileStreaming(fetch(kernel));
   const files = new Map(layers.map((l) => [l.name, l.data]));
-  const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), "--", ...args];
+  const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), ...given.flatMap((e) => ["--env", e]), "--", ...args];
   const open = new Map();
   let nextFd = 4;
   const stdin = pipe();
@@ -190,14 +191,120 @@ export async function createLinux({ write, layers, args, names = [], connect, ke
     }),
   };
 
+  let translating = translate;
+  const jit = {
+    table: new WebAssembly.Table({ element: "anyfunc", initial: 0 }),
+    runs: [],
+    entries: new Map(),
+    heads: new Map(),
+    spans: new Map(),
+    cache: 0,
+    space: 0n,
+    wipe() {
+      if (jit.cache) u8().fill(0, jit.cache, jit.cache + CACHE_SLOTS * 16);
+    },
+    find: (pc) => {
+      const slot = jit.entries.get(`${jit.space}:${pc}`);
+      if (slot === undefined) return -1;
+      if (jit.cache) {
+        const at = jit.cache + (Number((BigInt.asUintN(64, pc) >> 2n) & BigInt(CACHE_SLOTS - 1))) * 16;
+        dv().setBigInt64(at, pc, true);
+        dv().setBigInt64(at + 8, BigInt(slot), true);
+      }
+      return slot;
+    },
+  };
   const nautra_kernel = {
     exit: (code) => {
       throw new Exit(Number(code));
     },
-    load: () => -1n,
-    enter: () => -1n,
-    clear: () => 0n,
-    drop: () => 0n,
+    load: new WebAssembly.Suspending(async (space, m, code, heads, spans) => {
+      if (!translating) return -1n;
+      const longs = (h) => {
+        const { base, len } = block(h);
+        return Array.from({ length: len >> 3 }, (_, k) => dv().getBigInt64(base + k * 8, true));
+      };
+      const { base, len } = block(code);
+      const wasm = u8().slice(base, base + len);
+      const pairs = longs(heads);
+      const triples = longs(spans);
+      let count = 0;
+      for (let k = 1; k < pairs.length; k += 2) count = Math.max(count, Number(pairs[k]) + 1);
+      try {
+        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find } });
+        const first = jit.table.grow(count);
+        for (let k = 0; k < count; k++) {
+          const run = instance.exports[String(k)];
+          if (!run) continue;
+          jit.table.set(first + k, run);
+          jit.runs[first + k] = run;
+          const own = [];
+          for (let t = 0; t + 2 < triples.length; t += 3) if (Number(triples[t]) === k) own.push([triples[t + 1], triples[t + 2]]);
+          jit.spans.set(first + k, own);
+          jit.heads.set(first + k, []);
+        }
+        for (let p = 0; p + 1 < pairs.length; p += 2) {
+          const slot = first + Number(pairs[p + 1]);
+          if (!jit.runs[slot]) continue;
+          jit.entries.set(`${space}:${pairs[p]}`, slot);
+          jit.heads.get(slot).push(`${space}:${pairs[p]}`);
+        }
+        return BigInt(first);
+      } catch (e) {
+        translating = false;
+        return -1n;
+      }
+    }),
+    enter: (space, mem, regs, cache, budget) => {
+      if (!translating) return -1n;
+      const area = block(cache);
+      if (area.len >= CACHE_SLOTS * 16) {
+        if (jit.cache !== area.base || jit.space !== space) {
+          jit.cache = area.base;
+          jit.space = space;
+          jit.wipe();
+        }
+      } else jit.cache = 0;
+      jit.space = space;
+      const g = block(mem);
+      const r = block(regs);
+      if (r.len < 1024) return 0n;
+      dv().setUint32(r.base + AT_CACHE, jit.cache, true);
+      let done = 0n;
+      while (done < budget) {
+        if (dv().getBigInt64(r.base + AT_STOP, true) !== 0n) break;
+        const slot = jit.entries.get(`${space}:${dv().getBigInt64(r.base + AT_PC, true)}`);
+        const run = slot === undefined ? null : jit.runs[slot];
+        if (!run) break;
+        const total = run(g.base, BigInt(g.len), r.base, budget, done);
+        if (total <= done) break;
+        done = total;
+      }
+      return done;
+    },
+    clear: (space, lo, hi) => {
+      if (hi <= lo) return 0n;
+      let gone = 0;
+      for (const [slot, spans] of jit.spans) {
+        if (!spans.some(([a, b]) => a < hi && lo < b)) continue;
+        for (const key of jit.heads.get(slot) ?? []) if (key.startsWith(`${space}:`) && jit.entries.get(key) === slot) jit.entries.delete(key);
+        jit.heads.set(slot, []);
+        gone++;
+      }
+      if (gone) jit.wipe();
+      return BigInt(gone);
+    },
+    drop: (id) => {
+      const slot = Number(id);
+      if (!(slot < jit.runs.length)) return -1n;
+      jit.table.set(slot, null);
+      jit.runs[slot] = null;
+      for (const key of jit.heads.get(slot) ?? []) if (jit.entries.get(key) === slot) jit.entries.delete(key);
+      jit.heads.delete(slot);
+      jit.spans.delete(slot);
+      jit.wipe();
+      return 0n;
+    },
     net_trust: () => 0n,
     net_open: (namePtr, port) => {
       const { base, len } = block(namePtr);
