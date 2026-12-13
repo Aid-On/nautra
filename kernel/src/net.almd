@@ -24,6 +24,22 @@ fn host_wait(ms: Int) -> Int
 @extern(wasm, "nautra_kernel", "net_close")
 fn host_close(id: Int) -> Int
 
+@extern(rs, "host", "nk_net_listen")
+@extern(wasm, "nautra_kernel", "net_listen")
+fn host_listen(port: Int) -> Int
+
+@extern(rs, "host", "nk_net_accept")
+@extern(wasm, "nautra_kernel", "net_accept")
+fn host_accept(id: Int) -> Int
+
+@extern(rs, "host", "nk_net_peer")
+@extern(wasm, "nautra_kernel", "net_peer")
+fn host_peer(id: Int) -> Int
+
+@extern(rs, "host", "nk_net_shut")
+@extern(wasm, "nautra_kernel", "net_shut")
+fn host_shut(id: Int) -> Int
+
 @extern(rs, "host", "nk_net_trust")
 @extern(wasm, "nautra_kernel", "net_trust")
 fn host_trust(buffer: Bytes) -> Int
@@ -86,6 +102,14 @@ fn ready(id: Int) -> Int = host_ready(id)
 fn wait(ms: Int) -> Int = host_wait(ms)
 
 fn close(id: Int) -> Int = host_close(id)
+
+fn listen(port: Int) -> Int = host_listen(port)
+
+fn accept(id: Int) -> Int = host_accept(id)
+
+fn peer(id: Int) -> Int = host_peer(id)
+
+fn shut(id: Int) -> Int = host_shut(id)
 
 fn question_end(q: Bytes, at: Int) -> Int = {
   let n = bits.byte(q, at)

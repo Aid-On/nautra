@@ -1,0 +1,538 @@
+import self.bits
+import self.net
+import self.netlink
+import self.state
+
+type Packet = { from: Bytes, data: Bytes, fds: List[Int], cred: Int }
+
+type Sock = { family: Int, kind: Int, proto: Int, stage: Int, name: Bytes, peer: Bytes, key: String, other: Int, host: Int, door: Int, buf: Bytes, head: Int, ended: Bool, shut: Bool, backlog: List[Int], limit: Int, trouble: Int, options: Map[Int, Int], packets: List[Packet], fds: List[List[Int]], cred: (Int, Int, Int), their: (Int, Int, Int) }
+
+type Got = { count: Int, from: Bytes, fds: List[Int], size: Int }
+
+fn fresh() -> Int = 0
+fn bound() -> Int = 1
+fn listening() -> Int = 2
+fn connected() -> Int = 3
+
+fn window() -> Int = 262144
+
+var SOCKS: Map[Int, Sock] = map.new()
+
+var KEYS: Map[String, Int] = map.new()
+
+var DOORS: List[Int] = []
+
+var PORT: Int = 32768
+
+fn start() -> Unit = {
+  SOCKS = map.new()
+  KEYS = map.new()
+  DOORS = []
+  PORT = 32768
+}
+
+fn nothing() -> Sock = { family: 0, kind: 0, proto: 0, stage: 0, name: bytes.new(), peer: bytes.new(), key: "", other: 0, host: 0, door: 0, buf: bytes.new(), head: 0, ended: false, shut: false, backlog: [], limit: 0, trouble: 0, options: map.new(), packets: [], fds: [], cred: (0, 0, 0), their: (0, 0, 0) }
+
+fn get(id: Int) -> Sock = map.get(SOCKS, id) ?? nothing()
+
+fn put(id: Int, s: Sock) -> Unit = {
+  SOCKS[id] = s
+}
+
+fn all() -> List[Int] = map.keys(SOCKS)
+
+fn busy() -> Bool = DOORS != [] or list.any(map.values(SOCKS), (s) => s.host != 0)
+
+fn object(id: Int) -> Int = state.socket_kind() * 4294967296 + id
+
+fn cred() -> (Int, Int, Int) = (state.pid(), state.us().euid, state.us().egid)
+
+fn made(family: Int, kind: Int, proto: Int) -> Int = {
+  let id = state.new_id()
+  SOCKS[id] = { ...nothing(), family: family, kind: kind, proto: proto, name: blank_name(family), cred: cred() }
+  id
+}
+
+fn paired(family: Int, kind: Int) -> (Int, Int) = {
+  let a = made(family, kind, 0)
+  let b = made(family, kind, 0)
+  SOCKS[a] = { ...get(a), stage: connected(), other: b, their: cred() }
+  SOCKS[b] = { ...get(b), stage: connected(), other: a, their: cred() }
+  (a, b)
+}
+
+fn blank_name(family: Int) -> Bytes = match family {
+  2 => inet(0, 0),
+  10 => inet6(0, 0),
+  16 => netlink_name(),
+  _ => bytes.from_list([1, 0]),
+}
+
+fn netlink_name() -> Bytes = {
+  var b = bytes.zeros(12)
+  bytes.put_u16_le(b, 0, 16)
+  b
+}
+
+fn inet(ip: Int, port: Int) -> Bytes = {
+  var b = bytes.zeros(16)
+  bytes.put_u16_le(b, 0, 2)
+  big(b, 2, port, 2)
+  big(b, 4, ip, 4)
+  b
+}
+
+fn big(mut b: Bytes, at: Int, v: Int, width: Int) -> Unit =
+  for k in 0..<width {
+    bytes.put_u8(b, at + k, int.band(int.bshr(v, (width - 1 - k) * 8), 255))
+  }
+
+fn inet6(ip: Int, port: Int) -> Bytes = {
+  var b = bytes.zeros(28)
+  bytes.put_u16_le(b, 0, 10)
+  big(b, 2, port, 2)
+  if int.bshr(ip, 24) == 127 and ip == 2130706433 then bytes.put_u8(b, 23, 1)
+  else if ip != 0 then {
+    bytes.put_u16_le(b, 18, 65535)
+    big(b, 20, ip, 4)
+  }
+  b
+}
+
+fn port_of(a: Bytes) -> Int = bits.byte(a, 2) * 256 + bits.byte(a, 3)
+
+fn four(a: Bytes, at: Int) -> Int = ((bits.byte(a, at) * 256 + bits.byte(a, at + 1)) * 256 + bits.byte(a, at + 2)) * 256 + bits.byte(a, at + 3)
+
+fn ip_of(a: Bytes) -> Int = match bytes.get_u16_le(a, 0) ?? 0 {
+  2 => four(a, 4),
+  10 => if bits.byte(a, 18) == 255 and bits.byte(a, 19) == 255 then four(a, 20) else if four(a, 8) == 0 and four(a, 12) == 0 and four(a, 16) == 0 and four(a, 20) == 0 then 0 else if four(a, 8) == 0 and four(a, 12) == 0 and four(a, 16) == 0 and four(a, 20) == 1 then 2130706433 else -1,
+  _ => -1,
+}
+
+fn here(ip: Int) -> Bool = ip == 0 or int.bshr(ip, 24) == 127
+
+fn said(family: Int, ip: Int, port: Int) -> Bytes = if family == 10 then inet6(ip, port) else inet(ip, port)
+
+fn letter(s: Sock) -> String = if s.kind == 2 then "d" else "t"
+
+fn free_port(s: Sock) -> Int = {
+  var tries = 0
+  PORT = if PORT >= 60999 then 32768 else PORT + 1
+  while map.contains(KEYS, "${letter(s)}:${PORT}") and tries < 28232 {
+    PORT = if PORT >= 60999 then 32768 else PORT + 1
+    tries = tries + 1
+  }
+  PORT
+}
+
+fn bind(id: Int, address: Bytes, path_key: String) -> Int = {
+  let s = get(id)
+  let family = bytes.get_u16_le(address, 0) ?? 0
+  if s.family == 16 then 0
+  else if s.key != "" then -22
+  else if s.family == 1 then {
+    let key = if path_key != "" then path_key else "a:" + bytes.to_string_lossy(bytes.slice(address, 2, bytes.len(address)))
+    if map.contains(KEYS, key) then -98
+    else {
+      KEYS[key] = id
+      SOCKS[id] = { ...s, key: key, name: address, stage: int.max(s.stage, bound()) }
+      0
+    }
+  }
+  else if family != s.family or bytes.len(address) < (if family == 10 then 28 else 16) then (if family == s.family then -22 else -97)
+  else if not here(ip_of(address)) then -99
+  else {
+    let port = if port_of(address) == 0 then free_port(s) else port_of(address)
+    let key = "${letter(s)}:${port}"
+    if port < 1024 and int.band(state.us().caps, 1) == 0 then -13
+    else if taken(key, id) then -98
+    else {
+      KEYS[key] = id
+      SOCKS[id] = { ...s, key: key, name: said(s.family, ip_of(address), port), stage: int.max(s.stage, bound()) }
+      0
+    }
+  }
+}
+
+fn taken(key: String, id: Int) -> Bool = match map.get(KEYS, key) {
+  none => false,
+  some(other) => not (both_set(get(id), get(other), 15) or (get(other).family == 10 and get(id).family == 2 and map.get(get(other).options, 41 * 65536 + 26) == some(1))),
+}
+
+fn both_set(a: Sock, b: Sock, name: Int) -> Bool = (map.get(a.options, 65536 + name) ?? 0) != 0 and (map.get(b.options, 65536 + name) ?? 0) != 0
+
+fn listen(id: Int, backlog: Int) -> Int = {
+  let s = get(id)
+  if s.kind != 1 and s.kind != 5 then -95
+  else if s.stage == connected() then -22
+  else {
+    if s.key == "" and s.family != 1 then {
+      let _ = bind(id, blank_name(s.family), "")
+    }
+    let now = get(id)
+    if now.key == "" then -22
+    else {
+      let door = if now.door != 0 or s.family == 1 then now.door else {
+        let ip = ip_of(now.name)
+        let opened = if ip == 0 then net.listen(port_of(now.name)) else 0
+        if opened > 0 then opened else 0
+      }
+      SOCKS[id] = { ...now, stage: listening(), limit: int.max(int.min(backlog, 4096), 1), door: door }
+      if door != 0 and not list.contains(DOORS, id) then DOORS = DOORS + [id]
+      0
+    }
+  }
+}
+
+fn let_in() -> Unit =
+  for id in DOORS {
+    var going = true
+    while going {
+      let s = get(id)
+      let conn = if s.door != 0 and list.len(s.backlog) < s.limit then net.accept(s.door) else -11
+      if conn <= 0 then going = false
+      else {
+        let peer = net.peer(conn)
+        let new = made(s.family, 1, 6)
+        SOCKS[new] = { ...get(new), stage: connected(), host: conn, name: said(s.family, 167772687, port_of(s.name)), peer: said(s.family, int.bshr(peer, 16), int.band(peer, 65535)) }
+        SOCKS[id] = { ...get(id), backlog: get(id).backlog + [new] }
+        state.came(object(id))
+      }
+    }
+  }
+
+fn accept(id: Int) -> Int = {
+  let_in()
+  let s = get(id)
+  if s.stage != listening() then -22
+  else match s.backlog {
+    [] => -11,
+    [first, ..rest] => {
+      SOCKS[id] = { ...s, backlog: rest }
+      state.went(object(id))
+      first
+    },
+  }
+}
+
+fn connect(id: Int, address: Bytes, path_key: String) -> Int = {
+  let s = get(id)
+  let family = bytes.get_u16_le(address, 0) ?? 0
+  if s.family == 16 then 0
+  else if s.kind == 2 then {
+    if family == 0 then SOCKS[id] = { ...s, peer: bytes.new(), other: 0, stage: if s.key == "" then fresh() else bound() }
+    else if s.family == 1 then {
+      let key = if path_key != "" then path_key else "a:" + bytes.to_string_lossy(bytes.slice(address, 2, bytes.len(address)))
+      SOCKS[id] = { ...s, peer: address, other: map.get(KEYS, key) ?? 0, stage: connected() }
+    }
+    else {
+      if s.key == "" then {
+        let _ = bind(id, blank_name(s.family), "")
+      }
+      let now = get(id)
+      SOCKS[id] = { ...now, peer: address, name: said(s.family, if here(ip_of(address)) then 2130706433 else 167772687, port_of(now.name)), stage: connected() }
+    }
+    if s.family == 1 and family != 0 and get(id).other == 0 then -111 else 0
+  }
+  else if s.stage == connected() then -106
+  else if s.stage == listening() then -22
+  else if s.family != 1 and family != s.family then -97
+  else {
+    let ip = ip_of(address)
+    let inside = s.family == 1 or here(ip) or ip == 167772687
+    if inside then {
+      let key = if s.family == 1 then (if path_key != "" then path_key else "a:" + bytes.to_string_lossy(bytes.slice(address, 2, bytes.len(address)))) else "t:${port_of(address)}"
+      let there = map.get(KEYS, key) ?? 0
+      let server = get(there)
+      if there == 0 or server.stage != listening() or server.kind != s.kind then -111
+      else if list.len(server.backlog) > server.limit then -11
+      else {
+        if s.key == "" and s.family != 1 then SOCKS[id] = { ...s, name: said(s.family, 2130706433, free_port(s)) }
+        let now = get(id)
+        let new = made(server.family, server.kind, server.proto)
+        SOCKS[new] = { ...get(new), stage: connected(), other: id, name: if s.family == 1 then server.name else said(server.family, 2130706433, port_of(address)), peer: if s.family == 1 then now.name else said(server.family, 2130706433, port_of(now.name)), cred: server.cred, their: cred() }
+        SOCKS[id] = { ...now, stage: connected(), other: new, peer: address, their: server.cred }
+        SOCKS[there] = { ...get(there), backlog: get(there).backlog + [new] }
+        state.came(object(there))
+        state.went(object(id))
+        0
+      }
+    }
+    else if ip < 0 then -101
+    else {
+      let name = net.name_at(ip)
+      if name == "" then -101
+      else {
+        let conn = net.open(name, port_of(address))
+        if conn < 0 then conn
+        else {
+          SOCKS[id] = { ...s, stage: connected(), host: conn, peer: address, name: said(s.family, 167772687, if s.key == "" then free_port(s) else port_of(s.name)) }
+          0
+        }
+      }
+    }
+  }
+}
+
+fn stream(s: Sock) -> Bool = s.kind == 1 or s.kind == 5
+
+fn waiting(s: Sock) -> Int = bytes.len(s.buf) - s.head
+
+fn send(id: Int, m: Bytes, at: Int, count: Int, dest: Bytes, path_key: String, fds: List[Int]) -> Int = {
+  let s = get(id)
+  if s.family == 16 then {
+    let answered = netlink.answer(bytes.slice(m, at, at + count))
+    if bytes.len(answered) > 0 then arrived(id, { from: netlink_name(), data: answered, fds: [], cred: 0 })
+    count
+  }
+  else if s.trouble != 0 then {
+    SOCKS[id] = { ...s, trouble: 0 }
+    0 - s.trouble
+  }
+  else if s.shut then -32
+  else if s.kind == 2 then datagram(id, s, bytes.slice(m, at, at + count), dest, path_key, fds)
+  else if s.stage != connected() then (if s.stage == fresh() and s.other == 0 and s.host == 0 and bytes.len(s.peer) > 0 then -32 else -107)
+  else if s.host != 0 then {
+    let n = net.send(s.host, m, at, count)
+    if n == -11 then state.rearm(object(id), false)
+    n
+  }
+  else {
+    let o = get(s.other)
+    if s.other == 0 or o.kind == 0 then -32
+    else if o.ended then -32
+    else if s.kind == 5 then {
+      if list.len(o.packets) >= 256 then -11
+      else {
+        arrived(s.other, { from: bytes.new(), data: bytes.slice(m, at, at + count), fds: fds, cred: 0 })
+        count
+      }
+    }
+    else {
+      let room = window() - waiting(o)
+      if room <= 0 then -11
+      else {
+        let n = int.min(room, count)
+        var kept = if o.head > 0 then bytes.slice(o.buf, o.head, bytes.len(o.buf)) else o.buf
+        SOCKS[s.other] = { ...o, buf: bytes.new(), head: 0, fds: if fds == [] then o.fds else o.fds + [fds] }
+        bytes.append_bytes(kept, bytes.slice(m, at, at + n))
+        SOCKS[s.other] = { ...get(s.other), buf: kept }
+        state.came(object(s.other))
+        n
+      }
+    }
+  }
+}
+
+fn arrived(id: Int, p: Packet) -> Unit = {
+  let s = get(id)
+  SOCKS[id] = { ...s, packets: s.packets + [p] }
+  state.came(object(id))
+}
+
+fn datagram(id: Int, s: Sock, data: Bytes, dest: Bytes, path_key: String, fds: List[Int]) -> Int = {
+  let to = if bytes.len(dest) > 0 then dest else s.peer
+  if s.other != 0 and bytes.len(dest) == 0 then {
+    let o = get(s.other)
+    if o.kind == 0 then -111
+    else if list.len(o.packets) >= 256 then -11
+    else {
+      arrived(s.other, { from: s.name, data: data, fds: fds, cred: 0 })
+      bytes.len(data)
+    }
+  }
+  else if bytes.len(to) == 0 then -89
+  else if s.family == 1 then {
+    let key = if path_key != "" then path_key else "a:" + bytes.to_string_lossy(bytes.slice(to, 2, bytes.len(to)))
+    match map.get(KEYS, key) {
+      none => -111,
+      some(there) => if list.len(get(there).packets) >= 256 then -11 else {
+        arrived(there, { from: s.name, data: data, fds: fds, cred: 0 })
+        bytes.len(data)
+      },
+    }
+  }
+  else {
+    if s.key == "" then {
+      let _ = bind(id, blank_name(s.family), "")
+    }
+    let now = get(id)
+    let near = map.get(KEYS, "d:${port_of(to)}") ?? 0
+    if here(ip_of(to)) and near != 0 then {
+      let o = get(near)
+      if list.len(o.packets) < 1024 then arrived(near, { from: said(o.family, 2130706433, port_of(now.name)), data: data, fds: [], cred: 0 })
+      bytes.len(data)
+    }
+    else if port_of(to) == 53 then {
+      let answered = net.answer(data)
+      if bytes.len(answered) > 0 then arrived(id, { from: to, data: answered, fds: [], cred: 0 })
+      bytes.len(data)
+    }
+    else if here(ip_of(to)) then {
+      if s.stage == connected() then SOCKS[id] = { ...get(id), trouble: 111 }
+      bytes.len(data)
+    }
+    else -101
+  }
+}
+
+fn nothing_got(n: Int) -> Got = { count: n, from: bytes.new(), fds: [], size: 0 }
+
+fn recv(id: Int, mut m: Bytes, at: Int, count: Int, peek: Bool) -> Got = {
+  let s = get(id)
+  if s.trouble != 0 then {
+    SOCKS[id] = { ...s, trouble: 0 }
+    nothing_got(0 - s.trouble)
+  }
+  else if s.kind != 1 then match s.packets {
+    [] => if s.kind == 5 and (s.ended or s.other == 0) then nothing_got(0) else nothing_got(-11),
+    [first, ..rest] => {
+      let n = int.min(count, bytes.len(first.data))
+      bytes.copy_from(m, first.data, at, 0, n)
+      if not peek then {
+        SOCKS[id] = { ...s, packets: rest }
+        if s.other != 0 then state.went(object(s.other))
+      }
+      { count: n, from: first.from, fds: if peek then [] else first.fds, size: bytes.len(first.data) }
+    },
+  }
+  else if s.host != 0 then {
+    let kept = waiting(s)
+    if kept > 0 then from_buffer(id, m, at, count, peek)
+    else {
+      let n = net.recv(s.host, m, at, count, false)
+      if n == -11 then state.rearm(object(id), true)
+      if peek and n > 0 then SOCKS[id] = { ...s, buf: bytes.slice(m, at, at + n), head: 0 }
+      nothing_got(n)
+    }
+  }
+  else if s.stage != connected() then nothing_got(-107)
+  else if waiting(s) > 0 then from_buffer(id, m, at, count, peek)
+  else if s.ended or s.other == 0 then nothing_got(0)
+  else nothing_got(-11)
+}
+
+fn from_buffer(id: Int, mut m: Bytes, at: Int, count: Int, peek: Bool) -> Got = {
+  let s = get(id)
+  let n = int.min(count, waiting(s))
+  bytes.copy_from(m, s.buf, at, s.head, n)
+  let fds = if peek then [] else list.get(s.fds, 0) ?? []
+  if not peek then {
+    let empty = s.head + n >= bytes.len(s.buf)
+    SOCKS[id] = { ...s, buf: if empty then bytes.new() else s.buf, head: if empty then 0 else s.head + n, fds: list.drop(s.fds, 1) }
+    if s.other != 0 then state.went(object(s.other))
+  }
+  { count: n, from: bytes.new(), fds: fds, size: n }
+}
+
+fn shutdown(id: Int, how: Int) -> Int = {
+  let s = get(id)
+  if s.stage != connected() then -107
+  else {
+    if how != 1 then SOCKS[id] = { ...get(id), ended: true }
+    if how != 0 then {
+      SOCKS[id] = { ...get(id), shut: true }
+      if s.host != 0 then {
+        let _ = net.shut(s.host)
+      }
+      if s.other != 0 then {
+        SOCKS[s.other] = { ...get(s.other), ended: true }
+        state.came(object(s.other))
+      }
+    }
+    state.came(object(id))
+    0
+  }
+}
+
+fn close(id: Int) -> List[Int] = {
+  let s = get(id)
+  if s.key != "" and map.get(KEYS, s.key) == some(id) then KEYS = map.remove(KEYS, s.key)
+  if s.host != 0 then {
+    let _ = net.close(s.host)
+  }
+  if s.door != 0 then {
+    let _ = net.close(s.door)
+    DOORS = DOORS |> list.filter((d) => d != id)
+  }
+  if s.other != 0 and get(s.other).other == id then {
+    let o = get(s.other)
+    SOCKS[s.other] = { ...o, ended: true, other: 0, trouble: if s.kind == 1 and s.family != 1 and waiting(s) > 0 then 104 else o.trouble }
+    state.came(object(s.other))
+    state.went(object(s.other))
+  }
+  let carried = (s.fds |> list.flat_map((f) => f)) + (s.packets |> list.flat_map((p) => p.fds))
+  let rest = s.backlog |> list.flat_map((b) => close(b))
+  SOCKS = map.remove(SOCKS, id)
+  state.unstir(object(id))
+  carried + rest
+}
+
+fn ready(id: Int) -> Int = {
+  let s = get(id)
+  if s.stage == listening() then {
+    let_in()
+    if get(id).backlog != [] then 1 else 0
+  }
+  else if s.kind != 1 then {
+    let readable = if s.packets != [] or s.ended or s.trouble != 0 then 1 else 0
+    let full = s.other != 0 and list.len(get(s.other).packets) >= 256
+    int.bor(readable, if full then 0 else 4)
+  }
+  else if s.host != 0 then int.bor(net.ready(s.host), if waiting(s) > 0 then 1 else 0)
+  else if s.stage != connected() then 20
+  else {
+    let gone = s.other == 0
+    let readable = if waiting(s) > 0 or s.ended or gone then 1 else 0
+    let writable = if gone or s.shut or waiting(get(s.other)) < window() then 4 else 0
+    let hung = if (s.ended or gone) and (s.shut or gone) then 16 else 0
+    let half = if s.ended or gone then 8192 else 0
+    let wrong = if s.trouble != 0 then 8 else 0
+    int.bor(int.bor(int.bor(readable, writable), int.bor(hung, half)), wrong)
+  }
+}
+
+fn queued(id: Int) -> Int = {
+  let s = get(id)
+  if s.kind != 1 then (match s.packets {
+    [first, ..] => bytes.len(first.data),
+    [] => 0,
+  })
+  else if waiting(s) > 0 then waiting(s)
+  else if s.host != 0 and int.band(net.ready(s.host), 1) != 0 then 1
+  else 0
+}
+
+fn set_option(id: Int, level: Int, name: Int, value: Int) -> Int = {
+  let s = get(id)
+  SOCKS[id] = { ...s, options: map.set(s.options, level * 65536 + name, value) }
+  0
+}
+
+fn option(id: Int, level: Int, name: Int) -> List[Int] = {
+  let s = get(id)
+  let kept = map.get(s.options, level * 65536 + name)
+  if level == 1 then match name {
+    3 => [s.kind],
+    4 => {
+      SOCKS[id] = { ...s, trouble: 0 }
+      [s.trouble]
+    },
+    7 => [kept ?? 212992],
+    8 => [kept ?? 212992],
+    13 => [0, 0],
+    17 => {
+      let (p, u, g) = s.their
+      [p, u, g]
+    },
+    20 => [0, 0, 0, 0],
+    21 => [0, 0, 0, 0],
+    30 => [if s.stage == listening() then 1 else 0],
+    38 => [if s.family == 1 then 0 else if s.kind == 1 then 6 else 17],
+    39 => [s.family],
+    _ => [kept ?? 0],
+  }
+  else if level == 6 and name == 2 then [kept ?? 1460]
+  else if level == 6 and name == 11 then [if s.stage == connected() then 1 else 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  else [kept ?? 0]
+}

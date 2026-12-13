@@ -1,0 +1,615 @@
+# SPDX-License-Identifier: Apache-2.0
+import asyncio, ctypes, errno, fcntl, mmap, multiprocessing, os, pathlib, pwd, queue, resource, select, signal, socket, stat, struct, subprocess, sys, tempfile, threading, time
+
+checks = []
+
+
+def check(work):
+    checks.append(work)
+    return work
+
+
+def named(work):
+    try:
+        return work()
+    except OSError as error:
+        return errno.errorcode.get(error.errno, str(error))
+
+
+def near(seconds, wanted, late=2.0):
+    return "on time" if wanted * 0.9 <= seconds < wanted + late else f"{seconds:.2f} s instead of {wanted}"
+
+
+def sh(line, **more):
+    done = subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=60, **more)
+    return done.returncode, done.stdout, done.stderr
+
+
+@check
+def children_share_an_offset():
+    return sh("(echo a; sh -c 'echo b'; cat /dev/null; echo c) > f; cat f; { read x; cat; } < f")[1]
+
+
+@check
+def duplicates_share_an_offset():
+    fd = os.open("d", os.O_RDWR | os.O_CREAT)
+    other = os.dup(fd)
+    os.write(fd, b"one")
+    os.write(other, b"two")
+    pid = os.fork()
+    if pid == 0:
+        os.write(fd, b"three")
+        os._exit(0)
+    os.waitpid(pid, 0)
+    os.write(other, b"four")
+    return open("d").read(), os.lseek(fd, 0, 1)
+
+
+@check
+def appending():
+    a = os.open("ap", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
+    b = os.open("ap", os.O_WRONLY | os.O_APPEND)
+    for k in range(3):
+        os.write(a, b"a")
+        os.write(b, b"b")
+    return open("ap").read()
+
+
+@check
+def a_sleep_holds_up_no_other_thread():
+    seen = []
+    begun = time.monotonic()
+    group = [threading.Thread(target=lambda: (time.sleep(0.5), seen.append(1))) for _ in range(8)]
+    [t.start() for t in group]
+    [t.join() for t in group]
+    return len(seen), near(time.monotonic() - begun, 0.5)
+
+
+@check
+def a_sleep_holds_up_no_other_process():
+    begun = time.monotonic()
+    group = [subprocess.Popen(["sleep", "1"]) for _ in range(4)]
+    codes = [p.wait() for p in group]
+    return codes, near(time.monotonic() - begun, 1)
+
+
+@check
+def waits_that_end():
+    begun = time.monotonic()
+    event = threading.Event()
+    lock = threading.Lock()
+    lock.acquire()
+    said = [event.wait(0.3), lock.acquire(timeout=0.3)]
+    try:
+        queue.Queue().get(timeout=0.3)
+    except queue.Empty:
+        said.append("empty")
+    return said, near(time.monotonic() - begun, 0.9)
+
+
+@check
+def a_condition_is_passed_on():
+    turn = [0]
+    ready = threading.Condition()
+    order = []
+
+    def play(me):
+        for _ in range(20):
+            with ready:
+                ready.wait_for(lambda: turn[0] % 3 == me)
+                order.append(me)
+                turn[0] += 1
+                ready.notify_all()
+
+    group = [threading.Thread(target=play, args=(k,)) for k in range(3)]
+    [t.start() for t in group]
+    [t.join() for t in group]
+    return order == [0, 1, 2] * 20
+
+
+@check
+def selecting():
+    r, w = os.pipe()
+    begun = time.monotonic()
+    first = select.select([r], [w], [], 0.2)
+    second = select.select([r], [], [], 0.2)
+    os.write(w, b"x")
+    third = select.select([r], [], [], 5)
+    poller = select.poll()
+    poller.register(r, select.POLLIN)
+    return len(first[1]), second, len(third[0]), len(poller.poll(1000)), near(time.monotonic() - begun, 0.2)
+
+
+@check
+def edge_triggered():
+    a, b = socket.socketpair()
+    watch = select.epoll()
+    watch.register(a.fileno(), select.EPOLLIN | select.EPOLLET)
+    b.send(b"xx")
+    said = [len(watch.poll(0.1)), len(watch.poll(0.1))]
+    b.send(b"y")
+    said.append(len(watch.poll(0.1)))
+    watch.modify(a.fileno(), select.EPOLLIN | select.EPOLLONESHOT)
+    return said + [len(watch.poll(0.1)), len(watch.poll(0.1))]
+
+
+@check
+def another_user_and_back():
+    os.setegid(1000)
+    os.seteuid(1000)
+    away = os.geteuid(), os.getegid(), os.getuid()
+    os.seteuid(0)
+    os.setegid(0)
+    back = os.geteuid(), os.getegid()
+    os.setresuid(-1, 5, 0)
+    return away, back, os.getresuid()
+
+
+@check
+def given_away_for_good():
+    os.setgid(33)
+    os.setuid(33)
+    return os.getresuid(), named(lambda: os.setuid(0))
+
+
+@check
+def files_and_their_owners():
+    pathlib.Path("o").write_text("x")
+    os.chown("o", 33, 34)
+    os.chmod("o", 0o640)
+    os.utime("o", (1000, 2000))
+    s = os.stat("o")
+    os.truncate("o", 10)
+    return s.st_uid, s.st_gid, oct(s.st_mode), s.st_atime, s.st_mtime, os.path.getsize("o"), open("o", "rb").read()
+
+
+@check
+def links():
+    pathlib.Path("l").write_text("x")
+    os.link("l", "l2")
+    os.symlink("l", "s")
+    pathlib.Path("l2").write_text("changed")
+    said = open("l").read(), os.stat("l").st_nlink, os.readlink("s"), os.stat("l").st_ino == os.stat("l2").st_ino
+    os.unlink("l")
+    return said, open("l2").read(), os.path.exists("s"), os.stat("l2").st_nlink
+
+
+@check
+def an_open_file_outlives_its_name():
+    f = open("gone", "w+")
+    f.write("still here")
+    f.flush()
+    os.unlink("gone")
+    pathlib.Path("gone").write_text("another")
+    f.seek(0)
+    return f.read(), open("gone").read(), os.fstat(f.fileno()).st_nlink
+
+
+@check
+def renamed_while_open():
+    f = open("was", "w")
+    f.write("one")
+    f.flush()
+    os.rename("was", "is")
+    f.write("two")
+    f.close()
+    return open("is").read(), os.path.exists("was")
+
+
+@check
+def at_a_place():
+    fd = os.open("pos", os.O_RDWR | os.O_CREAT)
+    os.pwrite(fd, b"tail", 10)
+    os.write(fd, b"head")
+    return os.pread(fd, 20, 0), os.lseek(fd, 0, 1), os.lseek(fd, -2, 2), os.preadv(fd, [bytearray(4)], 10), named(lambda: os.posix_fallocate(fd, 0, 100)), os.fstat(fd).st_size
+
+
+@check
+def refused():
+    os.mkdir("dir")
+    pathlib.Path("dir/in").write_text("")
+    return [named(w) for w in [lambda: os.rmdir("dir"), lambda: os.mkdir("dir"), lambda: os.open("none", 0), lambda: os.open("dir", os.O_WRONLY), lambda: os.open("dir/in", os.O_CREAT | os.O_EXCL), lambda: os.read(99, 1), lambda: os.unlink("dir"), lambda: os.rename("dir", "dir/in2"), lambda: os.listdir("dir/in"), lambda: os.open("dir/in/x", 0), lambda: os.readlink("dir"), lambda: os.write(os.open("dir/in", 0), b"x"), lambda: os.open("x" * 300, os.O_CREAT), lambda: os.lseek(os.pipe()[0], 0, 0)]]
+
+
+@check
+def locks():
+    f = open("lock", "w")
+    g = open("lock", "w")
+    fcntl.flock(f, fcntl.LOCK_EX)
+    held = named(lambda: fcntl.flock(g, fcntl.LOCK_EX | fcntl.LOCK_NB))
+    fcntl.flock(f, fcntl.LOCK_UN)
+    free = named(lambda: fcntl.flock(g, fcntl.LOCK_EX | fcntl.LOCK_NB))
+    fcntl.lockf(f, fcntl.LOCK_EX)
+    pid = os.fork()
+    if pid == 0:
+        os._exit(7 if named(lambda: fcntl.lockf(g, fcntl.LOCK_EX | fcntl.LOCK_NB)) in ("EAGAIN", "EACCES") else 8)
+    return held, free, os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+@check
+def many_names():
+    os.mkdir("many")
+    for k in range(700):
+        pathlib.Path(f"many/{k}").write_text(str(k))
+    names = sorted(os.listdir("many"), key=int)
+    for k in range(0, 700, 2):
+        os.unlink(f"many/{k}")
+    return len(names), names[-1], len(os.listdir("many")), sum(int(open(f"many/{k}").read()) for k in range(1, 700, 2))
+
+
+@check
+def mapped_files():
+    pathlib.Path("map").write_bytes(b"a" * 8192)
+    with open("map", "r+b") as f:
+        m = mmap.mmap(f.fileno(), 8192)
+        m[0:4] = b"MMAP"
+        m[5000:5003] = b"two"
+        m.flush()
+        seen = open("map", "rb").read()
+        m.close()
+    return seen[:6], seen[4999:5004]
+
+
+@check
+def memory_shared_with_a_child():
+    m = mmap.mmap(-1, 8192)
+    pid = os.fork()
+    if pid == 0:
+        m[0:5] = b"child"
+        os._exit(0)
+    os.waitpid(pid, 0)
+    return m[0:5]
+
+
+@check
+def a_pool_of_processes():
+    with multiprocessing.get_context("fork").Pool(3) as pool:
+        return pool.map(abs, range(-5, 5))
+
+
+@check
+def a_queue_between_processes():
+    context = multiprocessing.get_context("fork")
+    q = context.Queue()
+    group = [context.Process(target=q.put, args=(k * k,)) for k in range(4)]
+    [p.start() for p in group]
+    got = sorted(q.get(timeout=20) for _ in group)
+    [p.join() for p in group]
+    return got, [p.exitcode for p in group]
+
+
+@check
+def much_through_a_pipe():
+    done = subprocess.run(["sh", "-c", "cat | wc -c; head -c 300000 /dev/zero | tr '\\0' x"], input=b"y" * 1000000, capture_output=True)
+    return done.stdout[:8], len(done.stdout), done.returncode
+
+
+@check
+def signals():
+    got = []
+    signal.signal(signal.SIGUSR1, lambda *a: got.append("usr1"))
+    signal.signal(signal.SIGALRM, lambda *a: got.append("alarm"))
+    os.kill(os.getpid(), signal.SIGUSR1)
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+    begun = time.monotonic()
+    time.sleep(0.6)
+    slept = near(time.monotonic() - begun, 0.6)
+    child = subprocess.Popen(["sleep", "30"])
+    child.terminate()
+    stopped = child.wait()
+    signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR2])
+    os.kill(os.getpid(), signal.SIGUSR2)
+    waited = signal.sigtimedwait([signal.SIGUSR2], 1).si_signo
+    nothing = signal.sigtimedwait([signal.SIGUSR2], 0.2)
+    return got, slept, stopped, waited, nothing
+
+
+@check
+def a_timer_ends_a_busy_loop():
+    def stop(*_):
+        raise TimeoutError
+    signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 0.3)
+    begun = time.monotonic()
+    try:
+        while True:
+            pass
+    except TimeoutError:
+        return near(time.monotonic() - begun, 0.3)
+
+
+@check
+def stopped_and_continued():
+    child = subprocess.Popen(["sh", "-c", "kill -STOP $$; echo on"], stdout=subprocess.PIPE)
+    _, status = os.waitpid(child.pid, os.WUNTRACED)
+    said = os.WIFSTOPPED(status), os.WSTOPSIG(status)
+    os.kill(child.pid, signal.SIGCONT)
+    return said, child.stdout.read(), child.wait()
+
+
+@check
+def a_group_is_signalled():
+    child = subprocess.Popen(["sh", "-c", "sleep 30 & sleep 30; echo no"], start_new_session=True)
+    time.sleep(0.3)
+    os.killpg(child.pid, signal.SIGKILL)
+    return child.wait()
+
+
+@check
+def faults():
+    said = []
+    for code in ["import ctypes; ctypes.string_at(8)", "import os; os.abort()", "import os,signal; os.kill(os.getpid(), signal.SIGTERM)"]:
+        said.append(subprocess.run([sys.executable, "-c", code], capture_output=True).returncode)
+    found = subprocess.run([sys.executable, "-X", "faulthandler", "-c", "import ctypes; ctypes.string_at(8)"], capture_output=True, text=True).stderr.split("\n")[0]
+    return said, found
+
+
+def talk(family, address, wait=0.0):
+    server = socket.socket(family, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(address)
+    server.listen(5)
+    said = []
+
+    def serve():
+        for _ in range(3):
+            peer, _ = server.accept()
+            with peer:
+                got = b""
+                while chunk := peer.recv(70000):
+                    got += chunk
+                peer.sendall(got.upper())
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    for k in range(3):
+        c = socket.socket(family, socket.SOCK_STREAM)
+        c.connect(server.getsockname())
+        c.sendall(b"hello" * (k * 30000 + 1))
+        c.shutdown(socket.SHUT_WR)
+        back = b""
+        while chunk := c.recv(70000):
+            back += chunk
+        said.append((len(back), back[:5]))
+        c.close()
+    thread.join()
+    server.close()
+    return said
+
+
+@check
+def a_server_on_loopback():
+    return talk(socket.AF_INET, ("127.0.0.1", 0))
+
+
+@check
+def a_server_on_loopback_six():
+    return talk(socket.AF_INET6, ("::1", 0))
+
+
+@check
+def a_server_at_a_path():
+    return talk(socket.AF_UNIX, "sock"), stat.S_ISSOCK(os.stat("sock").st_mode), talk(socket.AF_UNIX, "\0abstract")
+
+
+@check
+def between_processes_on_loopback():
+    server = socket.create_server(("127.0.0.1", 0))
+    port = server.getsockname()[1]
+    child = subprocess.Popen([sys.executable, "-c", f"import socket; s = socket.create_connection(('localhost', {port})); s.sendall(b'from a child'); print(s.recv(100).decode(), s.getpeername()[0])"], stdout=subprocess.PIPE, text=True)
+    peer, where = server.accept()
+    got = peer.recv(100)
+    peer.sendall(b"answered")
+    return got, where[0], child.communicate()[0], named(lambda: socket.create_connection(("127.0.0.1", 1), 2))
+
+
+@check
+def datagrams():
+    a = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    b = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    a.bind(("127.0.0.1", 0))
+    b.sendto(b"one", a.getsockname())
+    b.sendto(b"second", a.getsockname())
+    said = a.recvfrom(10)[0], a.recvfrom(10)[0]
+    c, d = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    c.send(b"x")
+    c.send(b"yy")
+    return said, d.recv(10), d.recv(10)
+
+
+@check
+def a_descriptor_is_passed():
+    a, b = socket.socketpair()
+    pathlib.Path("passed").write_text("through")
+    f = open("passed")
+    socket.send_fds(a, [b"fd"], [f.fileno()])
+    _, fds, _, _ = socket.recv_fds(b, 10, 1)
+    return os.read(fds[0], 20)
+
+
+@check
+def an_event_loop():
+    async def main():
+        async def serve(r, w):
+            w.write((await r.readline()).upper())
+            await w.drain()
+            w.close()
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+
+        async def ask(k):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            w.write(f"q{k}\n".encode())
+            said = await r.read()
+            w.close()
+            return said
+        answers = await asyncio.gather(*[ask(k) for k in range(10)])
+        child = await asyncio.create_subprocess_exec("echo", "child", stdout=subprocess.PIPE)
+        out, _ = await child.communicate()
+        begun = time.monotonic()
+        await asyncio.gather(*[asyncio.sleep(0.3) for _ in range(5)])
+        return answers, out, near(time.monotonic() - begun, 0.3), await asyncio.to_thread(sum, [1, 2])
+    return asyncio.run(main())
+
+
+@check
+def what_proc_says():
+    me = open("/proc/self/status").read()
+    return ("Pid:\t%d\n" % os.getpid()) in me, "VmRSS" in me, len(open("/proc/self/maps").read()) > 100, os.readlink("/proc/self/exe") == os.path.realpath(sys.executable), open("/proc/self/cmdline").read().split("\0")[0] != "", sorted(os.listdir("/proc/self/fd"))[:3], "MemTotal" in open("/proc/meminfo").read(), open("/proc/self/stat").read().split()[0] == str(os.getpid()), str(os.getpid()) in os.listdir("/proc"), "processor" in open("/proc/cpuinfo").read(), len(open("/proc/self/mountinfo").read()) > 0, int(open("/proc/sys/kernel/pid_max").read()) > 0
+
+
+@check
+def through_proc_and_dev():
+    pathlib.Path("via").write_text("via fd")
+    f = open("via")
+    with open("/dev/null", "w") as n:
+        n.write("x")
+    return open(f"/proc/self/fd/{f.fileno()}").read(), open(f"/dev/fd/{f.fileno()}").read(), sh("echo to stderr > /dev/stderr"), sh("echo in | cat /dev/stdin")[1], os.path.exists("/dev/shm"), len(open("/dev/urandom", "rb").read(8)), stat.S_ISCHR(os.stat("/dev/null").st_mode)
+
+
+@check
+def limits_and_usage():
+    resource.setrlimit(resource.RLIMIT_NOFILE, (100, resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
+    fds = []
+    said = named(lambda: [fds.append(os.open("/dev/null", 0)) for _ in range(200)])
+    [os.close(fd) for fd in fds]
+    used = resource.getrusage(resource.RUSAGE_SELF)
+    return said, len(fds) > 80, resource.getrlimit(resource.RLIMIT_NOFILE)[0], used.ru_maxrss > 0, time.process_time() > 0, os.sysconf("SC_PAGE_SIZE"), os.cpu_count() >= 1
+
+
+@check
+def more_than_a_thousand_open():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (4096, hard))
+    fds = [os.open("/dev/null", 0) for _ in range(1500)]
+    return len(set(fds))
+
+
+@check
+def copying():
+    pathlib.Path("from").write_bytes(b"0123456789" * 1000)
+    a = os.open("from", 0)
+    b = os.open("to", os.O_RDWR | os.O_CREAT)
+    sent = os.sendfile(b, a, 5, 100)
+    copied = named(lambda: os.copy_file_range(a, b, 50, 0))
+    return sent, copied, os.path.getsize("to"), pathlib.Path("to").read_bytes()[:10]
+
+
+@check
+def watched():
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(0o4000)
+    os.mkdir("w")
+    number = libc.inotify_add_watch(fd, b"w", 0x100 | 0x200 | 0x8)
+    pathlib.Path("w/new").write_text("x")
+    os.unlink("w/new")
+    raw = os.read(fd, 4096)
+    masks = []
+    while raw:
+        _, mask, _, size = struct.unpack_from("iIII", raw)
+        masks.append((mask, raw[16:16 + size].split(b"\0")[0]))
+        raw = raw[16 + size:]
+    return number, masks
+
+
+@check
+def timers_as_descriptors():
+    fd = os.timerfd_create(time.CLOCK_MONOTONIC)
+    os.timerfd_settime(fd, initial=0.2, interval=0.1)
+    begun = time.monotonic()
+    first = struct.unpack("Q", os.read(fd, 8))[0]
+    time.sleep(0.35)
+    later = struct.unpack("Q", os.read(fd, 8))[0]
+    return first, later in (3, 4), near(time.monotonic() - begun, 0.55)
+
+
+@check
+def a_terminal_is_asked_for():
+    return os.isatty(0), named(lambda: os.ttyname(0)), named(lambda: os.get_terminal_size(1))
+
+
+@check
+def a_pseudo_terminal():
+    import pty
+    a, b = pty.openpty()
+    os.write(a, b"typed\n")
+    got = os.read(b, 100)
+    os.write(b, b"shown\n")
+    return os.isatty(b), got, os.read(a, 100)
+
+
+@check
+def where_it_is():
+    os.makedirs("x/y")
+    os.chdir("x/y")
+    here = os.getcwd().endswith("x/y")
+    fd = os.open("..", os.O_RDONLY | os.O_DIRECTORY)
+    pathlib.Path("../beside").write_text("b")
+    f = os.open("beside", 0, dir_fd=fd)
+    os.fchdir(fd)
+    return here, os.read(f, 9), os.getcwd().endswith("/x"), sorted(os.listdir(fd)), os.access("beside", os.R_OK), oct(os.umask(0o27)), oct(os.umask(0))
+
+
+@check
+def deep_recursion_and_big_arguments():
+    n = subprocess.run(["sh", "-c", "echo ${#1}", "x", "a" * 100000], capture_output=True, text=True).stdout
+    return n, len(subprocess.run(["env"], env={"BIG": "b" * 50000}, capture_output=True, text=True).stdout)
+
+
+@check
+def a_script_and_what_is_not_one():
+    pathlib.Path("s.py").write_text("#!/usr/bin/env python3\nimport sys\nprint(sys.argv[1:])\n")
+    os.chmod("s.py", 0o755)
+    pathlib.Path("no").write_text("x")
+    return subprocess.run(["./s.py", "a b"], capture_output=True, text=True).stdout, named(lambda: subprocess.run(["./no"])), named(lambda: subprocess.run(["./none"])), sh("./no; echo $?; nothing; echo $?")[1]
+
+
+@check
+def a_child_is_its_parents():
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        if os.fork() == 0:
+            time.sleep(0.3)
+            os.write(w, b"init" if os.getppid() != pid else b"other")
+            os._exit(0)
+        os._exit(3)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), os.read(r, 9), named(lambda: os.waitpid(-1, 0))
+
+
+only = sys.argv[1:]
+for work in checks:
+    if only and work.__name__ not in only:
+        continue
+    r, w = os.pipe()
+    sys.stdout.flush()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        os.setpgid(0, 0)
+        os.chdir(tempfile.mkdtemp())
+        try:
+            said = repr(work())
+        except BaseException as error:
+            said = f"! {type(error).__name__}: {error}"
+        os.write(w, said.encode()[:60000])
+        os._exit(0)
+    os.close(w)
+    said = b""
+    until = time.monotonic() + 90
+    while True:
+        waiting = select.poll()
+        waiting.register(r, select.POLLIN)
+        if not waiting.poll(max(0, (until - time.monotonic()) * 1000)):
+            said += b" ! still running after 90 s"
+            os.kill(pid, signal.SIGKILL)
+            break
+        chunk = os.read(r, 65536)
+        if not chunk:
+            break
+        said += chunk
+    os.close(r)
+    _, status = os.waitpid(pid, 0)
+    end = "" if status == 0 or said else f" ! ended with {status}"
+    print(f"{work.__name__}: {said.decode()}{end}", flush=True)

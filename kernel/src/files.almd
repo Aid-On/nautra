@@ -1,0 +1,498 @@
+import self.nodes
+import self.procfs
+import self.pty
+import self.socks
+import self.state
+import self.user
+import self.vfs
+import io
+import random
+
+fn pipe_room() -> Int = 65536
+
+fn ends(v: state.Desc) -> Int = int.band(v.flags, 3)
+
+fn reads(v: state.Desc) -> Bool = ends(v) != 1
+
+fn writes(v: state.Desc) -> Bool = ends(v) != 0
+
+fn opened(v: state.Desc) -> Int = {
+  if v.kind == state.file_kind() or v.kind == state.dir_kind() or v.kind == state.path_kind() then nodes.hold(v.ino)
+  if v.kind == state.pipe_kind() then {
+    let p = state.pipe(v.id)
+    state.put_pipe(v.id, { ...p, readers: p.readers + (if reads(v) then 1 else 0), writers: p.writers + (if writes(v) then 1 else 0) })
+    state.came(state.object(v))
+    state.went(state.object(v))
+  }
+  if v.kind == state.master_kind() then pty.put(v.id, { ...pty.get(v.id), masters: pty.get(v.id).masters + 1 })
+  if v.kind == state.slave_kind() then pty.put(v.id, { ...pty.get(v.id), slaves: pty.get(v.id).slaves + 1 })
+  state.opened(v)
+}
+
+fn added(v: state.Desc, closing: Bool) -> Int = {
+  let fd = state.free_fd(0)
+  if fd < 0 then fd
+  else {
+    state.install(fd, opened(v), closing)
+    fd
+  }
+}
+
+effect fn let_go(d: Int) -> Unit = {
+  let v = state.desc(d)
+  if v.holders > 1 then state.put_desc(d, { ...v, holders: v.holders - 1 })
+  else {
+    state.drop_desc(d)
+    state.stir()
+    if v.kind == state.file_kind() then {
+      if writes(v) then vfs.saved(v.dir, vfs.base(v.name), v.ino)!
+      let had = state.flocks(v.ino)
+      if list.any(had, (l) => l.owner == d) then state.put_flocks(v.ino, list.filter(had, (l) => l.owner != d))
+      if state.all_notices() != [] then nodes.told(v.dir, vfs.base(v.name), if writes(v) then 8 else 16, 0)
+      nodes.release(v.ino)
+    }
+    else if v.kind == state.dir_kind() or v.kind == state.path_kind() then nodes.release(v.ino)
+    else if v.kind == state.pipe_kind() then {
+      let p = state.pipe(v.id)
+      let left = { ...p, readers: p.readers - (if reads(v) then 1 else 0), writers: p.writers - (if writes(v) then 1 else 0) }
+      if left.readers <= 0 and left.writers <= 0 then {
+        state.drop_pipe(v.id)
+        state.unstir(state.object(v))
+        if v.ino != 0 then {
+          nodes.put(v.ino, { ...nodes.get(v.ino), rdev: 0 })
+          nodes.release(v.ino)
+        }
+      } else {
+        state.put_pipe(v.id, left)
+        state.came(state.object(v))
+        state.went(state.object(v))
+        if v.ino != 0 then nodes.release(v.ino)
+      }
+    }
+    else if v.kind == state.socket_kind() then {
+      for carried in socks.close(v.id) {
+        let_go(carried)!
+      }
+    }
+    else if v.kind == state.master_kind() then {
+      let p = pty.get(v.id)
+      pty.put(v.id, { ...p, masters: p.masters - 1 })
+      if p.masters <= 1 then {
+        if p.group != 0 then for q in state.all_procs() {
+          if state.proc(q).pgid == p.group then state.raise_at(q, 1, { code: 128, pid: 0, uid: 0, value: 0 })
+        }
+        let pts = vfs.at("/dev/pts")
+        if pts != 0 and nodes.child(pts, int.to_string(v.id)) != 0 then nodes.discard(nodes.detach(pts, int.to_string(v.id)))
+        if p.slaves <= 0 then pty.drop(v.id)
+        state.came(pty.slave(v.id))
+      }
+    }
+    else if v.kind == state.slave_kind() then {
+      let p = pty.get(v.id)
+      pty.put(v.id, { ...p, slaves: p.slaves - 1, group: if p.slaves <= 1 and p.group == 0 then -1 else p.group })
+      if p.slaves <= 1 and p.masters <= 0 then pty.drop(v.id)
+      state.came(pty.master(v.id))
+    }
+    else if v.id != 0 then {
+      if v.kind == state.notice_kind() then nodes.watch(0 - list.len(state.notices(v.id)))
+      state.forget_object(v.id)
+      state.unstir(state.object(v))
+    }
+  }
+}
+
+effect fn close_at(p: Int, fd: Int) -> Unit = {
+  let d = state.slot_of(p, fd) / 2
+  let v = state.desc(d)
+  state.clear_slot(p, fd)
+  if v.kind == state.file_kind() and list.any(state.ranges(v.ino), (l) => l.owner == p) then state.put_ranges(v.ino, state.ranges(v.ino) |> list.filter((l) => l.owner != p))
+  let_go(d)!
+}
+
+effect fn close_all(p: Int) -> Unit =
+  for fd in state.fds_of(p) {
+    close_at(p, fd)!
+  }
+
+fn share_all(from: Int, to: Int) -> Unit =
+  for fd in state.fds_of(from) {
+    let slot = state.slot_of(from, fd)
+    let v = state.desc(slot / 2)
+    state.put_desc(slot / 2, { ...v, holders: v.holders + 1 })
+    state.set_slot(to, fd, slot / 2, slot % 2 == 1)
+  }
+
+fn moved(d: Int, at: Int) -> Unit = state.put_desc(d, { ...state.desc(d), at: at })
+
+effect fn read_some(d: Int, mut m: Bytes, buf: Int, count: Int, at: Int) -> Int = {
+  let v = state.desc(d)
+  if v.kind < 0 or v.kind == state.path_kind() then -9
+  else if not user.fits(m, buf, count) then -14
+  else if v.kind == state.file_kind() then {
+    if not reads(v) then -9
+    else {
+      let from = if at >= 0 then at else v.at
+      let n = nodes.fill(m, v.ino, from, buf, count)
+      if at < 0 and n > 0 then moved(d, from + n)
+      n
+    }
+  }
+  else if v.kind == state.dir_kind() then -21
+  else if v.kind == state.text_kind() then {
+    let from = if at >= 0 then at else v.at
+    let n = int.max(int.min(count, bytes.len(v.text) - from), 0)
+    bytes.copy_from(m, v.text, buf, from, n)
+    if at < 0 then moved(d, from + n)
+    n
+  }
+  else if v.kind == state.stdin_kind() then {
+    let got = match io.stdin() {
+      ok(h) => io.read(h, count) ?? bytes.new(),
+      err(_) => bytes.new(),
+    }
+    bytes.copy_from(m, got, buf, 0, bytes.len(got))
+    bytes.len(got)
+  }
+  else if v.kind == state.stdout_kind() or v.kind == state.stderr_kind() then -9
+  else if v.kind == state.null_kind() then 0
+  else if v.kind == state.zero_kind() or v.kind == state.full_kind() then {
+    bytes.copy_from(m, bytes.zeros(count), buf, 0, count)
+    count
+  }
+  else if v.kind == state.random_kind() then {
+    let n = int.min(count, 33554431)
+    bytes.copy_from(m, random.bytes(n), buf, 0, n)
+    n
+  }
+  else if v.kind == state.pipe_kind() then (if reads(v) then pipe_read(v, m, buf, count) else -9)
+  else if v.kind == state.socket_kind() then socks.recv(v.id, m, buf, count, false).count
+  else if v.kind == state.event_kind() then event_read(v, m, buf, count)
+  else if v.kind == state.timer_kind() then timer_read(v, m, buf, count)
+  else if v.kind == state.notice_kind() then notice_read(v, m, buf, count)
+  else if v.kind == state.signal_kind() then signal_read(v, m, buf, count)
+  else if v.kind == state.master_kind() then pty.read_master(v.id, m, buf, count)
+  else if v.kind == state.slave_kind() then pty.read_slave(v.id, m, buf, count)
+  else -22
+}
+
+fn pipe_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
+  let p = state.pipe(v.id)
+  let had = bytes.len(p.data)
+  if count == 0 then 0
+  else if had == 0 then (if p.writers <= 0 then 0 else -11)
+  else {
+    let n = int.min(count, had)
+    bytes.copy_from(m, p.data, buf, 0, n)
+    state.put_pipe(v.id, { ...p, data: if n == had then bytes.new() else bytes.slice(p.data, n, had) })
+    state.went(state.object(v))
+    n
+  }
+}
+
+fn event_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
+  let had = state.counted(v.id)
+  if count < 8 then -22
+  else if had == 0 then -11
+  else {
+    let single = int.band(v.flags, 1048576) != 0
+    bytes.put_i64_le(m, buf, if single then 1 else had)
+    state.put_count(v.id, if single then had - 1 else 0)
+    state.went(state.object(v))
+    8
+  }
+}
+
+fn timer_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
+  ticked(v.id)
+  let t = state.timer(v.id)
+  if count < 8 then -22
+  else if t.late == 0 then -11
+  else {
+    bytes.put_i64_le(m, buf, t.late)
+    state.put_timer(v.id, { ...t, late: 0 })
+    8
+  }
+}
+
+fn ticked(id: Int) -> Unit = {
+  let t = state.timer(id)
+  let at = state.mono()
+  if t.next != 0 and t.next <= at then {
+    let more = if t.every > 0 then 1 + (at - t.next) / t.every else 1
+    state.put_timer(id, { ...t, late: t.late + more, next: if t.every > 0 then t.next + more * t.every else 0 })
+    state.came(state.timer_kind() * 4294967296 + id)
+  }
+}
+
+fn notice_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
+  let waiting = state.queue(v.id)
+  if waiting == [] then -11
+  else {
+    var at = 0
+    var left = waiting
+    var full = false
+    while left != [] and not full {
+      let one = list.get(left, 0) ?? bytes.new()
+      if at + bytes.len(one) > count then full = true
+      else {
+        bytes.copy_from(m, one, buf + at, 0, bytes.len(one))
+        at = at + bytes.len(one)
+        left = list.drop(left, 1)
+      }
+    }
+    state.put_queue(v.id, left)
+    if at == 0 then -22 else at
+  }
+}
+
+fn signal_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
+  let wanted = state.counted(v.id)
+  let t = state.me()
+  let p = state.us()
+  let from_thread = int.band(t.pending, wanted)
+  let from_proc = int.band(p.pending, wanted)
+  if count < 128 then -22
+  else if from_thread == 0 and from_proc == 0 then -11
+  else {
+    let sig = int.count_trailing_zeros(if from_thread != 0 then from_thread else from_proc) + 1
+    let what = state.info(if from_thread != 0 then t.tid else p.pid, sig)
+    if from_thread != 0 then state.put_thread({ ...t, pending: int.band(t.pending, int.bnot(state.sig_bit(sig))) })
+    else state.put_proc({ ...p, pending: int.band(p.pending, int.bnot(state.sig_bit(sig))) })
+    bytes.copy_from(m, bytes.zeros(128), buf, 0, 128)
+    bytes.put_u32_le(m, buf, sig)
+    bytes.put_u32_le(m, buf + 8, int.band(what.code, 4294967295))
+    bytes.put_u32_le(m, buf + 12, what.pid)
+    bytes.put_u32_le(m, buf + 16, what.uid)
+    bytes.put_u32_le(m, buf + 40, int.band(what.value, 4294967295))
+    128
+  }
+}
+
+fn noticed() -> Unit = {
+  let said = nodes.changes()
+  if said != [] then for id in state.all_notices() {
+    var q = state.queue(id)
+    let before = list.len(q)
+    for c in said {
+      let ino = nodes.child(c.dir, c.name)
+      for w in state.notices(id) {
+        let kind = int.band(c.mask, 1073741823)
+        if int.band(w.mask, kind) != 0 and (w.ino == c.dir or (w.ino == ino and int.band(kind, 960) == 0)) then {
+          let name = if w.ino == c.dir then bytes.from_string(c.name) else bytes.new()
+          let len = if bytes.len(name) == 0 then 0 else (bytes.len(name) + 16) / 16 * 16
+          var b = bytes.zeros(16 + len)
+          bytes.put_u32_le(b, 0, w.number)
+          bytes.put_u32_le(b, 4, c.mask)
+          bytes.put_u32_le(b, 8, c.cookie)
+          bytes.put_u32_le(b, 12, len)
+          bytes.copy_from(b, name, 16, 0, bytes.len(name))
+          if list.last(q) != some(b) then q = q + [b]
+        }
+      }
+    }
+    if list.len(q) != before then {
+      state.put_queue(id, q)
+      state.came(state.notice_kind() * 4294967296 + id)
+    }
+  }
+}
+
+effect fn write_some(d: Int, src: Bytes, from: Int, count: Int, at: Int) -> Int = {
+  let v = state.desc(d)
+  if v.kind < 0 or v.kind == state.path_kind() then -9
+  else if v.kind == state.file_kind() then {
+    if not writes(v) then -9
+    else if count == 0 then 0
+    else {
+      let to = if at >= 0 then at else if int.band(v.flags, state.append()) != 0 then nodes.get(v.ino).size else v.at
+      if to + count > 68719476736 then -27
+      else {
+        nodes.write(v.ino, to, src, from, count, state.now())
+        if at < 0 then moved(d, to + count)
+        if state.all_notices() != [] then nodes.told(v.dir, vfs.base(v.name), 2, 0)
+        count
+      }
+    }
+  }
+  else if v.kind == state.stdout_kind() then {
+    match io.stdout() {
+      ok(h) => io.write(h, bytes.slice(src, from, from + count)) ?? (),
+      err(_) => (),
+    }
+    count
+  }
+  else if v.kind == state.stderr_kind() then {
+    match io.stderr() {
+      ok(h) => io.write(h, bytes.slice(src, from, from + count)) ?? (),
+      err(_) => (),
+    }
+    count
+  }
+  else if v.kind == state.null_kind() or v.kind == state.zero_kind() or v.kind == state.random_kind() or v.kind == state.text_kind() then (if writes(v) then count else -9)
+  else if v.kind == state.full_kind() then -28
+  else if v.kind == state.pipe_kind() then (if writes(v) then pipe_write(v, src, from, count) else -9)
+  else if v.kind == state.socket_kind() then socks.send(v.id, src, from, count, bytes.new(), "", [])
+  else if v.kind == state.event_kind() then {
+    if count < 8 then -22
+    else {
+      state.put_count(v.id, state.counted(v.id) + (bytes.get_i64_le(src, from) ?? 0))
+      state.came(state.object(v))
+      8
+    }
+  }
+  else if v.kind == state.master_kind() then pty.type_in(v.id, bytes.slice(src, from, from + count))
+  else if v.kind == state.slave_kind() then pty.print(v.id, bytes.slice(src, from, from + count))
+  else -22
+}
+
+fn pipe_write(v: state.Desc, src: Bytes, from: Int, count: Int) -> Int = {
+  let p = state.pipe(v.id)
+  let had = bytes.len(p.data)
+  let left = pipe_room() - had
+  if p.readers <= 0 then -32
+  else if count == 0 then 0
+  else if left <= 0 or (count <= 4096 and left < count) then -11
+  else {
+    let n = int.min(count, left)
+    var data = p.data
+    state.put_pipe(v.id, { ...p, data: bytes.new() })
+    bytes.append_bytes(data, bytes.slice(src, from, from + n))
+    state.put_pipe(v.id, { ...p, data: data })
+    state.came(state.object(v))
+    n
+  }
+}
+
+fn readiness(d: Int) -> Int = {
+  let v = state.desc(d)
+  if v.kind < 0 then 32
+  else if v.kind == state.pipe_kind() then {
+    let p = state.pipe(v.id)
+    let input = if not reads(v) then 0 else int.bor(if bytes.len(p.data) > 0 then 65 else 0, if p.writers <= 0 then 16 else 0)
+    let output = if not writes(v) then 0 else int.bor(if bytes.len(p.data) + 4096 <= pipe_room() then 260 else 0, if p.readers <= 0 then 8 else 0)
+    int.bor(input, output)
+  }
+  else if v.kind == state.socket_kind() then {
+    let r = socks.ready(v.id)
+    int.bor(r, int.bor(if int.band(r, 1) != 0 then 64 else 0, if int.band(r, 4) != 0 then 256 else 0))
+  }
+  else if v.kind == state.event_kind() then (if state.counted(v.id) > 0 then 5 else 4)
+  else if v.kind == state.timer_kind() then {
+    ticked(v.id)
+    if state.timer(v.id).late > 0 then 1 else 0
+  }
+  else if v.kind == state.notice_kind() then (if state.queue(v.id) != [] then 1 else 0)
+  else if v.kind == state.signal_kind() then (if int.band(int.bor(state.me().pending, state.us().pending), state.counted(v.id)) != 0 then 1 else 0)
+  else if v.kind == state.epoll_kind() then (if list.any(map.values(state.watches(v.id)), (w) => seen(w) != 0) then 1 else 0)
+  else if v.kind == state.master_kind() then pty.ready(v.id, true)
+  else if v.kind == state.slave_kind() then pty.ready(v.id, false)
+  else if v.kind == state.stdout_kind() or v.kind == state.stderr_kind() then 260
+  else 325
+}
+
+fn seen(w: state.Watch) -> Int =
+  if w.off then 0
+  else {
+    let r = int.band(readiness(w.desc), int.bor(int.band(w.events, 536870911), 24))
+    if r == 0 or int.band(w.events, 2147483648) == 0 then r
+    else {
+      let (came, went) = state.stirred(state.object(state.desc(w.desc)))
+      let input = if came != w.came then int.band(r, int.bnot(260)) else 0
+      let output = if went != w.went then int.band(r, 260) else 0
+      int.bor(input, output)
+    }
+  }
+
+fn epoll_collect(id: Int, most: Int) -> List[(Int, Int)] = {
+  var all = state.watches(id)
+  var found: List[(Int, Int)] = []
+  var changed = false
+  for k in map.keys(all) {
+    if list.len(found) < most then match map.get(all, k) {
+      none => (),
+      some(w) => if state.desc(w.desc).kind < 0 then {
+        all = map.remove(all, k)
+        changed = true
+      } else {
+        let r = seen(w)
+        if r != 0 then {
+          found = found + [(r, w.data)]
+          if int.band(w.events, 3221225472) != 0 then {
+            let (came, went) = state.stirred(state.object(state.desc(w.desc)))
+            all = map.set(all, k, { ...w, came: if int.band(r, int.bnot(260)) != 0 then came else w.came, went: if int.band(r, 260) != 0 then went else w.went, off: int.band(w.events, 1073741824) != 0 })
+            changed = true
+          }
+        }
+      },
+    }
+  }
+  if changed then state.put_watches(id, all)
+  found
+}
+
+fn device(v: state.Desc) -> Int = {
+  if v.kind == state.null_kind() then 259
+  else if v.kind == state.zero_kind() then 261
+  else if v.kind == state.full_kind() then 263
+  else if v.kind == state.random_kind() then 265
+  else if v.kind == state.slave_kind() then 136 * 256 + v.id
+  else 1282
+}
+
+fn node_of(d: Int) -> (Int, nodes.Node) = {
+  let v = state.desc(d)
+  if v.kind == state.file_kind() or v.kind == state.dir_kind() or v.kind == state.path_kind() then (v.ino, vfs.node(v.ino))
+  else if v.kind == state.text_kind() then (v.ino, vfs.node(v.ino))
+  else if v.kind == state.pipe_kind() then (if v.ino != 0 then (v.ino, nodes.get(v.ino)) else (1000000 + v.id, { ...nodes.blank(nodes.fifo(), 384), nlink: 1 }))
+  else if v.kind == state.socket_kind() then (1000000 + v.id, { ...nodes.blank(nodes.socket(), 511), nlink: 1 })
+  else if list.contains([state.event_kind(), state.epoll_kind(), state.timer_kind(), state.notice_kind(), state.signal_kind()], v.kind) then (2, { ...nodes.blank(0, 384), nlink: 1 })
+  else (100 + v.kind, { ...nodes.blank(nodes.character(), 432), nlink: 1, rdev: device(v) })
+}
+
+fn blocks(n: nodes.Node) -> Int =
+  if n.kind == nodes.directory() then 8 else if n.kind == nodes.symlink() then (if string.len(n.link) < 60 then 0 else 8) else (n.size + 4095) / 4096 * 8
+
+fn size_of(n: nodes.Node) -> Int = if n.kind == nodes.directory() then 4096 else if n.kind == nodes.symlink() then string.len(n.link) else n.size
+
+fn big_device(r: Int) -> Int = r
+
+fn stat_bytes(ino: Int, n: nodes.Node) -> Bytes = {
+  var b = bytes.zeros(128)
+  bytes.put_i64_le(b, 0, if procfs.is(ino) then 22 else 2049)
+  bytes.put_i64_le(b, 8, ino)
+  bytes.put_u32_le(b, 16, n.kind + n.mode)
+  bytes.put_u32_le(b, 20, n.nlink)
+  bytes.put_u32_le(b, 24, n.uid)
+  bytes.put_u32_le(b, 28, n.gid)
+  bytes.put_i64_le(b, 32, n.rdev)
+  bytes.put_i64_le(b, 48, size_of(n))
+  bytes.put_i32_le(b, 56, 4096)
+  bytes.put_i64_le(b, 64, blocks(n))
+  for (k, t) in list.enumerate([n.atime, n.mtime, n.ctime]) {
+    bytes.put_i64_le(b, 72 + k * 16, t / 1000000000)
+    bytes.put_i64_le(b, 80 + k * 16, t % 1000000000)
+  }
+  b
+}
+
+fn statx_bytes(ino: Int, n: nodes.Node) -> Bytes = {
+  var b = bytes.zeros(256)
+  bytes.put_u32_le(b, 0, 6143)
+  bytes.put_u32_le(b, 4, 4096)
+  bytes.put_u32_le(b, 16, n.nlink)
+  bytes.put_u32_le(b, 20, n.uid)
+  bytes.put_u32_le(b, 24, n.gid)
+  bytes.put_u16_le(b, 28, n.kind + n.mode)
+  bytes.put_i64_le(b, 32, ino)
+  bytes.put_i64_le(b, 40, size_of(n))
+  bytes.put_i64_le(b, 48, blocks(n))
+  for (k, t) in list.enumerate([n.atime, n.ctime, n.ctime, n.mtime]) {
+    bytes.put_i64_le(b, 64 + k * 16, t / 1000000000)
+    bytes.put_u32_le(b, 72 + k * 16, t % 1000000000)
+  }
+  bytes.put_u32_le(b, 128, n.rdev / 256)
+  bytes.put_u32_le(b, 132, n.rdev % 256)
+  bytes.put_u32_le(b, 136, 8)
+  bytes.put_u32_le(b, 140, 1)
+  b
+}

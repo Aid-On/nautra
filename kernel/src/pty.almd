@@ -1,0 +1,185 @@
+import self.state
+import self.user
+
+type Pty = { typed: Bytes, line: Bytes, shown: Bytes, modes: Bytes, size: Bytes, masters: Int, slaves: Int, seen: Bool, group: Int }
+
+var PTYS: Map[Int, Pty] = map.new()
+
+var LAST: Int = -1
+
+fn start() -> Unit = {
+  PTYS = map.new()
+  LAST = -1
+}
+
+fn modes() -> Bytes = {
+  var b = bytes.zeros(36)
+  bytes.put_u32_le(b, 0, 1280)
+  bytes.put_u32_le(b, 4, 5)
+  bytes.put_u32_le(b, 8, 191)
+  bytes.put_u32_le(b, 12, 35387)
+  for (k, c) in list.enumerate([3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22]) {
+    bytes.put_u8(b, 17 + k, c)
+  }
+  b
+}
+
+fn get(n: Int) -> Pty = map.get(PTYS, n) ?? { typed: bytes.new(), line: bytes.new(), shown: bytes.new(), modes: modes(), size: bytes.zeros(8), masters: 0, slaves: 0, seen: false, group: 0 }
+
+fn put(n: Int, p: Pty) -> Unit = {
+  PTYS[n] = p
+}
+
+fn made() -> Int = {
+  LAST = LAST + 1
+  PTYS[LAST] = get(LAST)
+  LAST
+}
+
+fn drop(n: Int) -> Unit = {
+  PTYS = map.remove(PTYS, n)
+}
+
+fn flag(p: Pty, at: Int, bit: Int) -> Bool = int.band(bytes.get_u32_le(p.modes, at) ?? 0, bit) != 0
+
+fn master(n: Int) -> Int = state.master_kind() * 4294967296 + n
+
+fn slave(n: Int) -> Int = state.slave_kind() * 4294967296 + n
+
+fn one(c: Int) -> Bytes = bytes.from_list([c])
+
+fn shown_as(p: Pty, b: Bytes) -> Bytes = {
+  var out = bytes.new()
+  for c in bytes.to_list(b) {
+    if c == 10 and flag(p, 4, 1) and flag(p, 4, 4) then {
+      bytes.push(out, 13)
+      bytes.push(out, 10)
+    } else bytes.push(out, c)
+  }
+  out
+}
+
+fn type_in(n: Int, b: Bytes) -> Int = {
+  var p = get(n)
+  for raw in bytes.to_list(b) {
+    let c = if raw == 13 and flag(p, 0, 256) then 10 else raw
+    let cc = (k: Int) => bytes.get_u8(p.modes, 17 + k) ?? 0
+    let sig = if not flag(p, 12, 1) then 0 else if c == cc(0) then 2 else if c == cc(1) then 3 else if c == cc(10) then 20 else 0
+    let echo = flag(p, 12, 8)
+    if sig != 0 then {
+      for q in state.all_procs() {
+        if state.proc(q).pgid == p.group then state.raise_at(q, sig, { code: 128, pid: 0, uid: 0, value: 0 })
+      }
+      p = { ...p, line: bytes.new(), shown: if echo then p.shown + bytes.from_list([94, c + 64]) else p.shown }
+    }
+    else if not flag(p, 12, 2) then p = { ...p, typed: p.typed + one(c), shown: if echo then p.shown + shown_as(p, one(c)) else p.shown }
+    else if c == cc(2) then {
+      let len = bytes.len(p.line)
+      if len > 0 then p = { ...p, line: bytes.slice(p.line, 0, len - 1), shown: if echo then p.shown + bytes.from_list([8, 32, 8]) else p.shown }
+    }
+    else if c == cc(3) then p = { ...p, line: bytes.new() }
+    else if c == cc(4) then p = { ...p, typed: p.typed + p.line, line: bytes.new(), seen: bytes.len(p.line) == 0 }
+    else {
+      let line = p.line + one(c)
+      p = { ...p, line: if c == 10 then bytes.new() else line, typed: if c == 10 then p.typed + line else p.typed, shown: if echo then p.shown + shown_as(p, one(c)) else p.shown }
+    }
+  }
+  PTYS[n] = p
+  state.came(slave(n))
+  state.came(master(n))
+  bytes.len(b)
+}
+
+fn print(n: Int, b: Bytes) -> Int = {
+  let p = get(n)
+  if p.masters <= 0 then -5
+  else if bytes.len(p.shown) > 262144 then -11
+  else {
+    PTYS[n] = { ...p, shown: p.shown + shown_as(p, b) }
+    state.came(master(n))
+    bytes.len(b)
+  }
+}
+
+fn read_master(n: Int, mut m: Bytes, at: Int, count: Int) -> Int = {
+  let p = get(n)
+  if bytes.len(p.shown) == 0 then (if p.slaves <= 0 then -5 else -11)
+  else {
+    let k = int.min(count, bytes.len(p.shown))
+    bytes.copy_from(m, p.shown, at, 0, k)
+    PTYS[n] = { ...p, shown: bytes.slice(p.shown, k, bytes.len(p.shown)) }
+    state.went(slave(n))
+    k
+  }
+}
+
+fn line_end(b: Bytes, at: Int) -> Int = if at >= bytes.len(b) then at else if bytes.get_u8(b, at) == some(10) then at + 1 else line_end(b, at + 1)
+
+fn read_slave(n: Int, mut m: Bytes, at: Int, count: Int) -> Int = {
+  let p = get(n)
+  if p.seen and bytes.len(p.typed) == 0 then {
+    PTYS[n] = { ...p, seen: false }
+    0
+  }
+  else if bytes.len(p.typed) == 0 then (if p.masters <= 0 then 0 else -11)
+  else {
+    let most = if flag(p, 12, 2) then line_end(p.typed, 0) else bytes.len(p.typed)
+    let k = int.min(count, most)
+    bytes.copy_from(m, p.typed, at, 0, k)
+    PTYS[n] = { ...p, typed: bytes.slice(p.typed, k, bytes.len(p.typed)) }
+    k
+  }
+}
+
+fn ready(n: Int, is_master: Bool) -> Int = {
+  let p = get(n)
+  if is_master then int.bor(if bytes.len(p.shown) > 0 then 1 else 0, if p.slaves <= 0 and p.seen == false and bytes.len(p.shown) == 0 and p.group != 0 then 20 else 4)
+  else int.bor(if bytes.len(p.typed) > 0 or p.seen or p.masters <= 0 then 1 else 0, if p.masters <= 0 then 16 else 4)
+}
+
+fn control(mut m: Bytes, n: Int, request: Int, at: Int) -> Int = {
+  let p = get(n)
+  match request {
+    21505 => if user.give(m, at, p.modes) then 0 else -14,
+    21506 => set_modes(m, n, at),
+    21507 => set_modes(m, n, at),
+    21508 => set_modes(m, n, at),
+    21523 => if user.give(m, at, p.size) then 0 else -14,
+    21524 => match user.take(m, at, 8) {
+      some(b) => {
+        PTYS[n] = { ...p, size: b }
+        for q in state.all_procs() {
+          if p.group != 0 and state.proc(q).pgid == p.group then state.raise_at(q, 28, { code: 128, pid: 0, uid: 0, value: 0 })
+        }
+        0
+      },
+      none => -14,
+    },
+    21518 => {
+      PTYS[n] = { ...p, group: state.us().pgid }
+      0
+    },
+    21519 => if user.give_word(m, at, if p.group == 0 then state.us().pgid else p.group) then 0 else -14,
+    21520 => {
+      PTYS[n] = { ...p, group: user.int32(m, at) }
+      0
+    },
+    21513 => 0,
+    21515 => {
+      PTYS[n] = { ...p, typed: bytes.new(), line: bytes.new() }
+      0
+    },
+    21531 => if user.give_word(m, at, bytes.len(p.typed)) then 0 else -14,
+    2147767344 => if user.give_word(m, at, n) then 0 else -14,
+    1074025521 => 0,
+    _ => -25,
+  }
+}
+
+fn set_modes(m: Bytes, n: Int, at: Int) -> Int = match user.take(m, at, 36) {
+  some(b) => {
+    PTYS[n] = { ...get(n), modes: b }
+    0
+  },
+  none => -14,
+}

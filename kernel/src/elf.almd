@@ -1,0 +1,133 @@
+import self.bits
+import self.nodes
+import self.state
+import self.user
+
+type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int, problem: String }
+
+type Loaded = { entry: Int, phdr: Int, phnum: Int, end: Int, bad: String }
+
+type Head = { off: Int, va: Int, filesz: Int, memsz: Int, kind: Int }
+
+fn stack_room() -> Int = 8388608
+
+fn restorer() -> Int = 8192
+
+fn head_of(ino: Int) -> Bytes = nodes.read(ino, 0, 4096)
+
+fn check_elf(head: Bytes) -> Int =
+  if bytes.len(head) < 64 or bits.byte(head, 0) != 127 or bits.byte(head, 1) != 69 or bits.byte(head, 2) != 76 or bits.byte(head, 3) != 70 then 8
+  else if bits.byte(head, 4) != 2 or bytes.get_u16_le(head, 18) != some(183) then 8
+  else 0
+
+fn heads(ino: Int, head: Bytes) -> List[Head] = {
+  let phoff = bytes.get_i64_le(head, 32) ?? 0
+  let n = bytes.get_u16_le(head, 56) ?? 0
+  let raw = nodes.read(ino, phoff, n * 56)
+  list.range(0, bytes.len(raw) / 56) |> list.map((k) => {
+    let at = k * 56
+    { off: bytes.get_i64_le(raw, at + 8) ?? 0, va: bytes.get_i64_le(raw, at + 16) ?? 0, filesz: bytes.get_i64_le(raw, at + 32) ?? 0, memsz: bytes.get_i64_le(raw, at + 40) ?? 0, kind: bytes.get_u32_le(raw, at) ?? 0 }
+  })
+}
+
+fn span(all: List[Head]) -> (Int, Int) = {
+  let loads = all |> list.filter((h) => h.kind == 1)
+  let low = loads |> list.fold(-1, (acc, h) => if acc < 0 or h.va < acc then h.va else acc)
+  let high = loads |> list.fold(0, (acc, h) => int.max(acc, h.va + h.memsz))
+  (int.band(low, int.bnot(4095)), user.page(high))
+}
+
+fn place_elf(mut m: Bytes, ino: Int, head: Bytes, all: List[Head], base: Int, limit: Int) -> Loaded = {
+  let phoff = bytes.get_i64_le(head, 32) ?? 0
+  let size = nodes.get(ino).size
+  var end = 0
+  var phdr = 0
+  var bad = ""
+  for h in all {
+    if h.kind == 1 then {
+      let va = base + h.va
+      if va < 16384 or va + h.memsz > limit or h.off + h.filesz > size then bad = "a segment does not fit"
+      else {
+        let _ = nodes.fill(m, ino, h.off, va, h.filesz)
+        if h.off <= phoff and phoff < h.off + h.filesz then phdr = va + phoff - h.off
+        end = int.max(end, va + h.memsz)
+      }
+    }
+  }
+  let at = match list.find(all, (h) => h.kind == 6) {
+    some(h) => base + h.va,
+    none => phdr,
+  }
+  { entry: base + (bytes.get_i64_le(head, 24) ?? 0), phdr: at, phnum: list.len(all), end: end, bad: bad }
+}
+
+fn failed(why: String) -> Image = { entry: 0, start: 0, phdr: 0, phnum: 0, end: 0, base: 0, top: 0, problem: why }
+
+fn interpreter_of(ino: Int) -> String = {
+  let head = head_of(ino)
+  match list.find(heads(ino, head), (h) => h.kind == 3) {
+    some(h) => bytes.to_string_lossy(nodes.read(ino, h.off, h.filesz - 1)),
+    none => "",
+  }
+}
+
+fn load(mut m: Bytes, ino: Int, loader: Int) -> Image = {
+  let head = head_of(ino)
+  if check_elf(head) != 0 then failed("not an arm64 executable")
+  else {
+    let all = heads(ino, head)
+    let base = if bytes.get_u16_le(head, 16) == some(3) then 4194304 else 0
+    let ceiling = bytes.len(m) - stack_room()
+    let main = place_elf(m, ino, head, all, base, ceiling)
+    bytes.put_u32_le(m, restorer(), 3531608424)
+    bytes.put_u32_le(m, restorer() + 4, 3556769793)
+    if main.bad != "" then failed(main.bad)
+    else if loader == 0 then { entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling, problem: "" }
+    else {
+      let ld_head = head_of(loader)
+      let ld_all = heads(loader, ld_head)
+      let (low, high) = span(ld_all)
+      let at = int.band(ceiling - (high - low) - 65536, int.bnot(65535))
+      let placed = place_elf(m, loader, ld_head, ld_all, at - low, ceiling)
+      if check_elf(ld_head) != 0 or placed.bad != "" then failed("the program's interpreter cannot be loaded")
+      else { entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at, problem: "" }
+    }
+  }
+}
+
+fn push_bytes(mut m: Bytes, at: Int, b: Bytes) -> Int = {
+  let start = at - bytes.len(b) - 1
+  bytes.copy_from(m, b, start, 0, bytes.len(b))
+  bytes.put_u8(m, start + bytes.len(b), 0)
+  start
+}
+
+fn stack_size(args: List[Bytes], envs: List[Bytes]) -> Int =
+  list.fold(args + envs, 8192, (acc, b) => acc + bytes.len(b) + 9)
+
+fn prepare_stack(mut m: Bytes, img: Image, args: List[Bytes], envs: List[Bytes], exe: String, seed16: Bytes, p: state.Proc) -> Int = {
+  var at = push_bytes(m, bytes.len(m) - 16, bytes.from_string(exe))
+  let execfn = at
+  at = push_bytes(m, at, bytes.from_string("aarch64"))
+  let platform = at
+  var env_at: List[Int] = []
+  for e in list.reverse(envs) {
+    at = push_bytes(m, at, e)
+    env_at = [at] + env_at
+  }
+  var arg_at: List[Int] = []
+  for a in list.reverse(args) {
+    at = push_bytes(m, at, a)
+    arg_at = [at] + arg_at
+  }
+  at = int.band(at - 16, int.bnot(15))
+  bytes.copy_from(m, seed16, at, 0, 16)
+  let secure = if p.uid != p.euid or p.gid != p.egid then 1 else 0
+  let aux = [3, img.phdr, 4, 56, 5, img.phnum, 6, 4096, 7, img.base, 8, 0, 9, img.start, 11, p.uid, 12, p.euid, 13, p.gid, 14, p.egid, 15, platform, 16, 1, 17, 100, 23, secure, 25, at, 31, execfn, 51, 4720, 0, 0]
+  let values = [list.len(args)] + arg_at + [0] + env_at + [0] + aux
+  let sp = int.band(at - list.len(values) * 8, int.bnot(15))
+  for (k, w) in list.enumerate(values) {
+    bytes.put_i64_le(m, sp + k * 8, w)
+  }
+  sp
+}
