@@ -40,6 +40,10 @@ pub fn nt_inspect(path: &str) -> String {
     }
 }
 
+pub(super) fn imports_module(bytes: &[u8], module: &str) -> bool {
+    surface(bytes).is_ok_and(|(imports, _, _)| imports.iter().any(|import| import.split_once('.').is_some_and(|(from, _)| from == module)))
+}
+
 type Surface = (Vec<String>, Vec<String>, Vec<Option<String>>);
 
 /// The imports, exports and declarations of the outermost module or

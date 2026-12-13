@@ -171,7 +171,7 @@ pub fn nt_bundle(request: &str) -> String {
     unsafe {
         libc::nice(10);
     }
-    match Engine::new(&config_for(*fuel == "1", *epoch == "1")) {
+    match Engine::new(&config_for(*fuel == "1", *epoch == "1", true)) {
         Ok(engine) => {
             translated::build_bundles(std::path::Path::new(dir), &engine);
             String::new()
@@ -415,7 +415,8 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Err(error) => return refused(format!("cannot read {path}: {error}")),
     };
     let limits = Limits::of(request);
-    let engine = match shared_engine(&limits) {
+    let kernel = inspect::imports_module(&bytes, "nautra_kernel");
+    let engine = match shared_engine(&limits, kernel) {
         Ok(engine) => engine,
         Err(reason) => return refused(reason),
     };
@@ -485,10 +486,10 @@ fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
 /// always on: a core module or a WASI 0.2 component ignores it, and a WASI 0.3
 /// component cannot load without it.
 fn engine_config(limits: &Limits) -> Config {
-    config_for(limits.fuel > 0, limits.timeout_ms > 0)
+    config_for(limits.fuel > 0, limits.timeout_ms > 0, false)
 }
 
-fn config_for(fuel: bool, epoch: bool) -> Config {
+fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     let mut config = Config::new();
     config.consume_fuel(fuel);
     config.epoch_interruption(epoch);
@@ -499,7 +500,7 @@ fn config_for(fuel: bool, epoch: bool) -> Config {
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }
-    if std::env::var_os("NAUTRA_NO_INLINE").is_none() {
+    if inline && std::env::var_os("NAUTRA_NO_INLINE").is_none() {
         config.compiler_inlining(wasmtime::Inlining::Yes);
     }
     if std::env::var_os("NAUTRA_SERIAL_COMPILE").is_some() {
@@ -527,14 +528,14 @@ const TICK: Duration = Duration::from_millis(10);
 /// are its own. An engine whose runs have deadlines gets one thread that
 /// advances its epoch every `TICK`; each run decides for itself, in its
 /// store, whether its own time is up (`prepare`).
-fn shared_engine(limits: &Limits) -> Result<Engine, String> {
-    static ENGINES: LazyLock<Mutex<HashMap<(bool, bool), Engine>>> = LazyLock::new(Default::default);
-    let key = (limits.fuel > 0, limits.timeout_ms > 0);
+fn shared_engine(limits: &Limits, kernel: bool) -> Result<Engine, String> {
+    static ENGINES: LazyLock<Mutex<HashMap<(bool, bool, bool), Engine>>> = LazyLock::new(Default::default);
+    let key = (limits.fuel > 0, limits.timeout_ms > 0, kernel);
     let mut engines = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(engine) = engines.get(&key) {
         return Ok(engine.clone());
     }
-    let engine = Engine::new(&engine_config(limits)).map_err(|error| format!("engine setup failed: {error}"))?;
+    let engine = Engine::new(&config_for(key.0, key.1, kernel)).map_err(|error| format!("engine setup failed: {error}"))?;
     if key.1 {
         tick(&engine);
     }
