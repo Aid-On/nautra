@@ -98,7 +98,42 @@ def by_element():
                 yield (q << 30) | (u << 29) | (0b01111 << 24) | (size << 22) | (l << 21) | (m4 << 20) | (rm << 16) | (opcode << 12) | (h << 11) | (n << 5) | d, f"element u{u} opcode{opcode} size{size} q{q}"
 
 
-for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()):
+def two_register_misc():
+    pick = random.Random(20261218)
+    s012, s0123 = (0, 1, 2), (0, 1, 2, 3)
+    integer = [(0, 0, s012), (1, 0, (0, 1)), (0, 1, (0,)), (0, 2, s012), (1, 2, s012), (0, 3, s0123), (1, 3, s0123), (0, 4, s012), (1, 4, s012), (0, 5, (0,)), (1, 5, (0, 1)),
+               (0, 6, s012), (1, 6, s012), (0, 7, s0123), (1, 7, s0123), (0, 8, s0123), (1, 8, s0123), (0, 9, s0123), (1, 9, s0123), (0, 10, s0123), (0, 11, s0123), (1, 11, s0123),
+               (0, 18, s012), (1, 18, s012), (1, 19, s012), (0, 20, s012), (1, 20, s012)]
+    fp = [(0, 26, 0), (0, 27, 0), (0, 28, 0), (0, 29, 0), (0, 26, 1), (0, 27, 1), (1, 26, 0), (1, 27, 0), (1, 28, 0), (1, 29, 0), (1, 26, 1), (1, 27, 1),
+          (0, 24, 0), (0, 25, 0), (0, 24, 1), (0, 25, 1), (1, 24, 0), (1, 25, 0), (1, 25, 1), (1, 31, 1), (0, 12, 1), (0, 13, 1), (0, 14, 1), (1, 12, 1), (1, 13, 1), (0, 15, 1), (1, 15, 1)]
+    forms = [(u, op, size, False) for u, op, sizes in integer for size in sizes] + [(u, op, a * 2 + sz, True) for u, op, a in fp for sz in (0, 1)] + [(0, 22, 1, False), (1, 22, 1, False), (0, 23, 1, False)]
+    for u, opcode, size, floating in forms:
+        for q in (0, 1):
+            if size == 3 and q == 0 and opcode not in (18, 19, 20, 22, 23):
+                continue
+            if floating and size & 1 and q == 0:
+                continue
+            if opcode in (22, 23) or (u, opcode) in ((0, 18), (1, 18), (1, 19), (0, 20), (1, 20)):
+                if size == 3:
+                    continue
+            for _ in range(3):
+                d, n = pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"misc u{u} opcode{opcode} size{size} q{q}"
+
+
+def across_lanes():
+    pick = random.Random(20261219)
+    forms = [(u, op, size) for u, op in ((0, 3), (1, 3), (0, 10), (1, 10), (0, 26), (1, 26), (0, 27)) for size in (0, 1, 2)] + [(1, op, size) for op in (12, 15) for size in (0, 2)]
+    for u, opcode, size in forms:
+        for q in (0, 1):
+            if (size == 2 or opcode in (12, 15)) and q == 0:
+                continue
+            for _ in range(3):
+                d, n = pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b11000 << 17) | (opcode << 12) | (0b10 << 10) | (n << 5) | d, f"across u{u} opcode{opcode} size{size} q{q}"
+
+
+for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
