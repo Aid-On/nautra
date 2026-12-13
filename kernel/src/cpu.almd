@@ -20,6 +20,7 @@ fn system_call() -> Int = 3
 fn breakpoint() -> Int = 4
 fn counter_read() -> Int = 5
 fn slice_over() -> Int = 6
+fn code_written() -> Int = 7
 
 fn fresh() -> Bytes = bytes.zeros(size())
 
@@ -264,6 +265,7 @@ fn system(mut m: Bytes, i: Int) -> Unit = {
       let a = int.band(x(m, t), int.bnot(63))
       if inside(m, a, 64) then bytes.copy_from(m, bytes.zeros(64), a, 0, 64) else halt(m, bad_address(), a)
     }
+    else if not read and op1 == 3 and crn == 7 and crm == 5 and op2 == 1 then halt(m, code_written(), int.band(x(m, t), int.bnot(63)))
   }
   else if read then match (op0, op1, crn, crm, op2) {
     (3, 3, 13, 0, 2) => set_x(m, t, word(m, at_tls())),
@@ -687,4 +689,15 @@ fn three_source(mut regs: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Un
 fn floating(mut regs: Bytes, i: Int) -> Unit = {
   let f = simd.execute(regs, i, flags(regs))
   if f < 0 then undefined(regs, i) else set_flags(regs, f)
+}
+
+test "IC IVAU stops with the cache line whose code was written, after the instruction" {
+  var m = bytes.zeros(65536)
+  set_pc(m, 8192)
+  set_x(m, 3, 12345)
+  bytes.put_u32_le(m, 8192, 3574297891)
+  advance(m)
+  assert_eq(stop(m), code_written())
+  assert_eq(detail(m), 12288)
+  assert_eq(pc(m), 8196)
 }
