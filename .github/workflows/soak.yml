@@ -1,0 +1,49 @@
+name: Soak
+
+on:
+  schedule:
+    - cron: "17 16 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long each server is under load
+        default: "60"
+  pull_request:
+    paths:
+      - scripts/soak.py
+      - .github/workflows/soak.yml
+
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        what: [redis, python]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    env:
+      MINUTES: ${{ github.event.inputs.minutes || (github.event_name == 'pull_request' && '10') || '60' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust 1.97 or newer
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: bash scripts/install-almide.sh
+      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Every answer right, and no more memory in the last half
+        run: python3 scripts/soak.py target/nautra ${{ matrix.what }} --minutes "$MINUTES" --report target/soak.json
+      - name: A server that leaks has to fail
+        if: matrix.what == 'python'
+        run: "! python3 scripts/soak.py target/nautra python --minutes 6 --leak"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: soak-${{ matrix.os }}-${{ matrix.what }}
+          path: target/soak.json
