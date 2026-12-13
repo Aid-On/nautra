@@ -184,9 +184,9 @@ effect fn main() -> Unit = {
       let person = who(tree, if c.user == "" then "0" else c.user)
       let begin: Result[sched.Start, String] = match person {
         err(e) => err(e),
-        ok(found) => {
-          let started = sched.begun_start(tree, searched(tree, envs, program), shown, envs, c.memory, found.uid, found.gid, cwd)
-          started
+        ok(found) => match sched.begun_start(tree, searched(tree, envs, program), shown, envs, c.memory, found.uid, found.gid, cwd) {
+          ok(s) => ok(s),
+          err(e) => err(e),
         },
       }
       ended(sched.run_from(begin, c.keep_to))!
