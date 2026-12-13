@@ -366,12 +366,22 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 }
                 return 0i64;
             };
-            let changed = poll_fn(|cx| if net.poll_changed(cx) { Poll::Ready(()) } else { Poll::Pending });
-            if ms < 0 {
-                changed.await;
+            let wake = super::kernel_signals::heard();
+            if super::kernel_signals::waiting() {
                 return 1;
             }
-            match tokio::time::timeout(Duration::from_millis(ms as u64), changed).await {
+            let changed = poll_fn(|cx| if net.poll_changed(cx) { Poll::Ready(()) } else { Poll::Pending });
+            let woken = async {
+                tokio::select! {
+                    () = changed => {}
+                    () = wake.notified() => {}
+                }
+            };
+            if ms < 0 {
+                woken.await;
+                return 1;
+            }
+            match tokio::time::timeout(Duration::from_millis(ms as u64), woken).await {
                 Ok(()) => 1,
                 Err(_) => 0,
             }
@@ -424,6 +434,12 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             poll_fn(|cx| Poll::Ready(net.input.poll_changed(cx))).await;
             net.asked = !net.input.ready();
             i64::from(net.input.ready())
+        })
+    })?;
+    linker.func_wrap_async("nautra_kernel", "signalled", |_caller: Caller<'_, ModuleCtx>, (): ()| {
+        Box::new(async move {
+            super::kernel_signals::heard();
+            super::kernel_signals::taken()
         })
     })?;
     linker.func_wrap("nautra_kernel", "exit", |_caller: Caller<'_, ModuleCtx>, code: i64| -> Result<i64, Error> {

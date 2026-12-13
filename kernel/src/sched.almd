@@ -790,6 +790,14 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
     if turns % 64 == 0 and (socks.busy() or net.asked_at(turns)) then {
       if net.wait(0) > 0 then state.stir()
     }
+    if turns % 64 == 1 or left == 0 then {
+      let asked = net.signalled()
+      if asked > 0 then {
+        let what = (map.get(state.proc(1).handlers, asked) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }).handler
+        if what == 0 then result = some(128 + asked)
+        else if what > 1 then state.raise_at(1, asked, { code: 0, pid: 0, uid: 0, value: 0 })
+      }
+    }
     let cur = state.tid_at(turns)
     let t0 = state.thread(cur)
     let stays = t0.tid != 0 and left > 0 and t0.state == state.running() and state.proc(t0.pid).state == state.running()

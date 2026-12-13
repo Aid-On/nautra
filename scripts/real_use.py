@@ -149,6 +149,35 @@ def served(engine, image, port, says):
     return said, logs.stdout[-1500:] + logs.stderr[-1500:], time.time() - began
 
 
+gentle = """
+import signal, sys, time
+def end(number, frame):
+    print("asked to end", number, flush=True)
+    sys.exit(3)
+signal.signal(signal.SIGTERM, end)
+print("up", flush=True)
+while True:
+    time.sleep(1)
+"""
+
+
+def stopped(engine):
+    start = [*engine, "run", *(["--linux"] if engine == [nautra] else ["--platform", "linux/arm64"]), "-d", "--name", "gentle", small_python, "python3", "-c", gentle]
+    began = time.time()
+    started = subprocess.run(start, env=env, capture_output=True, text=True)
+    logs = ""
+    while "up" not in logs and time.time() - began < 120:
+        time.sleep(0.3)
+        logs = subprocess.run([*engine, "logs", "gentle"], env=env, capture_output=True, text=True).stdout
+    subprocess.run([*engine, "stop", "gentle"], env=env, capture_output=True)
+    time.sleep(1)
+    logs = subprocess.run([*engine, "logs", "gentle"], env=env, capture_output=True, text=True).stdout
+    shown = subprocess.run([*engine, "ps", "-a", "--format", "{{.Names}} {{.Status}}"], env=env, capture_output=True, text=True).stdout
+    subprocess.run([*engine, "rm", "-f", "gentle"], env=env, capture_output=True)
+    status = next((line.split(")")[0] for line in shown.splitlines() if line.startswith("gentle ")), "not listed")
+    return (logs, status), started.stderr, time.time() - began
+
+
 failed = []
 
 
@@ -182,6 +211,8 @@ for name, (image, hosts, words) in commands.items():
 for name, (image, port, says) in services.items():
     if args.only in name:
         judged(name, served(["docker"], image, port, says), served([nautra], image, port, says))
+if args.only in "stopped":
+    judged("stopped", stopped(["docker"]), stopped([nautra]))
 for image in (small_python, python):
     if args.only in "behaviours":
         behaviours(image)

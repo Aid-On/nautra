@@ -52,6 +52,10 @@ fn host_input(m: Bytes, at: Int, count: Int) -> Int
 @extern(wasm, "nautra_kernel", "input_ready")
 fn host_input_ready() -> Int
 
+@extern(rs, "host", "nk_signalled")
+@extern(wasm, "nautra_kernel", "signalled")
+fn signalled() -> Int
+
 var ASKED: Bool = false
 
 var NAMES: List[String] = []

@@ -78,6 +78,8 @@ mod trees;
 mod translated;
 #[path = "engine/kernel_input.rs"]
 mod kernel_input;
+#[path = "engine/kernel_signals.rs"]
+mod kernel_signals;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
 

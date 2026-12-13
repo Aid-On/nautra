@@ -68,6 +68,10 @@ pub fn nk_input(_buffer: &[u8], _at: i64, _count: i64) -> i64 {
     -95
 }
 
+pub fn nk_signalled() -> i64 {
+    0
+}
+
 pub fn nk_input_ready() -> i64 {
     1
 }

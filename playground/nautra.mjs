@@ -368,6 +368,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       u8().set(got, block(m).base + Number(at));
       return BigInt(got.length);
     },
+    signalled: () => 0n,
     input_ready: () => (stdin.waiting || stdin.done ? 1n : 0n),
     net_close: (id) => {
       const c = conns.get(Number(id));
