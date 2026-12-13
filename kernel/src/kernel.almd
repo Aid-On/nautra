@@ -162,6 +162,19 @@ fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
 
 fn stack_room() -> Int = 8388608
 
+fn silenced(files: Map[Int, Open]) -> Map[Int, Open] =
+  files |> map.map((o) => if o.kind == stdout_kind() or o.kind == stderr_kind() then { ...o, kind: null_kind() } else o)
+
+fn unsilenced(files: Map[Int, Open]) -> Map[Int, Open] =
+  files |> map.map((o) => if o.kind == null_kind() and o.path == "/dev/stdout" then { ...o, kind: stdout_kind() } else if o.kind == null_kind() and o.path == "/dev/stderr" then { ...o, kind: stderr_kind() } else o)
+
+fn again() -> Int = 63
+
+fn drawn_again(p: Proc) -> Proc = match map.get(p.handlers, again()) {
+  some(a) => if a.handler > 1 then { ...p, pending: int.bor(p.pending, sig_bit(again())) } else p,
+  none => p,
+}
+
 fn console() -> Map[Int, Open] =
   map.new()
     |> map.set(0, { path: "/dev/stdin", at: 0, kind: stdin_kind(), flags: 0 })

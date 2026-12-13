@@ -106,6 +106,41 @@ effect fn mounted(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = {
   ok({ ...copied_in(base, host, guest)!, mounts: base.mounts + [{ guest: guest, host: host, readonly: readonly }] })
 }
 
+fn customize() -> String = """
+  import os, signal, sys
+
+  def again(*_):
+      for name in ("random", "numpy.random"):
+          if name in sys.modules:
+              sys.modules[name].seed()
+
+  signal.signal(63, again)
+  here = os.path.dirname(__file__)
+  sys.path[:] = [at for at in sys.path if at != here]
+  kept = [at for at in os.environ.pop("PYTHONPATH", "").split(":") if at not in ("", here)]
+  if kept:
+      os.environ["PYTHONPATH"] = ":".join(kept)
+  own = sys.modules.pop("sitecustomize")
+  try:
+      import sitecustomize
+  except ImportError:
+      sys.modules["sitecustomize"] = own
+  """
+
+fn hooks() -> String = "/.nautra"
+
+fn drawing_again(t: vfs.Tree) -> vfs.Tree = {
+  let dir = made_dirs(t, hooks())
+  let file = hooks() + "/sitecustomize.py"
+  let made = vfs.create(dir, file, vfs.regular(), 420, "", 0) ?? dir
+  vfs.write_at(made, file, 0, bytes.from_string(customize()), 0)
+}
+
+fn python_path(envs: List[String]) -> List[String] = {
+  let had = envs |> list.find((e) => string.starts_with(e, "PYTHONPATH=")) |> option.map((e) => string.slice(e, 11, string.len(e))) ?? ""
+  (envs |> list.filter((e) => not string.starts_with(e, "PYTHONPATH="))) + ["PYTHONPATH=" + hooks() + (if had == "" then "" else ":" + had)]
+}
+
 fn made_dirs(t: vfs.Tree, dir: String) -> vfs.Tree = {
   let (made, _) = string.split(dir, "/") |> list.filter((part) => part != "") |> list.fold((t, ""), ((acc, at), part) => {
     let next = at + "/" + part
@@ -186,10 +221,11 @@ effect fn main() -> Unit = {
       let named = who(c.tree, if c.user == "" then "0" else c.user) ?? { uid: -1, gid: -1, home: "" }
       let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=${if named.uid == 0 then "/root" else if named.home == "" then "/" else named.home}"]
       let given = if c.envs == [] then defaults + ["TERM=xterm"] else c.envs
-      let envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
+      let all_envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
+      let envs = if c.keep_to == "" then all_envs else python_path(all_envs)
       let base = ["/proc", "/dev", "/tmp"] |> list.fold(c.tree, (t, dir) => vfs.create(t, dir, vfs.directory(), 493, "", 0) ?? t)
       let cwd = if c.workdir == "" then "/" else c.workdir
-      let tree = made_dirs(base, cwd)
+      let tree = if c.keep_to == "" then made_dirs(base, cwd) else drawing_again(made_dirs(base, cwd))
       let person = who(tree, if c.user == "" then "0" else c.user)
       let begin: Result[sched.Start, String] = match person {
         err(e) => err(e),

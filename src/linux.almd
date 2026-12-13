@@ -184,7 +184,7 @@ local effect fn plain_of(store_dir: String, dir: String, digest: String) -> Stri
 
 // A run of an image on nautra's own kernel (ADR-0013): the kernel, a Wasm
 // module, reads the image's layers unpacked once and kept by their digests.
-effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pairs: List[(String, String)], g: grants.Grants, secrets: List[engine.BoundSecret], auths: List[authenticator.Resolved]) -> Value = {
+effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pairs: List[(String, String)], g: grants.Grants, secrets: List[engine.BoundSecret], auths: List[authenticator.Resolved], quiet: Bool, shown: String) -> Value = {
   let dir = path.join(disks()!, "plain")
   fs.mkdir_p(dir)!
   let names = m.layers |> list.map((layer) => plain_of(store_dir, dir, layer.digest)!)!
@@ -202,7 +202,8 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
   let own = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
   let layers_mount = grants.Mount { host: dir, guest: LAYERS, readonly: true, staged: false }
   let kept_dir = path.join(disks()!, "kept")
-  let kept = if g.warm then kept_guest(kernel, kept_dir, layers_mount, layered + started, launch.args, own)! else ""
+  let (kept, why) = if g.warm then kept_guest(kernel, kept_dir, layers_mount, layered + started, launch.args, own)! else ("", "")
+  if why != "" and not quiet then eprintln("nautra: --warm: ${shown} starts anew each time: ${why}")
   let words = layered
     + (kernel_names(g) |> list.flat_map((name) => ["--name", name]))
     + started
@@ -217,7 +218,7 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
 
 local let KEPT_SUFFIX = ".kept"
 
-local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grants.Mount, front: List[String], args: List[String], own: List[(String, String)]) -> String = {
+local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grants.Mount, front: List[String], args: List[String], own: List[(String, String)]) -> (String, String) = {
   fs.mkdir_p(kept_dir)!
   let stamp = match fs.stat(kernel) {
     ok(s) => "${s.size}-${s.modified}",
@@ -226,7 +227,7 @@ local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grant
   let key = json.stringify(value.array((front + ["--"] + args + [stamp]) |> list.map(value.string)))
   let name = string.take(hash.sha256_hex(bytes.from_string(key)), 32) + KEPT_SUFFIX
   let at = path.join(kept_dir, name)
-  if fs.is_file(at) then name else {
+  if fs.is_file(at) then (name, "") else {
     let held = { ...grants.nothing(), mounts: [layers_mount, grants.Mount { host: kept_dir, guest: KEPT, readonly: false, staged: false }], memory_bytes: 4294967296 - 65536 }
     let request = engine.request(kernel, ["nautra_kernel"] + front + ["--keep", "${KEPT}/${name}", "--"] + args, own, held, [], [])
     let outcome = engine.run(value.merge(request, value.object([("compiled", value.string(store.compiled_dir()!))])))!
@@ -238,7 +239,9 @@ local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grant
     for (_, old) in (made |> list.sort_by(((when, _)) => when) |> list.take(int.max(list.len(made) - MOST_READY, 0))) {
       let _ = fs.remove(old)
     }
-    if outcome.exit_code == 0 and fs.is_file(at) then name else ""
+    if fs.is_file(at) then (name, "")
+    else if outcome.exit_code == 0 then ("", "it ended before it waited for its input")
+    else ("", string.take(outcome.error, 300))
   }
 }
 
