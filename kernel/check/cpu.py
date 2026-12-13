@@ -84,7 +84,21 @@ def shift_immediate():
                     yield (q << 30) | (u << 29) | (0b011110 << 23) | (immh << 19) | (immb << 16) | (opcode << 11) | (1 << 10) | (n << 5) | d, f"shift u{u} opcode{opcode} immh{immh} q{q}"
 
 
-for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()):
+def by_element():
+    pick = random.Random(20261217)
+    integer = [(0, 8), (1, 0), (1, 4), (0, 12), (0, 13), (1, 13), (1, 15), (0, 2), (1, 2), (0, 3), (0, 6), (1, 6), (0, 7), (0, 10), (1, 10), (0, 11)]
+    forms = [(u, op, size) for u, op in integer for size in (1, 2)] + [(0, 14, 2), (1, 14, 2)] + [(u, op, size) for u, op in ((0, 1), (0, 5), (0, 9), (1, 9)) for size in (2, 3)]
+    for u, opcode, size in forms:
+        for q in (0, 1):
+            if size == 3 and q == 0:
+                continue
+            for _ in range(4):
+                l = 0 if size == 3 else pick.randrange(2)
+                m4, rm, h, d, n = pick.randrange(2), pick.randrange(16), pick.randrange(2), pick.randrange(32), pick.randrange(32)
+                yield (q << 30) | (u << 29) | (0b01111 << 24) | (size << 22) | (l << 21) | (m4 << 20) | (rm << 16) | (opcode << 12) | (h << 11) | (n << 5) | d, f"element u{u} opcode{opcode} size{size} q{q}"
+
+
+for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()):
     words.setdefault(word, text)
 
 rng = random.Random(20261212)
