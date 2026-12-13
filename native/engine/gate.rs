@@ -8,7 +8,7 @@ use http_body_util::BodyExt;
 use hyper::body::{Bytes, Incoming};
 use rcgen::{BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, KeyPair, KeyUsagePurpose};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
-use wasmtime_wasi_http::{Error, WasiBody};
+use wasmtime_wasi_http::{Error, WasiBody, WasiHttpHooks};
 
 use super::outbound::Outbound;
 
