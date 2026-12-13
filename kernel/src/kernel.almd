@@ -385,7 +385,20 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
       _ => (0, p),
     },
   },
-  29 => (errno(25), p),
+  29 => match (map.get(p.files, a0), a1) {
+    (some(o), 21537) => {
+      let on = int.band(bytes.get_u32_le(m, a2) ?? 0, 1) != 0
+      (0, { ...p, files: map.set(p.files, a0, { ...o, flags: if on then int.bor(o.flags, 2048) else int.band(o.flags, int.bnot(2048)) }) })
+    },
+    (some(o), 21531) => {
+      let waiting = if o.kind == pipe_in() or o.kind == pair_kind() then bytes.len(map.get(p.pipes, o.at) ?? bytes.new()) else if o.kind == tcp_kind() and o.at >= 0 and int.band(net.ready(o.at), 1) != 0 then 1 else 0
+      var v = bytes.zeros(4)
+      bytes.put_u32_le(v, 0, waiting)
+      if give(m, a2, v) then (0, p) else (errno(14), p)
+    },
+    (none, _) => (errno(9), p),
+    _ => (errno(25), p),
+  },
   34 => made(p, m, a0, a1, vfs.directory(), int.band(a2, int.bnot(p.umask)), ""),
   35 => match lookup(p, m, a0, a1, false) {
     err(e) => (errno(e), p),
