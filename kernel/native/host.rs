@@ -44,6 +44,22 @@ pub fn nk_net_close(_id: i64) -> i64 {
     0
 }
 
+pub fn nk_net_listen(_port: i64) -> i64 {
+    0
+}
+
+pub fn nk_net_accept(_id: i64) -> i64 {
+    -11
+}
+
+pub fn nk_net_peer(_id: i64) -> i64 {
+    0
+}
+
+pub fn nk_net_shut(_id: i64) -> i64 {
+    0
+}
+
 pub fn nk_net_trust(_buffer: &[u8]) -> i64 {
     0
 }

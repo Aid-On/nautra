@@ -430,7 +430,10 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
             let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
             let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
             match gate::Kept::of(outbound, scrubs) {
-                Ok(kept) => Some(kernel_net::KernelNet::of(kept)),
+                Ok(kept) => match kernel_net::KernelNet::of(kept, request) {
+                    Ok(net) => Some(net),
+                    Err(reason) => return refused(reason),
+                },
                 Err(reason) => return refused(reason),
             }
         } else {
