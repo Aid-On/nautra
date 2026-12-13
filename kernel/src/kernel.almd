@@ -3,6 +3,7 @@ import self.cpu
 import self.jit
 import self.net
 import self.netlink
+import self.room
 import self.vfs
 import datetime
 import env
@@ -17,6 +18,7 @@ type Proc = {
   brk: Int,
   floor: Int,
   top: Int,
+  gaps: List[(Int, Int)],
   cwd: String,
   exe: String,
   status: Option[Int],
@@ -88,6 +90,7 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   brk: start,
   floor: start,
   top: top,
+  gaps: [],
   cwd: "/",
   exe: exe,
   status: none,
@@ -613,7 +616,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   150 => if give(m, a0, ids(p.gid)) and give(m, a1, ids(p.gid)) and give(m, a2, ids(p.gid)) then (0, p) else (errno(14), p),
   178 => (p.pid, p),
   214 => grow(m, p, a0),
-  215 => (0, p),
+  215 => unmap(m, p, a0, a1),
   216 => remap(m, p, a0, a1, a2, a3),
   73 => poll(m, p, a0, a1, a2, datetime.now_ms()),
   19 => made_event(p, a0, a1),
@@ -1152,25 +1155,44 @@ fn grow(mut m: Bytes, p: Proc, want: Int) -> (Int, Proc) =
     (want, { ...p, brk: want })
   }
 
+fn lowest_map(p: Proc) -> Int = page(p.brk) + 1048576
+
+fn with_room(p: Proc, r: room.Room) -> Proc = { ...p, top: r.top, gaps: r.gaps }
+
+fn room_of(p: Proc) -> room.Room = { top: p.top, gaps: p.gaps }
+
+fn given_back(m: Bytes, p: Proc, from: Int, to: Int) -> Proc =
+  with_room(p, room.give_back(room_of(p), from, int.min(to, bytes.len(m) - stack_room())))
+
+fn unmap(m: Bytes, p: Proc, at: Int, len: Int) -> (Int, Proc) =
+  if at < 0 or int.band(at, 4095) != 0 or len <= 0 then (errno(22), p)
+  else (0, given_back(m, p, at, at + page(len)))
+
+fn placed_at(p: Proc, want: Int, size: Int, fixed: Bool) -> Option[(Int, room.Room)] =
+  if not fixed then room.take(room_of(p), size, lowest_map(p))
+  else if want < page(p.brk) then some((want, room_of(p)))
+  else some((want, room.claim(room_of(p), want, want + size)))
+
 fn map_memory(mut m: Bytes, p: Proc, want: Int, len: Int, flags: Int, fd: Int, off: Int) -> (Int, Proc) = {
   let size = page(len)
   let fixed = int.band(flags, 16) != 0
-  let addr = if fixed then want else p.top - size
   if len <= 0 then (errno(22), p)
-  else if addr < page(p.brk) + 1048576 and not fixed then (errno(12), p)
-  else if addr < 4096 or addr + size > bytes.len(m) then (errno(12), p)
-  else {
-    bytes.copy_from(m, bytes.zeros(size), addr, 0, size)
-    let next = if fixed then p else { ...p, top: addr }
-    if int.band(flags, 32) != 0 then (addr, next)
-    else match fd_node(p, fd) {
-      err(e) => (errno(e), p),
-      ok(n) => {
-        let avail = if off >= n.size then 0 else if n.size - off < len then n.size - off else len
-        bytes.copy_from(m, vfs.data(p.tree, n), addr, vfs.start(n) + off, avail)
-        (addr, next)
-      },
-    }
+  else if fixed and (want < 4096 or want + size > bytes.len(m)) then (errno(12), p)
+  else match placed_at(p, want, size, fixed) {
+    none => (errno(12), p),
+    some((addr, left)) => {
+      bytes.copy_from(m, bytes.zeros(size), addr, 0, size)
+      let next = with_room(p, left)
+      if int.band(flags, 32) != 0 then (addr, next)
+      else match fd_node(p, fd) {
+        err(e) => (errno(e), p),
+        ok(n) => {
+          let avail = if off >= n.size then 0 else if n.size - off < len then n.size - off else len
+          bytes.copy_from(m, vfs.data(p.tree, n), addr, vfs.start(n) + off, avail)
+          (addr, next)
+        },
+      }
+    },
   }
 }
 
@@ -1358,16 +1380,19 @@ fn remap(mut m: Bytes, p: Proc, old: Int, old_size: Int, new_size: Int, flags: I
   let want = page(new_size)
   let had = page(old_size)
   if old < 4096 or old + had > bytes.len(m) or want <= 0 then (errno(22), p)
-  else if want <= had then (old, p)
+  else if want <= had then (old, given_back(m, p, old + want, old + had))
+  else if room.free(room_of(p), old + had, old + want) then {
+    bytes.copy_from(m, bytes.zeros(want - had), old + had, 0, want - had)
+    (old, with_room(p, room.claim(room_of(p), old + had, old + want)))
+  }
   else if int.band(flags, 1) == 0 then (errno(12), p)
-  else {
-    let addr = p.top - want
-    if addr < page(p.brk) + 1048576 then (errno(12), p)
-    else {
+  else match room.take(room_of(p), want, lowest_map(p)) {
+    none => (errno(12), p),
+    some((addr, left)) => {
       bytes.copy_from(m, bytes.zeros(want), addr, 0, want)
       bytes.copy_from(m, bytes.slice(m, old, old + had), addr, 0, had)
-      (addr, { ...p, top: addr })
-    }
+      (addr, given_back(m, with_room(p, left), old, old + had))
+    },
   }
 }
 

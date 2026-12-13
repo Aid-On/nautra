@@ -559,7 +559,7 @@ p = { ...p, status: some(11) }
                         let a = map.get(closed.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }
                         if a.handler == 1 then map.set(acc, k, a) else acc
                       })
-                      p = { ...closed, brk: begin, floor: begin, top: img.top, exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translate then next_space else 0, heat), caps: if closed.uid == 0 then 1 else 0 }
+                      p = { ...closed, brk: begin, floor: begin, top: img.top, gaps: [], exe: ex.path, handlers: kept_handlers, code: jit.fresh(if translate then next_space else 0, heat), caps: if closed.uid == 0 then 1 else 0 }
                       next_space = next_space + 1
                   }
                   quiet = 0

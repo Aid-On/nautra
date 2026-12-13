@@ -181,8 +181,12 @@ fn put_proc(mut b: Bytes, p: kernel.Proc) -> Unit = {
       put_int(b, v)
     }
   }
-  for v in [p.brk, p.floor, p.top] {
+  for v in [p.brk, p.floor, p.top, list.len(p.gaps)] {
     put_int(b, v)
+  }
+  for (lo, hi) in p.gaps {
+    put_int(b, lo)
+    put_int(b, hi)
   }
   put_text(b, p.cwd)
   put_text(b, p.exe)
@@ -239,7 +243,16 @@ fn proc_at(r: Reader, tree: vfs.Tree, translating: Bool, threshold: Int) -> (ker
   let (brk, b1) = int_at(at)
   let (floor, b2) = int_at(b1)
   let (top, b3) = int_at(b2)
-  let (cwd, b4) = text_at(b3)
+  let (gap_count, b30) = int_at(b3)
+  at = b30
+  var gaps: List[(Int, Int)] = []
+  for _ in 0..<gap_count {
+    let (lo, g1) = int_at(at)
+    let (hi, g2) = int_at(g1)
+    gaps = gaps + [(lo, hi)]
+    at = g2
+  }
+  let (cwd, b4) = text_at(at)
   let (exe, b5) = text_at(b4)
   let (status, b6) = int_at(b5)
   let (missing_count, b7) = int_at(b6)
@@ -306,6 +319,7 @@ fn proc_at(r: Reader, tree: vfs.Tree, translating: Bool, threshold: Int) -> (ker
     brk: brk,
     floor: floor,
     top: top,
+    gaps: gaps,
     cwd: cwd,
     exe: exe,
     status: if status < 0 then none else some(status),
