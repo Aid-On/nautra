@@ -607,8 +607,8 @@ async fn link(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, module: &Modul
     linker.define(&mut *caller, "env", "find", find)?;
     let sealed = Func::wrap(&mut *caller, move |mut caller: Caller<'_, ModuleCtx>, op: i32, rb: i32, d: i32, n: i32, m: i32| {
         let data = memory.data_mut(&mut caller);
-        let Ok(base) = usize::try_from(rb) else { return };
-        if let Some(v) = base.checked_add(512).and_then(|at| data.get_mut(at..at + 512)) {
+        let at = rb as u32 as usize + 512;
+        if let Some(v) = data.get_mut(at..at + 512) {
             super::sealed::run(op, v, d, n, m);
         }
     });

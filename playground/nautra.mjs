@@ -78,6 +78,9 @@ export async function createLinux({ write, layers, args, names = [], env: given 
   let memory = null;
   const u8 = () => new Uint8Array(memory.buffer);
   const dv = () => new DataView(memory.buffer);
+  const unsigned = (f) => (...given) => f(...given.map((x) => (typeof x === "number" ? x >>> 0 : x)));
+  const suspending = (f) => new WebAssembly.Suspending(unsigned(f));
+  const all = (group) => Object.fromEntries(Object.entries(group).map(([name, f]) => [name, typeof f === "function" ? unsigned(f) : f]));
   const block = (handle) => ({ base: handle + PAYLOAD, len: dv().getUint32(handle + 4, true) });
   const text = (ptr, len) => new TextDecoder().decode(u8().subarray(ptr, ptr + len));
   const iovs = (ptr, n) => Array.from({ length: n }, (_, k) => [dv().getUint32(ptr + k * 8, true), dv().getUint32(ptr + k * 8 + 4, true)]);
@@ -166,7 +169,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       dv().setUint32(out, total, true);
       return SUCCESS;
     },
-    fd_read: new WebAssembly.Suspending(async (fd, ptr, n, out) => {
+    fd_read: suspending(async (fd, ptr, n, out) => {
       let total = 0;
       if (fd === 0) {
         if (!stdin.waiting && gave) {
@@ -226,7 +229,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     exit: (code) => {
       throw new Exit(Number(code));
     },
-    load: new WebAssembly.Suspending(async (space, m, code, heads, spans) => {
+    load: suspending(async (space, m, code, heads, spans) => {
       if (!translating) return -1n;
       const longs = (h) => {
         const { base, len } = block(h);
@@ -239,7 +242,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       let count = 0;
       for (let k = 1; k < pairs.length; k += 2) count = Math.max(count, Number(pairs[k]) + 1);
       try {
-        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: (op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m) } });
+        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: unsigned((op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m)) } });
         const first = jit.table.grow(count);
         for (let k = 0; k < count; k++) {
           const run = instance.exports[String(k)];
@@ -320,6 +323,10 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       return 0n;
     },
     net_trust: () => 0n,
+    net_listen: () => 0n,
+    net_accept: () => -11n,
+    net_peer: () => 0n,
+    net_shut: () => 0n,
     net_open: (namePtr, port) => {
       const { base, len } = block(namePtr);
       const name = text(base, len);
@@ -337,7 +344,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       c.fromGuest.push(u8().slice(base + Number(at), base + Number(at) + Number(count)));
       return count;
     },
-    net_recv: new WebAssembly.Suspending(async (id, m, at, count, wait) => {
+    net_recv: suspending(async (id, m, at, count, wait) => {
       const c = conns.get(Number(id));
       if (!c) return -9n;
       if (!c.toGuest.waiting && !c.toGuest.ended) {
@@ -354,7 +361,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       if (!c) return 8n;
       return BigInt((c.toGuest.waiting || c.toGuest.ended ? 1 : 0) | 4 | (c.toGuest.ended ? 16 : 0));
     },
-    net_wait: new WebAssembly.Suspending(async (ms) => {
+    net_wait: suspending(async (ms) => {
       const any = [...conns.values()].map((c) => c.toGuest.until());
       const limit = ms < 0n ? [] : [new Promise((r) => setTimeout(r, Number(ms)))];
       await Promise.race([...any, ...limit]);
@@ -368,7 +375,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     },
   };
 
-  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi, nautra_kernel });
+  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: all(wasi), nautra_kernel: all(nautra_kernel) });
   memory = instance.exports.memory;
   let line = "";
   let ended = false;

@@ -3,9 +3,10 @@ fn page(n: Int) -> Int = (n + 4095) / 4096 * 4096
 let ZEROS = bytes.zeros(65536)
 
 fn clear(mut m: Bytes, from: Int, to: Int) -> Unit = {
+  let end = int.min(to, bytes.len(m))
   var at = from
-  while at < to {
-    let n = int.min(65536, to - at)
+  while at < end {
+    let n = int.min(65536, end - at)
     bytes.copy_from(m, ZEROS, at, 0, n)
     at = at + n
   }

@@ -68,7 +68,7 @@ fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
   if gone == [] or cleared < -1 then j
   else {
     let dropped = list.fold(gone, 0, (acc, r) => acc + forget(r.id))
-    if dropped >= 0 then counted(j.space, map.filter(heat_of(j.space), (pc, _) => pc < lo or pc >= hi), map.filter(done_of(j.space), (_, id) => not list.any(gone, (r) => r.id == id)))
+    if dropped >= 0 then counted(j.space, map.filter(heat_of(j.space), (pc, _) => (pc < lo or pc >= hi) and not list.any(gone, (r) => r.lo <= pc and pc < r.hi)), map.filter(done_of(j.space), (_, id) => not list.any(gone, (r) => r.id == id)))
     { ...j, regions: list.filter(j.regions, (r) => not (r.lo < hi and lo < r.hi)) }
   }
 }
