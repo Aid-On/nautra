@@ -17,24 +17,15 @@ fn kept_mark() -> String = "nautra-kept-2"
 
 type Fresh = { tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String }
 
-effect fn begun(mut m: Bytes, tree: vfs.Tree, path: String, args: List[String], envs: List[String], uid: Int, gid: Int, cwd: String, translating: Bool, threshold: Int, seed16: Bytes) -> Result[Start, String] =
+fn planned(tree: vfs.Tree, path: String, args: List[String], cwd: String) -> Result[(Bytes, List[String]), String] =
   match vfs.resolve(tree, cwd, path, true) {
     err(e) => err("${path}: not found (${e})"),
     ok(real) => {
       let node = vfs.node(tree, real) ?? vfs.root_node()
-      let (file, given) = match kernel.scripted(tree, vfs.contents(tree, node), path, args) {
+      ok(match kernel.scripted(tree, vfs.contents(tree, node), path, args) {
         ok(both) => both,
         err(_) => (vfs.contents(tree, node), args),
-      }
-      let img = kernel.load_program(m, tree, file)
-      guard img.problem == "" else err(img.problem)
-      var regs = cpu.fresh()
-      let sp = kernel.prepare_stack(m, img, given, envs, path, seed16)
-      cpu.set_xs(regs, 31, sp)
-      cpu.set_pc(regs, img.entry)
-      let start = kernel.page(img.end)
-      let p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, caps: if uid == 0 then 1 else 0, cwd: cwd }
-      ok({ regs: regs, p: p, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
+      })
     },
   }
 
@@ -78,7 +69,7 @@ fn kept_tree(data: Bytes, base: vfs.Tree) -> Result[vfs.Tree, String] = {
   ok(tree)
 }
 
-effect fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree, translating: Bool, threshold: Int) -> Result[Start, String] = {
+fn restored(data: Bytes, base: vfs.Tree, tree_now: vfs.Tree, translating: Bool, threshold: Int) -> Result[(Start, keep.Reader), String] = {
   let (mark, r00) = keep.text_at(keep.reader(data))
   guard mark == kept_mark() else err("the kept guest is not one this kernel made")
   let (_, r0) = keep.int_at(r00)
@@ -89,7 +80,7 @@ effect fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree
   let (_, r5) = keep.tree_at(r4, base)!
   let tree = tree_now
   let (p, r6) = keep.proc_at(r5, tree, translating, threshold)
-  let r7 = keep.memory_into(m, r6)
+  let r7 = keep.memory_skip(r6)
   let (regs, r8) = keep.data_at(r7)
   let (count, r9) = keep.int_at(r8)
   var at = r9
@@ -105,7 +96,7 @@ effect fn restored(mut m: Bytes, data: Bytes, base: vfs.Tree, tree_now: vfs.Tree
     tasks = map.set(tasks, k, { proc: kernel.drawn_again({ ...proc, files: kernel.unsilenced(proc.files) }), mem: mem, regs: task_regs, state: state, code: code, lender: task_lender })
     at = a7
   }
-  ok({ regs: regs, p: kernel.drawn_again({ ...p, files: kernel.unsilenced(p.files) }), tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space })
+  ok(({ regs: regs, p: kernel.drawn_again({ ...p, files: kernel.unsilenced(p.files) }), tasks: tasks, cur: cur, lender: lender, next_pid: next_pid, next_space: next_space }, r6))
 }
 
 fn waits_for_input(p: kernel.Proc, regs: Bytes) -> Bool = {
@@ -227,7 +218,37 @@ effect fn run_from(fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: Strin
   let resuming = bytes.len(kept) > 0
   let seed16 = random.bytes(16)
   var m = bytes.zeros(if resuming then kept_size(kept) else fresh.memory)
-  let begin = if resuming then restored(m, kept, fresh.tree, tree_now, translate, heat) else begun(m, fresh.tree, fresh.path, fresh.args, fresh.envs, fresh.uid, fresh.gid, fresh.cwd, translate, heat, seed16)
+  var begin: Result[Start, String] = err("")
+  if resuming then {
+    match restored(kept, fresh.tree, tree_now, translate, heat) {
+      err(e) => {
+        begin = err(e)
+      },
+      ok((s, memory_at)) => {
+        let _ = keep.memory_into(m, memory_at)
+        begin = ok(s)
+      },
+    }
+  } else {
+    match planned(fresh.tree, fresh.path, fresh.args, fresh.cwd) {
+      err(e) => {
+        begin = err(e)
+      },
+      ok((file, given)) => {
+        let img = kernel.load_program(m, fresh.tree, file)
+        if img.problem != "" then begin = err(img.problem)
+        else {
+          var regs0 = cpu.fresh()
+          let sp = kernel.prepare_stack(m, img, given, fresh.envs, fresh.path, seed16)
+          cpu.set_xs(regs0, 31, sp)
+          cpu.set_pc(regs0, img.entry)
+          let start = kernel.page(img.end)
+          let p0 = { ...kernel.fresh_proc(fresh.tree, fresh.path, start, img.top), code: jit.fresh(if translate then 1 else 0, heat), uid: fresh.uid, gid: fresh.gid, caps: if fresh.uid == 0 then 1 else 0, cwd: fresh.cwd }
+          begin = ok({ regs: regs0, p: p0, tasks: map.new(), cur: 1, lender: 0, next_pid: 2, next_space: 2 })
+        }
+      },
+    }
+  }
   match begin {
     err(e) => err(e),
     ok(s) => {

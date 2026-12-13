@@ -69,6 +69,20 @@ fn memory_into(mut m: Bytes, r: Reader) -> Reader = {
   at
 }
 
+fn memory_skip(r: Reader) -> Reader = {
+  let (_, first) = int_at(r)
+  var at = first
+  var going = true
+  while going {
+    let (where, next) = int_at(at)
+    if where < 0 then {
+      at = next
+      going = false
+    } else at = { ...next, at: next.at + page() }
+  }
+  at
+}
+
 fn memory_at(r: Reader) -> (Bytes, Reader) = {
   let (size, _) = int_at(r)
   var m = bytes.zeros(size)
