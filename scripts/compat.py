@@ -79,7 +79,7 @@ for image, own in images.items():
         shown = " ".join(command)[:70]
         print(f"{'ok  ' if same else 'DIFF'} {image.split('/')[-1]:24} {shown}  ({middle - began:.1f}s / {ended - middle:.1f}s)", flush=True)
         if not same:
-            print(f"      unkernel: {expected[0]} {expected[1][-200:]!r}")
+            print(f"      recorded: {expected[0]} {expected[1][-200:]!r}")
             print(f"      nautra:   {got[0]} {got[1][-200:]!r} {got[2][-300:]!r}")
     rows.append((image, here, len(cases)))
 

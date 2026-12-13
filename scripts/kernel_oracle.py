@@ -86,7 +86,7 @@ python_lines = [
 python_cases = [["/usr/local/bin/python3", "-c", line] for line in python_lines]
 
 
-def unkernel(image, home, args):
+def recorded(image, home, args):
     kept = answers.get(image, {}).get(json.dumps(args))
     return (kept[0], kept[1]) if kept else (-2, "no answer was recorded")
 
@@ -120,26 +120,26 @@ for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybo
     extra = own + [x for e in image_env for x in ("--env", e)]
     for args in image_cases:
         total += 1
-        expected = unkernel(image, home, args)
+        expected = recorded(image, home, args)
         got_code, got_out, got_err = ours(args, parts, extra)
         same = expected == (got_code, got_out)
         print(("ok   " if same else "FAIL ") + image.split("/")[-1] + " " + " ".join(args).replace("\n", "; ")[:120], flush=True)
         if not same:
             failed += 1
-            print(f"     unkernel: {expected!r}")
+            print(f"     recorded: {expected!r}")
             print(f"     nautra:   {(got_code, got_out)!r}")
             print(f"     stderr:   {got_err[-600:]!r}")
     if image != python_image:
         continue
     for args in image_cases[:4]:
         total += 1
-        expected = unkernel(image, home, args)
+        expected = recorded(image, home, args)
         done = subprocess.run([str(nautra), "run", "--linux", image, *args], env={**env, "NAUTRA_HOME": str(home)}, capture_output=True, text=True, timeout=900)
         same = expected == (done.returncode, done.stdout)
         print(("ok   " if same else "FAIL ") + "nautra run --linux " + " ".join(args).replace("\n", "; ")[:110], flush=True)
         if not same:
             failed += 1
-            print(f"     unkernel: {expected!r}")
+            print(f"     recorded: {expected!r}")
             print(f"     nautra:   {(done.returncode, done.stdout)!r}")
             print(f"     stderr:   {done.stderr[-600:]!r}")
 print(f"{total - failed} of {total} agree")
