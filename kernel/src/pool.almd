@@ -1,0 +1,57 @@
+import self.user
+
+var SPARE: List[Bytes] = []
+
+var LIVE: Int = 0
+
+fn most() -> Int = 3489660928
+
+fn fits(size: Int) -> Bool = list.any(SPARE, (b) => bytes.len(b) >= size) or LIVE + size <= most()
+
+fn can(size: Int) -> Bool = fits(size) or LIVE - idle() + size <= most()
+
+fn idle() -> Int = list.fold(SPARE, 0, (acc, b) => acc + bytes.len(b))
+
+fn blank(size: Int) -> Bytes = {
+  let found = SPARE |> list.enumerate |> list.filter(((_, b)) => bytes.len(b) >= size) |> list.map(((k, b)) => (bytes.len(b), k)) |> list.sort
+  match found {
+    [(_, k), ..] => {
+      let b = list.get(SPARE, k) ?? bytes.new()
+      SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
+      b
+    },
+    [] => {
+      if LIVE + size > most() then {
+        LIVE = LIVE - idle()
+        SPARE = []
+      }
+      LIVE = LIVE + size
+      bytes.zeros(size)
+    },
+  }
+}
+
+fn spare(b: Bytes) -> Unit =
+  if bytes.len(b) > 0 then {
+    SPARE = SPARE + [b]
+  }
+
+fn rounded(n: Int) -> Int = (n + 1048575) / 1048576 * 1048576
+
+fn enough(have: Int, need: Int, cap: Int) -> Int = {
+  let roomy = int.min(cap, int.max(rounded(need) + 1048576, have + have / 2))
+  if can(roomy) then roomy else int.min(cap, rounded(need))
+}
+
+test "a spare block is used again, the smallest that is large enough" {
+  let a = blank(300)
+  let b = blank(100)
+  spare(a)
+  spare(b)
+  assert_eq(bytes.len(blank(90)), 100)
+  assert_eq(bytes.len(blank(90)), 300)
+  assert_eq(LIVE, 400)
+  let c = blank(90)
+  assert_eq(LIVE, 490)
+  assert_eq(bytes.len(c), 90)
+}

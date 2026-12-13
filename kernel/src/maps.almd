@@ -1,10 +1,11 @@
 import self.jit
 import self.nodes
+import self.pool
 import self.room
 import self.state
 import self.user
 
-fn lowest(s: state.Space) -> Int = user.page(s.brk) + 1048576
+fn base_of(s: state.Space) -> Int = s.stack + 8388608
 
 fn file_object(ino: Int) -> Int = 4398046511104 + ino
 
@@ -13,7 +14,7 @@ fn inode_of(object: Int) -> Int = if object >= 4398046511104 then object - 43980
 fn grow(mut m: Bytes, want: Int) -> Int = {
   let at = state.us().space
   let s = state.space(at)
-  if want < s.floor or want > s.top - 65536 then s.brk
+  if want < s.floor or want > s.stack - 65536 then s.brk
   else {
     if want > s.brk then user.clear(m, s.brk, int.min(want, s.peak))
     state.put_space(at, { ...s, brk: want, peak: int.max(s.peak, want) })
@@ -129,14 +130,44 @@ fn copied(to: Int) -> Unit =
     if inode_of(r.object) != 0 then nodes.hold(inode_of(r.object))
   }
 
-fn limit(m: Bytes) -> Int = bytes.len(m) - 8388608
+fn used(s: state.Space) -> List[(Int, Int)] = {
+  let ends = (s.gaps |> list.map(((lo, _)) => lo)) + [s.top]
+  let begins = [s.stack] + (s.gaps |> list.map(((_, hi)) => hi))
+  [(4096, user.page(s.brk))] + (list.zip(begins, ends) |> list.filter(((lo, hi)) => hi > lo))
+}
+
+fn wiped(mut m: Bytes, s: state.Space) -> Unit = {
+  user.clear(m, 4096, user.page(s.peak))
+  user.clear(m, s.stack, s.high)
+}
+
+fn copied_into(mut to: Bytes, m: Bytes, s: state.Space) -> Unit =
+  for (lo, hi) in used(s) {
+    bytes.copy_from(to, m, lo, lo, hi - lo)
+  }
+
+fn widened(mut m: Bytes, s: state.Space, need: Int) -> Bool =
+  if need <= bytes.len(m) then true
+  else if need > s.size or not pool.can(pool.rounded(need)) then false
+  else {
+    var wide = pool.blank(pool.enough(bytes.len(m), need, s.size))
+    copied_into(wide, m, s)
+    var old = m
+    m = wide
+    wiped(old, s)
+    pool.spare(old)
+    true
+  }
 
 fn emptied_at(mut m: Bytes, space: Int, at: Int, size: Int) -> Unit = {
   let s = state.space(space)
-  if at < user.page(s.peak) then user.clear(m, at, at + size)
+  if at >= base_of(s) then {
+    user.clear(m, at, int.min(at + size, s.high))
+    if at + size > s.high then state.put_space(space, { ...s, high: at + size })
+  }
   else {
-    user.clear(m, int.max(at, s.low), at + size)
-    if at < s.low then state.put_space(space, { ...s, low: at })
+    user.clear(m, at, at + size)
+    if at >= s.floor and at + size <= s.stack then state.put_space(space, { ...s, peak: int.max(s.peak, at + size) })
   }
 }
 
@@ -161,14 +192,15 @@ fn unmap(m: Bytes, at: Int, len: Int) -> Int =
     let s = state.us().space
     let to = at + user.page(len)
     cut(m, s, at, to)
-    state.put_room(s, room.give_back(state.room_of(state.space(s)), at, int.min(to, limit(m))))
+    let now = state.space(s)
+    state.put_room(s, room.give_back(state.room_of(now), int.max(at, base_of(now)), to))
     touched(at, to)
     0
   }
 
 fn placed(s: state.Space, want: Int, size: Int, fixed: Bool) -> Option[(Int, room.Room)] =
-  if not fixed then room.take(state.room_of(s), size, lowest(s))
-  else if want < user.page(s.brk) then some((want, state.room_of(s)))
+  if not fixed then room.take(state.room_of(s), size, s.size)
+  else if want < base_of(s) then some((want, state.room_of(s)))
   else some((want, room.claim(state.room_of(s), want, want + size)))
 
 fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: Int, off: Int) -> Int = {
@@ -185,11 +217,11 @@ fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: In
   else if not anonymous and v.kind != state.file_kind() and v.kind != state.zero_kind() then -19
   else if not anonymous and v.kind == state.file_kind() and int.band(v.flags, 3) == 1 then -13
   else if not anonymous and shared and int.band(rights, 2) != 0 and v.kind == state.file_kind() and int.band(v.flags, 3) != 2 then -13
-  else if fixed and (want < 4096 or want + size > bytes.len(m)) then -12
-  else if int.band(flags, 1048576) != 0 and not room.free(state.room_of(s), want, want + size) and want + size > s.top then -17
+  else if fixed and (want < 4096 or want + size > s.size) then -12
+  else if int.band(flags, 1048576) != 0 and (want < s.peak or not room.free(state.room_of(s), want, want + size)) then -17
   else match placed(s, want, size, fixed) {
     none => -12,
-    some((addr, left)) => {
+    some((addr, left)) => if not widened(m, s, addr + size) then -12 else {
       if fixed then cut(m, at, addr, addr + size)
       state.put_room(at, left)
       emptied_at(m, at, addr, size)
@@ -227,16 +259,16 @@ fn remap(mut m: Bytes, old: Int, old_size: Int, new_size: Int, flags: Int, to: I
     }
     old
   }
-  else if int.band(flags, 2) == 0 and room.free(r, old + had, old + want) and region == none then {
+  else if int.band(flags, 2) == 0 and old >= base_of(s) and room.free(r, old + had, old + want) and region == none and widened(m, s, old + want) then {
     state.put_room(at, room.claim(r, old + had, old + want))
     emptied_at(m, at, old + had, want - had)
     touched(old + had, old + want)
     old
   }
   else if int.band(flags, 1) == 0 then -12
-  else match (if int.band(flags, 2) != 0 then placed(s, to, want, true) else room.take(r, want, lowest(s))) {
+  else match (if int.band(flags, 2) != 0 then placed(s, to, want, true) else room.take(r, want, s.size)) {
     none => -12,
-    some((addr, left)) => {
+    some((addr, left)) => if not widened(m, s, addr + want) then -12 else {
       if int.band(flags, 2) != 0 then cut(m, at, addr, addr + want)
       state.put_room(at, left)
       let kept = bytes.slice(m, old, old + int.min(had, want))

@@ -1,15 +1,18 @@
 import self.bits
 import self.nodes
 import self.state
+import self.pool
 import self.user
 
-type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int, problem: String }
+type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, stack: Int, top: Int, problem: String }
 
 type Loaded = { entry: Int, phdr: Int, phnum: Int, end: Int, bad: String }
 
 type Head = { off: Int, va: Int, filesz: Int, memsz: Int, kind: Int }
 
 fn stack_room() -> Int = 8388608
+
+fn heap_room() -> Int = 33554432
 
 fn restorer() -> Int = 8192
 
@@ -61,7 +64,7 @@ fn place_elf(mut m: Bytes, ino: Int, head: Bytes, all: List[Head], base: Int, li
   { entry: base + (bytes.get_i64_le(head, 24) ?? 0), phdr: at, phnum: list.len(all), end: end, bad: bad }
 }
 
-fn failed(why: String) -> Image = { entry: 0, start: 0, phdr: 0, phnum: 0, end: 0, base: 0, top: 0, problem: why }
+fn failed(why: String) -> Image = { entry: 0, start: 0, phdr: 0, phnum: 0, end: 0, base: 0, stack: 0, top: 0, problem: why }
 
 fn interpreter_of(ino: Int) -> String = {
   let head = head_of(ino)
@@ -71,26 +74,33 @@ fn interpreter_of(ino: Int) -> String = {
   }
 }
 
-fn load(mut m: Bytes, ino: Int, loader: Int) -> Image = {
+fn load(mut m: Bytes, ino: Int, loader: Int, cap: Int) -> Image = {
   let head = head_of(ino)
   if check_elf(head) != 0 then failed("not an arm64 executable")
   else {
     let all = heads(ino, head)
     let base = if bytes.get_u16_le(head, 16) == some(3) then 4194304 else 0
-    let ceiling = bytes.len(m) - stack_room()
+    let (_, highest) = span(all)
+    let ld_head = if loader == 0 then bytes.new() else head_of(loader)
+    let ld_all = if loader == 0 then [] else heads(loader, ld_head)
+    let (low, high) = if loader == 0 then (0, 0) else span(ld_all)
+    let stack = int.band(base + highest + heap_room() + 65535, int.bnot(65535))
+    let at = stack + stack_room() + 65536
+    let top = at + high - low
+    if top <= cap and bytes.len(m) < top then {
+      pool.spare(m)
+      m = pool.blank(pool.enough(bytes.len(m), top, cap))
+    }
+    let ceiling = int.min(bytes.len(m), stack)
     let main = place_elf(m, ino, head, all, base, ceiling)
     bytes.put_u32_le(m, restorer(), 3531608424)
     bytes.put_u32_le(m, restorer() + 4, 3556769793)
     if main.bad != "" then failed(main.bad)
-    else if loader == 0 then { entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling, problem: "" }
+    else if loader == 0 then { entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, stack: stack, top: at, problem: "" }
     else {
-      let ld_head = head_of(loader)
-      let ld_all = heads(loader, ld_head)
-      let (low, high) = span(ld_all)
-      let at = int.band(ceiling - (high - low) - 65536, int.bnot(65535))
-      let placed = place_elf(m, loader, ld_head, ld_all, at - low, ceiling)
+      let placed = place_elf(m, loader, ld_head, ld_all, at - low, bytes.len(m))
       if check_elf(ld_head) != 0 or placed.bad != "" then failed("the program's interpreter cannot be loaded")
-      else { entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at, problem: "" }
+      else { entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, stack: stack, top: top, problem: "" }
     }
   }
 }
@@ -106,7 +116,8 @@ fn stack_size(args: List[Bytes], envs: List[Bytes]) -> Int =
   list.fold(args + envs, 8192, (acc, b) => acc + bytes.len(b) + 9)
 
 fn prepare_stack(mut m: Bytes, img: Image, args: List[Bytes], envs: List[Bytes], exe: String, seed16: Bytes, p: state.Proc) -> Int = {
-  var at = push_bytes(m, bytes.len(m) - 16, bytes.from_string(exe))
+  let ceiling = img.stack + stack_room() - 16
+  var at = push_bytes(m, ceiling, bytes.from_string(exe))
   let execfn = at
   at = push_bytes(m, at, bytes.from_string("aarch64"))
   let platform = at

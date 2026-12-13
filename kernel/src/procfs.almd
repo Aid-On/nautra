@@ -177,7 +177,7 @@ fn short(p: state.Proc) -> String = state.thread(p.pid).name
 
 fn resident(p: state.Proc) -> Int = {
   let s = state.space(p.space)
-  if s.size == 0 then 0 else (s.brk - s.floor + (s.size - s.top) - list.fold(s.gaps, 0, (acc, (lo, hi)) => acc + hi - lo)) / 1024
+  if s.size == 0 then 0 else (s.brk - s.floor + (s.top - s.stack) - list.fold(s.gaps, 0, (acc, (lo, hi)) => acc + hi - lo)) / 1024
 }
 
 fn line(k: String, v: String) -> String = "${k}:\t${v}\n"
@@ -204,7 +204,7 @@ fn stat_line(p: state.Proc) -> String = {
   let s = state.space(p.space)
   let ticks = p.spent / 10000000
   let front = "${p.pid} (${short(p)}) ${letter(p)} ${p.ppid} ${p.pgid} ${p.sid} 0 -1 4194304 0 0 0 0 ${ticks} 0 0 0 20 0 ${int.max(list.len(state.threads_of(p.pid)), 1)} 0 ${p.born / 10000000}"
-  front + " ${(resident(p) + 4096) * 1024} ${resident(p) / 4} 18446744073709551615 ${s.floor} ${s.floor} ${s.size} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 ${s.floor} ${s.brk} ${s.brk} 0 0 0 0 ${p.code}\n"
+  front + " ${(resident(p) + 4096) * 1024} ${resident(p) / 4} 18446744073709551615 ${s.floor} ${s.floor} ${s.stack + 8388608} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 ${s.floor} ${s.brk} ${s.brk} 0 0 0 0 ${p.code}\n"
 }
 
 fn maps(p: state.Proc) -> String = {
@@ -212,11 +212,11 @@ fn maps(p: state.Proc) -> String = {
   if s.size == 0 then ""
   else {
     let row = (lo: Int, hi: Int, rights: String, name: String) => if hi <= lo then "" else "${hex(lo, 8)}-${hex(hi, 8)} ${rights} 00000000 00:00 0 ${if name == "" then "" else string.repeat(" ", 25) + name}\n"
-    let stack = s.size - 8388608
-    let ends = (s.gaps |> list.map(((lo, _)) => lo)) + [stack]
-    let begins = [s.top] + (s.gaps |> list.map(((_, hi)) => hi))
+    let base = s.stack + 8388608
+    let ends = (s.gaps |> list.map(((lo, _)) => lo)) + [s.top]
+    let begins = [base] + (s.gaps |> list.map(((_, hi)) => hi))
     let mapped = list.zip(begins, ends) |> list.map(((lo, hi)) => row(lo, hi, "rwxp", "")) |> list.join("")
-    row(4194304, s.floor, "r-xp", p.exe) + row(s.floor, user.page(s.brk), "rw-p", "[heap]") + mapped + row(stack, s.size, "rw-p", "[stack]")
+    row(4194304, s.floor, "r-xp", p.exe) + row(s.floor, user.page(s.brk), "rw-p", "[heap]") + row(s.stack, base, "rw-p", "[stack]") + mapped
   }
 }
 

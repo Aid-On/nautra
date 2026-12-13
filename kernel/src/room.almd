@@ -1,73 +1,75 @@
-type Room = { top: Int, gaps: List[(Int, Int)] }
+type Room = { end: Int, gaps: List[(Int, Int)] }
 
-fn whole(top: Int) -> Room = { top: top, gaps: [] }
+fn from(start: Int) -> Room = { end: start, gaps: [] }
 
-fn settled(r: Room) -> Room = match list.get(r.gaps, 0) {
-  some((lo, hi)) => if lo <= r.top then { top: hi, gaps: list.drop(r.gaps, 1) } else r,
+fn settled(r: Room) -> Room = match list.last(r.gaps) {
+  some((lo, hi)) => if hi >= r.end then { end: lo, gaps: list.take(r.gaps, list.len(r.gaps) - 1) } else r,
   none => r,
 }
 
 fn give_back(r: Room, from: Int, to: Int) -> Room = {
-  let lo = int.max(from, r.top)
-  if lo >= to then r
+  let hi = int.min(to, r.end)
+  if from >= hi then r
   else {
-    let below = list.filter(r.gaps, ((_, hi)) => hi < lo)
-    let above = list.filter(r.gaps, ((start, _)) => start > to)
+    let below = list.filter(r.gaps, ((_, end)) => end < from)
+    let above = list.filter(r.gaps, ((start, _)) => start > hi)
     let (start, end) = r.gaps
-      |> list.filter(((a, b)) => b >= lo and a <= to)
-      |> list.fold((lo, to), ((x, y), (a, b)) => (int.min(x, a), int.max(y, b)))
+      |> list.filter(((a, b)) => b >= from and a <= hi)
+      |> list.fold((from, hi), ((x, y), (a, b)) => (int.min(x, a), int.max(y, b)))
     settled({ ...r, gaps: below + [(start, end)] + above })
   }
 }
 
 fn claim(r: Room, from: Int, to: Int) -> Room = {
-  let opened = if from < r.top then { top: from, gaps: if to < r.top then [(to, r.top)] + r.gaps else r.gaps } else r
+  let opened = if to > r.end then { end: to, gaps: if from > r.end then r.gaps + [(r.end, from)] else r.gaps } else r
   { ...opened, gaps: opened.gaps |> list.flat_map(((lo, hi)) =>
     if hi <= from or lo >= to then [(lo, hi)]
     else (if lo < from then [(lo, from)] else []) + (if hi > to then [(to, hi)] else [])) }
 }
 
-fn free(r: Room, from: Int, to: Int) -> Bool = list.any(r.gaps, ((lo, hi)) => lo <= from and to <= hi)
+fn free(r: Room, from: Int, to: Int) -> Bool = from >= r.end or list.any(r.gaps, ((lo, hi)) => lo <= from and to <= hi)
 
-fn take(r: Room, size: Int, floor: Int) -> Option[(Int, Room)] =
-  match r.gaps |> list.reverse |> list.find(((lo, hi)) => hi - lo >= size) {
-    some((_, hi)) => some((hi - size, claim(r, hi - size, hi))),
-    none => if r.top - size < floor then none else some((r.top - size, { ...r, top: r.top - size })),
+fn take(r: Room, size: Int, limit: Int) -> Option[(Int, Room)] =
+  match r.gaps |> list.find(((lo, hi)) => hi - lo >= size) {
+    some((lo, _)) => some((lo, claim(r, lo, lo + size))),
+    none => if r.end + size > limit then none else some((r.end, { ...r, end: r.end + size })),
   }
 
 test "room given back is taken again" {
-  let (a, one) = take(whole(1000), 100, 0) ?? (0, whole(0))
-  let (b, two) = take(one, 100, 0) ?? (0, whole(0))
-  let (c, three) = take(two, 100, 0) ?? (0, whole(0))
-  assert_eq([a, b, c], [900, 800, 700])
-  let middle = give_back(three, 800, 900)
-  assert_eq(middle, { top: 700, gaps: [(800, 900)] })
-  let (again, full) = take(middle, 60, 0) ?? (0, whole(0))
-  assert_eq(again, 840)
-  assert_eq(full, { top: 700, gaps: [(800, 840)] })
-  assert_eq(give_back(give_back(full, 840, 900), 700, 800), { top: 900, gaps: [] })
+  let (a, one) = take(from(1000), 100, 9000) ?? (0, from(0))
+  let (b, two) = take(one, 100, 9000) ?? (0, from(0))
+  let (c, three) = take(two, 100, 9000) ?? (0, from(0))
+  assert_eq([a, b, c], [1000, 1100, 1200])
+  let middle = give_back(three, 1100, 1200)
+  assert_eq(middle, { end: 1300, gaps: [(1100, 1200)] })
+  let (again, full) = take(middle, 60, 9000) ?? (0, from(0))
+  assert_eq(again, 1100)
+  assert_eq(full, { end: 1300, gaps: [(1160, 1200)] })
+  assert_eq(give_back(give_back(full, 1100, 1160), 1200, 1300), { end: 1100, gaps: [] })
 }
 
 test "neighbours are joined, and what is already free can be given back again" {
-  let r = { top: 100, gaps: [(200, 300), (400, 500)] }
-  assert_eq(give_back(r, 300, 400), { top: 100, gaps: [(200, 500)] })
-  assert_eq(give_back(r, 250, 450), { top: 100, gaps: [(200, 500)] })
+  let r = { end: 600, gaps: [(200, 300), (400, 500)] }
+  assert_eq(give_back(r, 300, 400), { end: 600, gaps: [(200, 500)] })
+  assert_eq(give_back(r, 250, 450), { end: 600, gaps: [(200, 500)] })
   assert_eq(give_back(r, 220, 280), r)
-  assert_eq(give_back(r, 0, 150), { top: 150, gaps: [(200, 300), (400, 500)] })
-  assert_eq(give_back(r, 0, 100), r)
+  assert_eq(give_back(r, 550, 700), { end: 550, gaps: [(200, 300), (400, 500)] })
+  assert_eq(give_back(r, 450, 700), { end: 400, gaps: [(200, 300)] })
+  assert_eq(give_back(r, 600, 700), r)
 }
 
 test "a fixed place is no longer free" {
-  let r = { top: 100, gaps: [(200, 300)] }
-  assert_eq(claim(r, 220, 240), { top: 100, gaps: [(200, 220), (240, 300)] })
-  assert_eq(claim(r, 150, 250), { top: 100, gaps: [(250, 300)] })
-  assert_eq(claim(r, 40, 60), { top: 40, gaps: [(60, 100), (200, 300)] })
-  assert_eq(claim(r, 40, 250), { top: 40, gaps: [(250, 300)] })
+  let r = { end: 400, gaps: [(200, 300)] }
+  assert_eq(claim(r, 220, 240), { end: 400, gaps: [(200, 220), (240, 300)] })
+  assert_eq(claim(r, 250, 350), { end: 400, gaps: [(200, 250)] })
+  assert_eq(claim(r, 440, 460), { end: 460, gaps: [(200, 300), (400, 440)] })
+  assert_eq(claim(r, 250, 460), { end: 460, gaps: [(200, 250)] })
   assert(free(r, 200, 300))
-  assert(not free(r, 150, 250))
+  assert(free(r, 400, 900))
+  assert(not free(r, 250, 350))
 }
 
-test "no room below the floor" {
-  assert(take(whole(1000), 600, 500) == none)
-  assert(take({ top: 600, gaps: [(700, 800)] }, 200, 500) == none)
+test "no room past the limit" {
+  assert(take(from(1000), 600, 1500) == none)
+  assert(take({ end: 900, gaps: [(700, 800)] }, 200, 1000) == none)
 }
