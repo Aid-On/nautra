@@ -92,6 +92,9 @@ fn remove(t: Tree, path: String) -> Tree = {
   { ...t, nodes: nodes, children: map.set(kids, up, siblings) }
 }
 
+fn opaque(t: Tree, dir: String, added: Map[String, Bool]) -> Tree =
+  (map.get(t.children, dir) ?? []) |> list.filter((k) => not map.contains(added, join(dir, k))) |> list.fold(t, (acc, k) => remove(acc, join(dir, k)))
+
 fn add_layer(t: Tree, data: Bytes) -> Tree = {
   let layer = list.len(t.layers)
   var tree = { ...t, layers: t.layers + [data] }
@@ -124,7 +127,7 @@ fn add_layer(t: Tree, data: Bytes) -> Tree = {
       if string.starts_with(name, ".wh.") then {
         if name == ".wh..wh..opq" then {
           let dir = parent(path)
-          tree = (map.get(tree.children, dir) ?? []) |> list.filter((k) => not map.contains(added, join(dir, k))) |> list.fold(tree, (acc, k) => remove(acc, join(dir, k)))
+          tree = opaque(tree, dir, added)
         } else tree = remove(tree, join(parent(path), string.slice(name, 4, string.len(name))))
       } else if flag == 49 then {
         match map.get(tree.nodes, layer_path(tree, clean(link))) {
