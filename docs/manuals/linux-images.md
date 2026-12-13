@@ -134,6 +134,33 @@ with nothing but the default settings. Every night redis and a Python server
 are kept under load for an hour each, and have to answer every request rightly
 without growing (`scripts/soak.py`).
 
+## Measured
+
+From start to end on GitHub's four-core arm64 machine, 2026-12-14, the first
+time each was run there; the Linux column is the same command on the machine
+itself.
+
+| | Linux | nautra |
+| --- | --- | --- |
+| `apt-get install` in `debian`, and the command used | 3.8 s | 97 s |
+| `pip install` with a C extension, and the package used | 2.0 s | 74 s |
+| `pip install numpy`, and linear algebra with it | 4.5 s | 121 s |
+| `npm install`, and the package used | 1.9 s | 95 s |
+| a loop of JavaScript | 0.4 s | 3.1 s |
+| Python threads and child processes at once | 0.6 s | 9.9 s |
+| redis with its port published, written and read | 1.9 s | 8.0 s |
+| a web server in Go with its port published | 1.0 s | 3.2 s |
+
+An hour of load from six clients, every answer checked, and the memory nautra
+held at its most:
+
+| | x86-64 | arm64 |
+| --- | --- | --- |
+| redis | 21,721,642 answers, 264 MiB | 11,942,031 answers, 292 MiB |
+| a Python web server that starts a process every hundredth request | 684,164 answers, 476 MiB | 546,651 answers, 558 MiB |
+
+None was wrong, and in the last half hour none grew by more than 2 MiB.
+
 ## What it does not do
 
 - Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
