@@ -1,5 +1,5 @@
 import self.bits
-import self.simd
+import self.fpvector
 
 fn at_pc() -> Int = 256
 fn at_flags() -> Int = 264
@@ -9,6 +9,7 @@ fn at_detail() -> Int = 288
 fn at_fpcr() -> Int = 304
 fn at_fpsr() -> Int = 312
 fn at_count() -> Int = 320
+fn at_reserved() -> Int = 328
 fn at_v() -> Int = 512
 fn size() -> Int = 1024
 
@@ -19,6 +20,7 @@ fn system_call() -> Int = 3
 fn breakpoint() -> Int = 4
 fn counter_read() -> Int = 5
 fn slice_over() -> Int = 6
+fn code_written() -> Int = 7
 
 fn fresh() -> Bytes = bytes.zeros(size())
 
@@ -255,12 +257,15 @@ fn system(mut m: Bytes, i: Int) -> Unit = {
   let crm = bits.field(i, 8, 4)
   let op2 = bits.field(i, 5, 3)
   let t = bits.field(i, 0, 5)
-  if op0 == 0 then ()
+  if op0 == 0 then {
+    if op1 == 3 and crn == 3 and op2 == 2 then release(m)
+  }
   else if op0 == 1 then {
     if not read and op1 == 3 and crn == 7 and crm == 4 and op2 == 1 then {
       let a = int.band(x(m, t), int.bnot(63))
       if inside(m, a, 64) then bytes.copy_from(m, bytes.zeros(64), a, 0, 64) else halt(m, bad_address(), a)
     }
+    else if not read and op1 == 3 and crn == 7 and crm == 5 and op2 == 1 then halt(m, code_written(), int.band(x(m, t), int.bnot(63)))
   }
   else if read then match (op0, op1, crn, crm, op2) {
     (3, 3, 13, 0, 2) => set_x(m, t, word(m, at_tls())),
@@ -290,7 +295,7 @@ fn memory(mut m: Bytes, i: Int, here: Int) -> Unit =
   else if bits.field(i, 27, 3) == 5 then pair(m, i)
   else if bits.field(i, 27, 3) == 7 then single(m, i)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(m, i)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 and bits.bit(i, 21) == 0 and bits.bit(i, 13) == 0 then lane(m, i)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 then lane(m, i)
   else undefined(m, i)
 
 fn literal(mut m: Bytes, i: Int, here: Int) -> Unit = {
@@ -316,6 +321,8 @@ fn literal(mut m: Bytes, i: Int, here: Int) -> Unit = {
   }
 }
 
+fn release(mut m: Bytes) -> Unit = put(m, at_reserved(), 0)
+
 fn exclusive(mut m: Bytes, i: Int) -> Unit = {
   let n = int.bshl(1, bits.field(i, 30, 2))
   let acquire_release = bits.bit(i, 23) == 1
@@ -331,7 +338,8 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
     let expected = bits.fit(x(m, s), if n == 8 then 1 else 0)
     let masked_expected = if n < 4 then int.band(expected, bits.ones(n * 8)) else expected
     if stop(m) == running() then {
-      if old == masked_expected then store(m, a, n, x(m, t))
+      let fresh_word = x(m, t)
+      if old == masked_expected then store(m, a, n, fresh_word)
       set_x(m, s, old)
     }
   }
@@ -341,12 +349,23 @@ fn exclusive(mut m: Bytes, i: Int) -> Unit = {
     let v = peek(m, a, n)
     if two then touch(m, a + n, n)
     let v2 = if two then peek(m, a + n, n) else 0
+    if not acquire_release and stop(m) == running() then put(m, at_reserved(), a)
     set_x(m, t, v)
     if two then set_x(m, t2, v2)
-  } else {
-    store(m, a, n, x(m, t))
-    if two then store(m, a + n, n, x(m, t2))
-    if not acquire_release then set_x(m, s, 0)
+  }
+  else if acquire_release then store(m, a, n, x(m, t))
+  else {
+    touch(m, a, if two then n * 2 else n)
+    if stop(m) == running() then {
+      let held = word(m, at_reserved()) == a
+      release(m)
+      if held then {
+        store(m, a, n, x(m, t))
+        let second = x(m, t2)
+        if two then store(m, a + n, n, second)
+      }
+      set_x(m, s, if held then 0 else 1)
+    }
   }
 }
 
@@ -513,43 +532,46 @@ fn lane(mut m: Bytes, i: Int) -> Unit = {
   let q = bits.bit(i, 30)
   let loading = bits.bit(i, 22) == 1
   let post = bits.bit(i, 23) == 1
-  let opcode = bits.field(i, 13, 3)
+  let kind = bits.field(i, 14, 2)
+  let selem = bits.bit(i, 13) * 2 + bits.bit(i, 21) + 1
   let s = bits.bit(i, 12)
   let sz = bits.field(i, 10, 2)
   let n = bits.field(i, 5, 5)
   let t = bits.field(i, 0, 5)
-  let (eb, index) = match opcode {
+  let (eb, index) = match kind {
     0 => (1, q * 8 + s * 4 + sz),
-    2 => (2, q * 4 + s * 2 + int.bshr(sz, 1)),
-    4 => if sz == 0 then (4, q * 2 + s) else (8, q),
-    _ => (int.bshl(1, sz), -1),
+    1 => if int.band(sz, 1) == 0 then (2, q * 4 + s * 2 + int.bshr(sz, 1)) else (0, -1),
+    2 => if sz == 0 then (4, q * 2 + s) else if sz == 1 and s == 0 then (8, q) else (0, -1),
+    _ => if loading and s == 0 then (int.bshl(1, sz), 0) else (0, -1),
   }
   let base = xs(m, n)
-  if opcode == 6 then {
-    if not loading then undefined(m, i)
-    else {
-      touch(m, base, eb)
-      let v = peek(m, base, eb)
-      var out = bytes.zeros(16)
-      for k in list.range(0, (if q == 1 then 16 else 8) / eb) {
-        match eb {
-          1 => bytes.put_u8(out, k, v),
-          2 => bytes.put_u16_le(out, k * 2, v),
-          4 => bytes.put_u32_le(out, k * 4, v),
-          _ => bytes.put_i64_le(out, k * 8, v),
+  let total = selem * eb
+  if index < 0 then undefined(m, i)
+  else if not inside(m, base, total) then halt(m, bad_address(), base)
+  else {
+    for j in list.range(0, selem) {
+      let r = int.band(t + j, 31)
+      let a = base + j * eb
+      if kind == 3 then {
+        let v = peek(m, a, eb)
+        var out = bytes.zeros(16)
+        for k in list.range(0, (if q == 1 then 16 else 8) / eb) {
+          match eb {
+            1 => bytes.put_u8(out, k, v),
+            2 => bytes.put_u16_le(out, k * 2, v),
+            4 => bytes.put_u32_le(out, k * 4, v),
+            _ => bytes.put_i64_le(out, k * 8, v),
+          }
         }
+        bytes.copy_from(m, out, vat(r), 0, 16)
       }
-      bytes.copy_from(m, out, vat(t), 0, 16)
+      else if loading then bytes.copy_within(m, a, a + eb, vat(r) + index * eb)
+      else bytes.copy_within(m, vat(r) + index * eb, vat(r) + index * eb + eb, a)
     }
-  } else if index < 0 then undefined(m, i)
-  else if loading then {
-    if inside(m, base, eb) then bytes.copy_within(m, base, base + eb, vat(t) + index * eb) else halt(m, bad_address(), base)
-  } else {
-    if inside(m, base, eb) then bytes.copy_within(m, vat(t) + index * eb, vat(t) + index * eb + eb, base) else halt(m, bad_address(), base)
-  }
-  if post then {
-    let mm = bits.field(i, 16, 5)
-    set_xs(m, n, bits.add(base, if mm == 31 then eb else x(m, mm)))
+    if post then {
+      let mm = bits.field(i, 16, 5)
+      set_xs(m, n, bits.add(base, if mm == 31 then total else x(m, mm)))
+    }
   }
 }
 
@@ -670,6 +692,94 @@ fn three_source(mut regs: Bytes, i: Int, sf: Int, d: Int, n: Int, mm: Int) -> Un
 }
 
 fn floating(mut regs: Bytes, i: Int) -> Unit = {
-  let f = simd.execute(regs, i, flags(regs))
+  let f = fpvector.execute(regs, i, flags(regs))
   if f < 0 then undefined(regs, i) else set_flags(regs, f)
+}
+
+test "IC IVAU stops with the cache line whose code was written, after the instruction" {
+  var m = bytes.zeros(65536)
+  set_pc(m, 8192)
+  set_x(m, 3, 12345)
+  bytes.put_u32_le(m, 8192, 3574297891)
+  advance(m)
+  assert_eq(stop(m), code_written())
+  assert_eq(detail(m), 12288)
+  assert_eq(pc(m), 8196)
+}
+
+test "LD4R loads four structures and copies each into every lane of its register" {
+  var m = bytes.zeros(65536)
+  set_xs(m, 10, 8192)
+  bytes.put_u32_le(m, 8192, 11)
+  bytes.put_u32_le(m, 8196, 22)
+  bytes.put_u32_le(m, 8200, 33)
+  bytes.put_u32_le(m, 8204, 44)
+  set_pc(m, 4096)
+  bytes.put_u32_le(m, 4096, 1298196800)
+  advance(m)
+  assert_eq(stop(m), running())
+  assert_eq(vlo(m, 0), 11 + int.bshl(11, 32))
+  assert_eq(vhi(m, 1), 22 + int.bshl(22, 32))
+  assert_eq(vlo(m, 2), 33 + int.bshl(33, 32))
+  assert_eq(vhi(m, 3), 44 + int.bshl(44, 32))
+  assert_eq(xs(m, 10), 8192)
+}
+
+test "LD2R of bytes fills the low half, clears the high half, wraps from v31 to v0 and moves the base" {
+  var m = bytes.zeros(65536)
+  set_xs(m, 1, 9000)
+  bytes.put_u8(m, 9000, 90)
+  bytes.put_u8(m, 9001, 165)
+  set_v(m, 31, 7, 7)
+  set_pc(m, 4096)
+  bytes.put_u32_le(m, 4096, 234864702)
+  advance(m)
+  assert_eq(vlo(m, 30), 6510615555426900570)
+  assert_eq(vhi(m, 30), 0)
+  assert_eq(vlo(m, 31), -6510615555426900571)
+  assert_eq(vhi(m, 31), 0)
+  assert_eq(xs(m, 1), 9002)
+}
+
+test "LD3 and ST4 to one lane move one element per register and leave the other lanes" {
+  var m = bytes.zeros(65536)
+  set_xs(m, 2, 12000)
+  bytes.put_u16_le(m, 12000, 4369)
+  bytes.put_u16_le(m, 12002, 8738)
+  bytes.put_u16_le(m, 12004, 13107)
+  set_v(m, 4, 5, 6)
+  set_pc(m, 4096)
+  bytes.put_u32_le(m, 4096, 1296070724)
+  advance(m)
+  assert_eq(vlo(m, 4), 5)
+  assert_eq(vhi(m, 4), 6 + int.bshl(4369, 48))
+  assert_eq(vhi(m, 6), int.bshl(13107, 48))
+  set_xs(m, 5, 10000)
+  set_v(m, 31, 0, 1)
+  set_v(m, 0, 0, 2)
+  set_v(m, 1, 0, 3)
+  set_v(m, 2, 0, 4)
+  set_pc(m, 4100)
+  bytes.put_u32_le(m, 4100, 1293984959)
+  advance(m)
+  assert_eq(bytes.get_i64_le(m, 10000) ?? 0, 1)
+  assert_eq(bytes.get_i64_le(m, 10024) ?? 0, 4)
+}
+
+test "ST2 to one lane moves the base by a register, and an unallocated lane form is undefined" {
+  var m = bytes.zeros(65536)
+  set_xs(m, 3, 11000)
+  set_xs(m, 9, 100)
+  set_v(m, 7, 0, int.bshl(77, 32))
+  set_v(m, 8, 0, int.bshl(88, 32))
+  set_pc(m, 4096)
+  bytes.put_u32_le(m, 4096, 1302958183)
+  advance(m)
+  assert_eq(bytes.get_u32_le(m, 11000) ?? 0, 77)
+  assert_eq(bytes.get_u32_le(m, 11004) ?? 0, 88)
+  assert_eq(xs(m, 3), 11100)
+  set_pc(m, 4100)
+  bytes.put_u32_le(m, 4100, 222315588)
+  advance(m)
+  assert_eq(stop(m), bad_instruction())
 }

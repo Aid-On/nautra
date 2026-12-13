@@ -17,6 +17,7 @@ on:
       - src/grants.almd
       - kernel/src/**
       - scripts/build-playground.sh
+      - scripts/playground_starts.mjs
       - .github/workflows/docs.yml
   pull_request:
     paths:
@@ -28,6 +29,7 @@ on:
       - src/grants.almd
       - kernel/src/**
       - scripts/build-playground.sh
+      - scripts/playground_starts.mjs
       - .github/workflows/docs.yml
   workflow_dispatch:
 
@@ -63,6 +65,11 @@ jobs:
         run: npm run build
         env:
           ASTRO_TELEMETRY_DISABLED: 1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: The playground's Linux starts, and its shell answers
+        run: node scripts/playground_starts.mjs site/dist/playground
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

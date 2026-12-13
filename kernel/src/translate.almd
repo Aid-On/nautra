@@ -1,4 +1,6 @@
 import self.bits
+import self.cpu
+import self.crypto
 import self.simd
 import self.wasm
 
@@ -438,7 +440,10 @@ fn emit(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = match bits.field(i, 
   5 => register(out, i),
   13 => register(out, i),
   7 => vector(out, i),
-  15 => vector(out, i),
+  15 => {
+    let f = floating(out, i, here, j)
+    if f > 0 then f else vector(out, i)
+  },
   _ => 0,
 }
 
@@ -697,7 +702,13 @@ fn system(mut out: Bytes, i: Int) -> Int = {
   let crm = bits.field(i, 8, 4)
   let op2 = bits.field(i, 5, 3)
   let t = bits.field(i, 0, 5)
-  if op0 == 0 then 1
+  if op0 == 0 then {
+    if op1 == 3 and crn == 3 and op2 == 2 then {
+      k(out, 0)
+      regstore(out, cpu.at_reserved())
+    }
+    1
+  }
   else if op0 == 1 then 0
   else if read then match (op0, op1, crn, crm, op2) {
     (3, 3, 13, 0, 2) => {
@@ -769,6 +780,7 @@ fn memory(mut out: Bytes, i: Int, here: Int, j: Int) -> Int =
   else if bits.field(i, 27, 3) == 5 then pair(out, i, here, j)
   else if bits.field(i, 27, 3) == 7 then single(out, i, here, j)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(out, i, here, j)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 and bits.bit(i, 21) == 0 then one_lane(out, i, here, j)
   else 0
 
 fn literal(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
@@ -1750,7 +1762,449 @@ fn swar_zero(mut out: Bytes, w: Int, nonzero: Bool) -> Unit = {
 
 fn half(mut out: Bytes, n: Int, hi: Bool) -> Unit = if hi then vhi(out, n) else vlo(out, n)
 
+fn fload(mut out: Bytes, n: Int, double: Bool) -> Unit = {
+  g(out, l_rb())
+  wasm.access(out, if double then 43 else 42, if double then 3 else 2, vat(n))
+}
+
+fn as_bits(mut out: Bytes, double: Bool) -> Unit =
+  if double then o(out, 189)
+  else {
+    o(out, 188)
+    o(out, 173)
+  }
+
+fn put_low(mut out: Bytes, d: Int) -> Unit = {
+  s(out, l_u())
+  g(out, l_rb())
+  g(out, l_u())
+  wasm.access(out, 55, 3, vat(d))
+  g(out, l_rb())
+  k(out, 0)
+  wasm.access(out, 55, 3, vat(d) + 8)
+}
+
+fn unless_nan(mut out: Bytes, double: Bool) -> Unit = {
+  wasm.tee(out, l_u())
+  k(out, if double then 9223372036854775807 else 2147483647)
+  o(out, 131)
+  k(out, if double then 9218868437227405312 else 2139095040)
+  o(out, 86)
+  wasm.br_if(out, exit_depth(out))
+  g(out, l_u())
+}
+
+fn saturate(mut out: Bytes, double: Bool, wide: Bool, unsigned: Bool) -> Unit = {
+  o(out, 252)
+  wasm.uleb(out, (if wide then 4 else 0) + (if double then 2 else 0) + (if unsigned then 1 else 0))
+  if not wide then o(out, 173)
+}
+
+fn float_zero(mut out: Bytes, double: Bool) -> Unit = {
+  k(out, 0)
+  if double then o(out, 191)
+  else {
+    o(out, 167)
+    o(out, 190)
+  }
+}
+
+fn compared(mut out: Bytes, zero: Bool, mm: Int, double: Bool) -> Unit = if zero then float_zero(out, double) else fload(out, mm, double)
+
+fn floating(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let mm = bits.field(i, 16, 5)
+  let ftype = bits.field(i, 22, 2)
+  let double = ftype == 1
+  let scalar_fp = bits.field(i, 24, 5) == 30 and bits.field(i, 29, 2) == 0 and ftype < 2 and bits.bit(i, 21) == 1
+  let simd_scalar = bits.field(i, 30, 2) == 1 and bits.field(i, 24, 5) == 30 and bits.bit(i, 21) == 1
+  if scalar_fp and bits.field(i, 10, 6) == 0 then {
+    let sf = bits.bit(i, 31)
+    match (bits.field(i, 19, 2), bits.field(i, 16, 3)) {
+      (0, 6) => {
+        g(out, l_rb())
+        wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(n))
+        wx(out, d)
+        1
+      },
+      (0, 7) => {
+        rx(out, n)
+        if sf == 0 then fit32(out)
+        put_low(out, d)
+        1
+      },
+      (0, 2) if sf == 0 or double => {
+        rx(out, n)
+        if sf == 0 then o(out, 167)
+        o(out, if double then (if sf == 1 then 185 else 183) else 178)
+        as_bits(out, double)
+        put_low(out, d)
+        1
+      },
+      (0, 3) if sf == 0 or double => {
+        rx(out, n)
+        if sf == 0 then o(out, 167)
+        o(out, if double then (if sf == 1 then 186 else 184) else 179)
+        as_bits(out, double)
+        put_low(out, d)
+        1
+      },
+      (rmode, op) if (op == 0 or op == 1) and rmode != 0 or (rmode == 0 and op <= 1) => {
+        fload(out, n, double)
+        match rmode {
+          0 => o(out, if double then 158 else 144),
+          1 => o(out, if double then 155 else 141),
+          2 => o(out, if double then 156 else 142),
+          _ => (),
+        }
+        saturate(out, double, sf == 1, op == 1)
+        wx(out, d)
+        1
+      },
+      _ => 0,
+    }
+  }
+  else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 5) == 16 then {
+    match bits.field(i, 15, 6) {
+      0 => {
+        g(out, l_rb())
+        wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(n))
+        put_low(out, d)
+        1
+      },
+      1 => {
+        g(out, l_rb())
+        wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(n))
+        k(out, if double then 9223372036854775807 else 2147483647)
+        o(out, 131)
+        put_low(out, d)
+        1
+      },
+      2 => {
+        g(out, l_rb())
+        wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(n))
+        k(out, if double then int.min_value() else 2147483648)
+        o(out, 133)
+        put_low(out, d)
+        1
+      },
+      op if op == 3 or (op == 4 and double) or (op == 5 and not double) or (op >= 8 and op <= 11) or op == 14 or op == 15 => {
+        mark(out, here, j)
+        let result_double = if op == 4 then false else if op == 5 then true else double
+        fload(out, n, double)
+        match op {
+          3 => o(out, if double then 159 else 145),
+          4 => o(out, 182),
+          5 => o(out, 187),
+          9 => o(out, if double then 155 else 141),
+          10 => o(out, if double then 156 else 142),
+          11 => o(out, if double then 157 else 143),
+          _ => o(out, if double then 158 else 144),
+        }
+        as_bits(out, result_double)
+        unless_nan(out, result_double)
+        put_low(out, d)
+        1
+      },
+      _ => 0,
+    }
+  }
+  else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 4) == 8 and bits.field(i, 14, 2) == 0 and bits.field(i, 0, 3) == 0 then {
+    let zero = bits.bit(i, 3) == 1
+    k(out, 6)
+    k(out, 8)
+    k(out, 2)
+    k(out, 3)
+    fload(out, n, double)
+    compared(out, zero, mm, double)
+    o(out, if double then 100 else 94)
+    o(out, 27)
+    fload(out, n, double)
+    compared(out, zero, mm, double)
+    o(out, if double then 99 else 93)
+    o(out, 27)
+    fload(out, n, double)
+    compared(out, zero, mm, double)
+    o(out, if double then 97 else 91)
+    o(out, 27)
+    wflags(out)
+    1
+  }
+  else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 3) == 4 and bits.field(i, 5, 5) == 0 then {
+    k(out, simd.expand_fp(bits.field(i, 13, 8), double))
+    put_low(out, d)
+    1
+  }
+  else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 2) == 2 and list.contains([0, 1, 2, 3, 8], bits.field(i, 12, 4)) then {
+    let op = bits.field(i, 12, 4)
+    mark(out, here, j)
+    fload(out, n, double)
+    fload(out, mm, double)
+    o(out, match op {
+      0 => if double then 162 else 148,
+      1 => if double then 163 else 149,
+      2 => if double then 160 else 146,
+      3 => if double then 161 else 147,
+      _ => if double then 162 else 148,
+    })
+    if op == 8 then o(out, if double then 154 else 140)
+    as_bits(out, double)
+    unless_nan(out, double)
+    put_low(out, d)
+    1
+  }
+  else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 2) == 3 then {
+    g(out, l_rb())
+    wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(n))
+    g(out, l_rb())
+    wasm.access(out, if double then 41 else 53, if double then 3 else 2, vat(mm))
+    cond(out, bits.field(i, 12, 4))
+    o(out, 27)
+    put_low(out, d)
+    1
+  }
+  else if simd_scalar and bits.bit(i, 10) == 1 and bits.field(i, 22, 2) == 3 and bits.field(i, 11, 5) == 16 then {
+    g(out, l_rb())
+    wasm.access(out, 41, 3, vat(n))
+    g(out, l_rb())
+    wasm.access(out, 41, 3, vat(mm))
+    o(out, if bits.bit(i, 29) == 1 then 125 else 124)
+    put_low(out, d)
+    1
+  }
+  else if simd_scalar and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 and bits.bit(i, 23) == 0 and bits.field(i, 12, 5) == 29 then {
+    let dbl = bits.bit(i, 22) == 1
+    let unsigned = bits.bit(i, 29) == 1
+    g(out, l_rb())
+    if dbl then {
+      wasm.access(out, 41, 3, vat(n))
+      o(out, if unsigned then 186 else 185)
+    } else {
+      wasm.access(out, 40, 2, vat(n))
+      o(out, if unsigned then 179 else 178)
+    }
+    as_bits(out, dbl)
+    put_low(out, d)
+    1
+  }
+  else if simd_scalar and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 and bits.bit(i, 23) == 1 and bits.field(i, 12, 5) == 27 then {
+    let dbl = bits.bit(i, 22) == 1
+    fload(out, n, dbl)
+    saturate(out, dbl, dbl, bits.bit(i, 29) == 1)
+    put_low(out, d)
+    1
+  }
+  else 0
+}
+
+fn spread(v: Int, every: Int) -> Int = list.range(0, 64 / every) |> list.fold(0, (acc, k) => int.bor(acc, int.bshl(v, k * every)))
+
+fn narrow_half(mut out: Bytes, n: Int, hi: Bool, w: Int, by: Int) -> Unit = {
+  half(out, n, hi)
+  k(out, spread(int.band(bits.ones(2 * w), int.bnot(bits.ones(by))), 2 * w))
+  o(out, 131)
+  k(out, by)
+  o(out, 136)
+  k(out, spread(bits.ones(w), 2 * w))
+  o(out, 131)
+  if w <= 16 then {
+    s(out, l_v())
+    g(out, l_v())
+    g(out, l_v())
+    k(out, w)
+    o(out, 136)
+    o(out, 132)
+    if w == 8 then {
+      k(out, spread(65535, 32))
+      o(out, 131)
+      s(out, l_v())
+      g(out, l_v())
+      g(out, l_v())
+      k(out, 16)
+      o(out, 136)
+      o(out, 132)
+    }
+  }
+  k(out, low32())
+  o(out, 131)
+}
+
+fn narrow_shifted(mut out: Bytes, i: Int) -> Int = {
+  let immh = bits.field(i, 19, 4)
+  if bits.bit(i, 31) != 0 or bits.bit(i, 29) != 0 or bits.field(i, 23, 6) != 30 or bits.bit(i, 10) != 1 or bits.field(i, 11, 5) != 16 or immh == 0 or immh >= 8 then 0
+  else {
+    let w = if immh >= 4 then 32 else if immh >= 2 then 16 else 8
+    let by = 2 * w - bits.field(i, 16, 7)
+    let n = bits.field(i, 5, 5)
+    let d = bits.field(i, 0, 5)
+    narrow_half(out, n, false, w, by)
+    narrow_half(out, n, true, w, by)
+    k(out, 32)
+    o(out, 134)
+    o(out, 132)
+    if bits.bit(i, 30) == 1 then wvhi(out, d)
+    else {
+      wvlo(out, d)
+      k(out, 0)
+      wvhi(out, d)
+    }
+    1
+  }
+}
+
 fn vector(mut out: Bytes, i: Int) -> Int = {
+  let sealed = if int.band(i, 3219164160) == 234881024 then 16 + bits.field(i, 13, 2) * 4 + bits.bit(i, 12) * 2 + bits.bit(i, 30) else crypto.op_of(i)
+  if sealed < 0 then {
+    let turned = reversed(out, i)
+    if turned > 0 then turned
+    else {
+      let joined = extracted(out, i)
+      if joined > 0 then joined
+      else {
+        let zeroed = zero_compared(out, i)
+        if zeroed > 0 then zeroed
+        else {
+          let narrowed = narrow_shifted(out, i)
+          if narrowed > 0 then narrowed else lanes(out, i)
+        }
+      }
+    }
+  }
+  else {
+    wasm.i32c(out, sealed)
+    g(out, l_rb())
+    wasm.i32c(out, bits.field(i, 0, 5))
+    wasm.i32c(out, bits.field(i, 5, 5))
+    wasm.i32c(out, bits.field(i, 16, 5))
+    o(out, 16)
+    wasm.uleb(out, 1)
+    1
+  }
+}
+
+fn reversal(i: Int) -> List[Int] =
+  if bits.bit(i, 31) != 0 or bits.field(i, 24, 5) != 14 or bits.field(i, 17, 5) != 16 or bits.field(i, 10, 2) != 2 then []
+  else match (bits.field(i, 12, 5), bits.bit(i, 29), bits.field(i, 22, 2)) {
+    (0, 1, 0) => [8, 16],
+    (0, 1, 1) => [16],
+    (0, 0, 0) => [8, 16, 32],
+    (0, 0, 1) => [16, 32],
+    (0, 0, 2) => [32],
+    (1, 0, 0) => [8],
+    _ => [],
+  }
+
+fn reversed(mut out: Bytes, i: Int) -> Int = {
+  let steps = reversal(i)
+  if steps == [] then 0
+  else {
+    let q = bits.bit(i, 30)
+    let d = bits.field(i, 0, 5)
+    let n = bits.field(i, 5, 5)
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        s(out, l_u())
+        for step in steps {
+          if step == 8 then swap_step(out, 71777214294589695, 8)
+          else if step == 16 then swap_step(out, 281470681808895, 16)
+          else {
+            g(out, l_u())
+            k(out, 32)
+            o(out, 137)
+            s(out, l_u())
+          }
+        }
+        g(out, l_u())
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+}
+
+fn joined_word(mut out: Bytes, ws: List[(Int, Bool)], j: Int, sh: Int) -> Unit = {
+  let (r, hi) = list.get(ws, j) ?? (0, false)
+  half(out, r, hi)
+  if sh > 0 then {
+    k(out, sh)
+    o(out, 136)
+    let (r2, hi2) = list.get(ws, j + 1) ?? (0, false)
+    half(out, r2, hi2)
+    k(out, 64 - sh)
+    o(out, 134)
+    o(out, 132)
+  }
+}
+
+fn zero_compared(mut out: Bytes, i: Int) -> Int =
+  if int.band(i, 3221224448) == 773871616 then {
+    let q = bits.bit(i, 30)
+    let d = bits.field(i, 0, 5)
+    let n = bits.field(i, 5, 5)
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        k(out, -1)
+        o(out, 133)
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+  else if int.band(i, 3208641536) != 237017088 then 0
+  else {
+    let q = bits.bit(i, 30)
+    let size = bits.field(i, 22, 2)
+    if q == 0 and size == 3 then 0
+    else {
+      let d = bits.field(i, 0, 5)
+      let n = bits.field(i, 5, 5)
+      for hi in [false, true] {
+        if hi and q == 0 then {
+          k(out, 0)
+          wvhi(out, d)
+        } else {
+          half(out, n, hi)
+          swar_zero(out, int.bshl(8, size), false)
+          if hi then wvhi(out, d) else wvlo(out, d)
+        }
+      }
+      1
+    }
+  }
+
+fn extracted(mut out: Bytes, i: Int) -> Int =
+  if int.band(i, 3219162112) != 771751936 then 0
+  else {
+    let q = bits.bit(i, 30)
+    let imm = bits.field(i, 11, 4)
+    let n = bits.field(i, 5, 5)
+    let mm = bits.field(i, 16, 5)
+    let d = bits.field(i, 0, 5)
+    if q == 0 and imm >= 8 then 0
+    else {
+      let ws = if q == 1 then [(n, false), (n, true), (mm, false), (mm, true)] else [(n, false), (mm, false)]
+      let a = imm / 8
+      let sh = (imm % 8) * 8
+      joined_word(out, ws, a, sh)
+      s(out, l_u())
+      if q == 1 then joined_word(out, ws, a + 1, sh) else k(out, 0)
+      wvhi(out, d)
+      g(out, l_u())
+      wvlo(out, d)
+      1
+    }
+  }
+
+fn lanes(mut out: Bytes, i: Int) -> Int = {
   let q = bits.bit(i, 30)
   let d = bits.field(i, 0, 5)
   let n = bits.field(i, 5, 5)
@@ -2103,25 +2557,96 @@ fn exclusive(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
         gload(out, n, false, n)
         s(out, l_v())
       }
+      if not ordered then {
+        g(out, l_a())
+        regstore(out, cpu.at_reserved())
+      }
       g(out, l_u())
       wx(out, t)
       if two then {
         g(out, l_v())
         wx(out, t2)
       }
-    } else {
+    }
+    else if ordered then {
       ea(out)
       rx(out, t)
       wasm.access(out, store_op(n), 0, 0)
+    } else {
+      rx(out, t)
+      s(out, l_u())
+      if two then {
+        rx(out, t2)
+        s(out, l_v())
+      }
+      g(out, l_a())
+      regload(out, cpu.at_reserved())
+      o(out, 82)
+      o(out, 173)
+      s(out, l_w())
+      k(out, 0)
+      regstore(out, cpu.at_reserved())
+      g(out, l_w())
+      o(out, 80)
+      o(out, 4)
+      o(out, 64)
+      ea(out)
+      g(out, l_u())
+      wasm.access(out, store_op(n), 0, 0)
       if two then {
         ea(out)
-        rx(out, t2)
+        g(out, l_v())
         wasm.access(out, store_op(n), 0, n)
       }
-      if not ordered then {
-        k(out, 0)
-        wx(out, status)
-      }
+      o(out, 11)
+      g(out, l_w())
+      wx(out, status)
+    }
+    1
+  }
+}
+
+fn lane_form(i: Int) -> (Int, Int) = {
+  let q = bits.bit(i, 30)
+  let sb = bits.bit(i, 12)
+  let sz = bits.field(i, 10, 2)
+  match bits.field(i, 13, 3) {
+    0 => (1, q * 8 + sb * 4 + sz),
+    2 => if int.band(sz, 1) == 0 then (2, q * 4 + sb * 2 + int.bshr(sz, 1)) else (0, 0),
+    4 => if sz == 0 then (4, q * 2 + sb) else if sz == 1 and sb == 0 then (8, q) else (0, 0),
+    _ => (0, 0),
+  }
+}
+
+fn one_lane(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
+  let (eb, index) = lane_form(i)
+  if eb == 0 then 0
+  else {
+    let n = bits.field(i, 5, 5)
+    let t = bits.field(i, 0, 5)
+    let at = vat(t) + index * eb
+    rxs(out, n)
+    s(out, l_p())
+    g(out, l_p())
+    s(out, l_a())
+    within(out, eb, here, j)
+    if bits.bit(i, 22) == 1 then {
+      g(out, l_rb())
+      ea(out)
+      wasm.access(out, load_op(eb, false), 0, 0)
+      wasm.access(out, store_op(eb), 0, at)
+    } else {
+      ea(out)
+      g(out, l_rb())
+      wasm.access(out, load_op(eb, false), 0, at)
+      wasm.access(out, store_op(eb), 0, 0)
+    }
+    if bits.bit(i, 23) == 1 then {
+      let mm = bits.field(i, 16, 5)
+      g(out, l_p())
+      if mm == 31 then k(out, eb) else rx(out, mm)
+      o(out, 124)
+      wxs(out, n)
     }
     1
   }

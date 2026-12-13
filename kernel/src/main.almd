@@ -1,5 +1,8 @@
 import self.net
+import self.nodes
+import self.pool
 import self.sched
+import self.state
 import self.vfs
 import env
 import fs
@@ -11,39 +14,169 @@ import zlib
 @extern(wasm, "nautra_kernel", "exit")
 fn host_exit(code: Int) -> Int
 
-effect fn layer(t: vfs.Tree, path: String) -> Result[vfs.Tree, String] = {
+type Setup = { command: List[String], envs: List[String], memory: Int, user: String, workdir: String, later: List[(String, String)], keep_to: String, resume: String, layers: List[String] }
+
+type Who = { uid: Int, gid: Int, home: String, name: String }
+
+effect fn layer_data(path: String) -> Result[Bytes, String] = {
   let raw = fs.read_bytes(path)!
-  let data = if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw
-  ok(vfs.add_layer(t, data))
+  ok(if bytes.get_u8(raw, 0) == some(31) and bytes.get_u8(raw, 1) == some(139) then zlib.gunzip(raw)! else raw)
 }
 
-effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match string.split_once(spec, "=") {
-  some((inside, outside)) => ok(vfs.add_file(t, inside, fs.read_bytes(outside)!, 493)),
+effect fn layered(paths: List[String], parse: Bool) -> Result[Unit, String] = {
+  for path in paths {
+    let data = layer_data(path)!
+    if parse then vfs.add_layer(data) else {
+      let _ = nodes.add_layer_bytes(data)
+    }
+  }
+  ok(())
+}
+
+effect fn place(spec: String) -> Result[Unit, String] = match string.split_once(spec, "=") {
+  some((inside, outside)) => {
+    let _ = vfs.add_file(inside, fs.read_bytes(outside)!, 493)
+    ok(())
+  },
   none => err("--file wants INSIDE=OUTSIDE"),
 }
 
-fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
-  ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"] |> list.fold(t, (acc, path) => {
-    let had = match vfs.resolve(acc, "/", path, true) {
-      ok(real) => match vfs.node(acc, real) {
-        some(n) => if n.kind == vfs.regular() then vfs.contents(acc, n) else bytes.new(),
-        none => bytes.new(),
-      },
-      err(_) => bytes.new(),
-    }
-    vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
-  })
+fn text_of(path: String) -> String = {
+  let ino = vfs.at(path)
+  if ino == 0 then "" else bytes.to_string_lossy(nodes.contents(ino))
+}
 
-type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int }
+fn trusted(pem: Bytes) -> Unit =
+  for path in [bundle(), "/etc/ssl/cert.pem"] {
+    let had = vfs.at(path)
+    let before = if had != 0 and nodes.get(had).kind == nodes.regular() then nodes.contents(had) else bytes.new()
+    let text = before + bytes.from_string("\n") + pem
+    if had != 0 and nodes.get(had).kind == nodes.regular() then {
+      nodes.resize(had, 0, 0)
+      nodes.write(had, 0, text, 0, bytes.len(text), 0)
+    } else {
+      let _ = vfs.add_file(path, text, 420)
+    }
+  }
+
+fn bundle() -> String = "/etc/ssl/certs/ca-certificates.crt"
+
+fn believing() -> List[String] = ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"] |> list.map((name) => "${name}=${bundle()}")
+
+fn field_of(line: String, k: Int) -> String = list.get(string.split(line, ":"), k) ?? ""
+
+fn entry(text: String, key: String) -> Option[String] =
+  string.split(text, "\n") |> list.find((line) => line != "" and (field_of(line, 0) == key or field_of(line, 2) == key))
+
+fn who(spec: String) -> Result[Who, String] = {
+  let (user, group) = string.split_once(spec, ":") ?? (spec, "")
+  let found = entry(text_of("/etc/passwd"), user)
+  let uid = match int.parse(user) {
+    ok(n) => n,
+    err(_) => match found {
+      some(line) => int.parse(field_of(line, 2)) ?? 0,
+      none => -1,
+    },
+  }
+  guard uid >= 0 else err("unable to find user ${user}: no matching entries in passwd file")
+  let gid = if group == "" then (match found {
+    some(line) => int.parse(field_of(line, 3)) ?? 0,
+    none => 0,
+  }) else match int.parse(group) {
+    ok(n) => n,
+    err(_) => match entry(text_of("/etc/group"), group) {
+      some(line) => int.parse(field_of(line, 2)) ?? 0,
+      none => -1,
+    },
+  }
+  guard gid >= 0 else err("unable to find group ${group}: no matching entries in group file")
+  ok({ uid: uid, gid: gid, home: match found {
+    some(line) => field_of(line, 5),
+    none => "/",
+  }, name: match found {
+    some(line) => field_of(line, 0),
+    none => "",
+  } })
+}
+
+fn groups_of(w: Who) -> List[Int] =
+  ([w.gid] + (string.split(text_of("/etc/group"), "\n") |> list.filter_map((line) =>
+    if w.name != "" and list.contains(string.split(field_of(line, 3), ","), w.name) then int.parse(field_of(line, 2))? else none)))
+
+fn mode_for(data: Bytes) -> Int =
+  if bytes.slice(data, 0, 2) == bytes.from_string("#!") or bytes.slice(data, 0, 4) == bytes.from_string("\u{7f}ELF") then 493 else 420
+
+effect fn copied_in(host: String, dir: Int) -> Unit =
+  for name in fs.list_dir(host) ?? [] {
+    let from = host + "/" + name
+    if fs.is_dir(from) then copied_in(from, vfs.put_in(dir, name, nodes.blank(nodes.directory(), 493)))!
+    else match fs.read_bytes(from) {
+      ok(data) => {
+        let layer = nodes.add_layer_bytes(data)
+        let _ = vfs.put_in(dir, name, { ...nodes.blank(nodes.regular(), mode_for(data)), size: bytes.len(data), layer: layer, base: bytes.len(data) })
+      },
+      err(_) => (),
+    }
+  }
+
+effect fn mounted(spec: String) -> Result[Unit, String] = {
+  let parts = string.split(spec, ":")
+  guard list.len(parts) >= 2 else err("--mount wants HOST:GUEST[:ro]")
+  let host = list.get(parts, 0) ?? ""
+  let ino = vfs.directories(list.get(parts, 1) ?? "/")
+  if ino != nodes.root() then for name in nodes.names(ino) {
+    nodes.discard(nodes.detach(ino, name))
+  }
+  copied_in(host, ino)!
+  vfs.mount(ino, host, list.get(parts, 2) == some("ro"))
+  ok(())
+}
+
+fn customize() -> String = """
+  import os, signal, sys
+
+  def again(*_):
+      for name in ("random", "numpy.random"):
+          if name in sys.modules:
+              sys.modules[name].seed()
+
+  signal.signal(63, again)
+  here = os.path.dirname(__file__)
+  sys.path[:] = [at for at in sys.path if at != here]
+  kept = [at for at in os.environ.pop("PYTHONPATH", "").split(":") if at not in ("", here)]
+  if kept:
+      os.environ["PYTHONPATH"] = ":".join(kept)
+  own = sys.modules.pop("sitecustomize")
+  try:
+      import sitecustomize
+  except ImportError:
+      sys.modules["sitecustomize"] = own
+  """
+
+fn hooks() -> String = "/.nautra"
+
+fn drawing_again() -> Unit = {
+  let _ = vfs.add_file(hooks() + "/sitecustomize.py", bytes.from_string(customize()), 420)
+}
+
+fn python_path(envs: List[String]) -> List[String] = {
+  let had = envs |> list.find((e) => string.starts_with(e, "PYTHONPATH=")) |> option.map((e) => string.slice(e, 11, string.len(e))) ?? ""
+  (envs |> list.filter((e) => not string.starts_with(e, "PYTHONPATH="))) + ["PYTHONPATH=" + hooks() + (if had == "" then "" else ":" + had)]
+}
 
 effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   let flag = list.get(args, 0) ?? ""
   let value = list.get(args, 1) ?? ""
   let rest = list.drop(args, 2)
   match flag {
-    "--layer" => setup(rest, { ...c, tree: layer(c.tree, value)! }),
-    "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
+    "--layer" => setup(rest, { ...c, layers: c.layers + [value] }),
+    "--file" => setup(rest, { ...c, later: c.later + [("file", value)] }),
+    "--keep" => setup(rest, { ...c, keep_to: value }),
+    "--resume" => setup(rest, { ...c, resume: value }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
+    "--user" => setup(rest, { ...c, user: value }),
+    "--mount" => setup(rest, { ...c, later: c.later + [("mount", value)] }),
+    "--workdir" => setup(rest, { ...c, workdir: value }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
     "--name" => {
       net.allow(value)
@@ -54,37 +187,68 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   }
 }
 
-fn searched(t: vfs.Tree, envs: List[String], program: String) -> String =
-  if string.contains(program, "/") then program
+fn searched(envs: List[String], cwd: Int, program: String) -> (String, Int) =
+  if string.contains(program, "/") then (program, vfs.resolve(cwd, program, true) ?? 0)
   else {
     let dirs = envs |> list.find((e) => string.starts_with(e, "PATH=")) |> option.map((e) => string.slice(e, 5, string.len(e))) ?? "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-    let found = string.split(dirs, ":") |> list.filter((d) => d != "") |> list.map((d) => "${d}/${program}") |> list.find((p) => vfs.kind_at(t, p) == vfs.regular())
-    found ?? program
+    string.split(dirs, ":") |> list.filter((d) => d != "") |> list.map((d) => ("${d}/${program}", vfs.resolve(cwd, "${d}/${program}", true) ?? 0)) |> list.find(((_, ino)) => ino != 0 and nodes.get(ino).kind == nodes.regular()) ?? (program, 0)
   }
 
+effect fn overlaid(later: List[(String, String)], pem: Bytes) -> Result[Unit, String] = {
+  for (kind, value) in later {
+    if kind == "file" then place(value)! else mounted(value)!
+  }
+  if bytes.len(pem) > 0 then trusted(pem)
+  ok(())
+}
+
+effect fn ended(started: Result[Int, String]) -> Unit = match started {
+  ok(code) => {
+    if code >= 126 then {
+      let _ = host_exit(code)
+    }
+    process.exit(code)
+  },
+  err(e) => {
+    io.eprint("nautra: ${e}\n")
+    let _ = host_exit(127)
+    process.exit(1)
+  },
+}
+
 effect fn main() -> Unit = {
-  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let c = setup(env.args(), { command: [], envs: [], memory: 67108864, user: "", workdir: "", later: [], keep_to: "", resume: "", layers: [] })!
+  vfs.start()
+  state.start()
+  state.put_proc({ ...state.no_one(), pid: 1, caps: 5 })
+  layered(c.layers, c.resume == "")!
+  pool.start(nodes.layer_bytes())
   let pem = if net.enabled() then net.trust() else bytes.new()
-  let c = if bytes.len(pem) > 0 then { ...given, tree: trusted(given.tree, pem) } else given
+  if c.resume != "" then {
+    let data = fs.read_bytes(c.resume)!
+    sched.restored(data)!
+    overlaid(c.later, pem)!
+    let code: Result[Int, String] = ok(sched.resumed()!)
+    ended(code)!
+  }
   match c.command {
     [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {
-      let shown = [vfs.base(program)] + list.drop(c.command, 1)
-      let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"]
-      let given = if c.envs == [] then defaults + ["TERM=xterm"] else c.envs
-      let envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
-      let tree = ["/proc", "/dev", "/tmp"] |> list.fold(c.tree, (t, dir) => vfs.create(t, dir, vfs.directory(), 493, "", 0) ?? t)
-      match sched.run(tree, searched(tree, envs, program), shown, envs, c.memory) {
-        ok(code) => {
-          if code >= 126 then {
-            let _ = host_exit(code)
-          }
-          process.exit(code)
-        },
-        err(e) => {
-          io.eprint("nautra: ${e}\n")
-          let _ = host_exit(127)
-          process.exit(1)
+      vfs.furnished()
+      overlaid(c.later, pem)!
+      let cwd = if c.workdir == "" then nodes.root() else vfs.directories(c.workdir)
+      if c.keep_to != "" then drawing_again()
+      match who(if c.user == "" then "0" else c.user) {
+        err(e) => ended(err(e))!,
+        ok(w) => {
+          let home = if w.uid == 0 then "/root" else if w.home == "" then "/" else w.home
+          let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=${home}"] + (if bytes.len(pem) > 0 then believing() else [])
+          let given = if c.envs == [] then defaults + ["TERM=xterm"] else c.envs
+          let all_envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
+          let envs = if c.keep_to == "" then all_envs else python_path(all_envs)
+          let (path, ino) = searched(envs, cwd, program)
+          if ino == 0 then ended(err("${program}: not found in the image"))!
+          else ended(sched.run({ ino: ino, path: path, args: [vfs.base(program)] + list.drop(c.command, 1), envs: envs, memory: c.memory, uid: w.uid, gid: w.gid, groups: groups_of(w), cwd: cwd }, c.keep_to))!
         },
       }
     },

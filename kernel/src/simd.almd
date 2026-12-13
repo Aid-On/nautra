@@ -1,4 +1,5 @@
 import self.bits
+import self.crypto
 import self.neon
 
 fn vat(n: Int) -> Int = 512 + n * 16
@@ -87,6 +88,44 @@ fn narrowed_nan(b: Int) -> Int = int.bor(int.bor(int.band(int.bshr_logical(b, 32
 
 fn widened_nan(b: Int) -> Int = int.bor(int.bor(int.bshl(int.band(b, 2147483648), 32), 9221120237041090560), int.bshl(int.band(b, bits.ones(22)), 29))
 
+fn from_half(h: Int) -> Int = {
+  let sign = int.bshl(bits.bit(h, 15), 63)
+  let exponent = bits.field(h, 10, 5)
+  let fraction = bits.field(h, 0, 10)
+  if exponent == 31 then int.bor(sign, int.bor(exponent_mask(true), if fraction == 0 then 0 else int.bor(int.bshl(fraction, 42), quiet_mask(true))))
+  else int.bor(sign, float.to_bits(if exponent == 0 then float.from(fraction) * power(-24) else float.from(fraction + 1024) * power(exponent - 25)))
+}
+
+fn to_half(b: Int) -> Int = {
+  let sign = int.bshl(bits.bit(b, 63), 15)
+  let size = float.abs(float.from_bits(b))
+  if is_nan(b, true) then int.bor(int.bor(sign, 32256), bits.field(b, 42, 9))
+  else if size >= 65520.0 then int.bor(sign, 31744)
+  else if size < power(-14) then int.bor(sign, int.from_saturating(round_plain(size * power(24), 0)))
+  else {
+    let exponent = bits.field(b, 52, 11) - 1023
+    int.bor(sign, int.bshl(exponent + 14, 10) + int.from_saturating(round_plain(size * power(10 - exponent), 0)))
+  }
+}
+
+fn doubled(b: Int) -> Int = if is_nan(b, false) then widened_nan(int.bor(b, quiet_mask(false))) else float.to_bits(float.from(float32.from_bits(b)))
+
+fn halved(b: Int) -> Int = if is_nan(b, true) then narrowed_nan(int.bor(b, quiet_mask(true))) else float32.to_bits(float32.from(float.from_bits(b)))
+
+fn half_lanes(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let n = bits.field(i, 5, 5)
+  let d = bits.field(i, 0, 5)
+  let narrow = bits.field(i, 12, 5) == 22
+  var out = if narrow and q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+  for k in list.range(0, 4) {
+    if narrow then put_lane(out, 2, q * 4 + k, to_half(doubled(lane(regs, n, 4, k))))
+    else put_lane(out, 4, k, halved(from_half(lane(regs, n, 2, q * 4 + k))))
+  }
+  set_vec(regs, d, out, 1)
+  flags
+}
+
 fn expand_fp(imm8: Int, double: Bool) -> Int = {
   let a = bits.bit(imm8, 7)
   let b = bits.bit(imm8, 6)
@@ -140,6 +179,13 @@ fn to_unsigned(v: Float, size: Int) -> Int =
 
 fn from_unsigned(v: Int) -> Float = if v >= 0 then float.from(v) else float.from(uint64.from_wrapping(v))
 
+fn from_whole(v: Int, unsigned: Bool, double: Bool) -> Float = {
+  let rest = int.band(v, 2047)
+  let beyond = if unsigned then v < 0 or v >= int.bshl(1, 53) else v >= int.bshl(1, 53) or v <= 0 - int.bshl(1, 53)
+  let kept = if double or not beyond or rest == 0 then v else int.bor(v - rest, 2048)
+  if unsigned then from_unsigned(kept) else float.from(kept)
+}
+
 fn round_to(v: Float, mode: Int) -> Float = {
   let r = round_plain(v, mode)
   if r == 0.0 and (v < 0.0 or float.to_bits(v) == int.min_value()) then float.from_bits(int.min_value()) else r
@@ -167,16 +213,75 @@ fn odd_sum(x: Float, y: Float) -> Float = {
   else float.from_bits(ub - 1)
 }
 
+fn tails(a: Float, b: Float, c: Float) -> (Float, Float) = {
+  let p = a * b
+  let (ah, al) = split(a)
+  let (bh, bl) = split(b)
+  let pe = ((ah * bh - p) + ah * bl + al * bh) + al * bl
+  let (th, tl) = two_sum(c, p)
+  (th, odd_sum(tl, pe))
+}
+
 fn fma(a: Float, b: Float, c: Float) -> Float = {
   let p = a * b
-  if float.is_nan(p) or float.is_nan(c) or float.abs(p) > 1.0e300 or float.abs(c) > 1.0e300 or float.abs(a) > 1.0e300 or float.abs(b) > 1.0e300 or p == 0.0 then p + c
+  let far = power(500)
+  if float.is_nan(p) or float.is_nan(c) or float.is_infinite(a) or float.is_infinite(b) or a == 0.0 or b == 0.0 then p + c
+  else if float.is_infinite(c) then c
   else {
-    let (ah, al) = split(a)
-    let (bh, bl) = split(b)
-    let pe = ((ah * bh - p) + ah * bl + al * bh) + al * bl
-    let (th, tl) = two_sum(c, p)
-    th + odd_sum(tl, pe)
+    let (x, y) = if float.abs(a) > far and float.abs(b) <= far then (a * power(-512), b * power(512))
+      else if float.abs(b) > far and float.abs(a) <= far then (a * power(512), b * power(-512))
+      else (a, b)
+    let size = float.abs(x * y)
+    if size > power(900) or float.abs(c) > power(900) then {
+      let xs = x * power(-150)
+      let ys = y * power(-150)
+      if float.abs(xs * ys) > power(900) then p + c
+      else {
+        let (th, tl) = tails(xs, ys, c * power(-300))
+        (th + tl) * power(300)
+      }
+    }
+    else if size < power(-700) and float.abs(c) < power(-600) then {
+      let xs = x * power(300)
+      let ys = y * power(300)
+      if xs * ys == 0.0 then (if c == 0.0 then p else c)
+      else {
+        let (th, tl) = tails(xs, ys, c * power(600))
+        let near = th + tl
+        (if float.abs(near) < power(-424) then odd_sum(th, tl) else near) * power(-600)
+      }
+    }
+    else {
+      let (th, tl) = tails(x, y, c)
+      th + tl
+    }
   }
+}
+
+fn fused_sum(a: Float, b: Float, c: Float, double: Bool) -> Float =
+  if double then fma(a, b, c)
+  else {
+    let p = a * b
+    if float.is_nan(p) or float.is_infinite(p) or float.is_nan(c) or float.is_infinite(c) or p == 0.0 or c == 0.0 then p + c
+    else odd_sum(p, c)
+  }
+
+fn zero_times_infinity(a: Float, b: Float) -> Bool = (a == 0.0 and float.is_infinite(b)) or (float.is_infinite(a) and b == 0.0)
+
+fn as_float(b: Int, double: Bool) -> Float = if double then float.from_bits(b) else float.from(float32.from_bits(b))
+
+fn accumulate(c: Int, a: Int, b: Int, double: Bool) -> Int = {
+  let fa = as_float(a, double)
+  let fb = as_float(b, double)
+  if zero_times_infinity(fa, fb) and is_nan(c, double) and int.band(c, quiet_mask(double)) != 0 then default_nan(double)
+  else result_bits(fused_sum(fa, fb, as_float(c, double), double), double, [c, a, b])
+}
+
+fn multiply_extended(a: Int, b: Int, double: Bool) -> Int = {
+  let fa = as_float(a, double)
+  let fb = as_float(b, double)
+  let negative = (int.band(a, sign_mask(double)) != 0) != (int.band(b, sign_mask(double)) != 0)
+  result_bits(if zero_times_infinity(fa, fb) then (if negative then -2.0 else 2.0) else fa * fb, double, [a, b])
 }
 
 fn round_plain(v: Float, mode: Int) -> Float = match mode {
@@ -196,7 +301,11 @@ fn round_plain(v: Float, mode: Int) -> Float = match mode {
 
 fn execute(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let first = known(regs, i, flags)
-  if first >= 0 then first else neon.execute(regs, i, flags)
+  if first >= 0 then first
+  else {
+    let sealed = crypto.execute(regs, i, flags)
+    if sealed >= 0 then sealed else neon.execute(regs, i, flags)
+  }
 }
 
 fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =
@@ -230,15 +339,8 @@ fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =
     set_pair(regs, bits.field(i, 0, 5), if bits.bit(i, 29) == 1 then int.wrap_sub(a, b) else bits.add(a, b), 0)
     flags
   }
-  else if bits.field(i, 29, 3) == 3 and bits.field(i, 24, 5) == 30 and bits.bit(i, 23) == 1 and bits.bit(i, 21) == 1 and bits.field(i, 10, 6) == 53 then {
-    let double = bits.bit(i, 22) == 1
-    put_scalar(regs, bits.field(i, 0, 5), float.abs(scalar(regs, bits.field(i, 5, 5), double) - scalar(regs, bits.field(i, 16, 5), double)), double)
-    flags
-  }
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 4) == 10 then vector_fp(regs, i, flags)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) == 27 and bits.bit(i, 29) == 1 then vector_fp(regs, i, flags)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) == 31 and bits.bit(i, 29) == 1 then vector_fp(regs, i, flags)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 15 and bits.bit(i, 23) == 1 and bits.field(i, 12, 4) == 9 and bits.bit(i, 10) == 0 then fp_by_element(regs, i, flags)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 15 and bits.bit(i, 10) == 0 then by_element(regs, i, flags)
+  else if bits.bit(i, 31) == 0 and bits.bit(i, 29) == 1 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.field(i, 17, 5) == 24 and bits.field(i, 10, 2) == 2 and (bits.field(i, 12, 5) == 12 or bits.field(i, 12, 5) == 15) then fp_across(regs, i, flags)
   else if bits.bit(i, 31) == 0 and bits.field(i, 24, 5) == 14 and bits.bit(i, 21) == 1 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 then vector_misc_fp(regs, i, flags)
   else -1
 
@@ -296,7 +398,8 @@ fn vector_misc_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let kind = misc_fp_kind(u, a, opcode)
   let mode = misc_fp_mode(u, a, opcode)
-  if kind == 0 or (double and q == 0) then -1
+  if a == 0 and (opcode == 22 or opcode == 23) then precision(regs, i, flags)
+  else if kind == 0 or (double and q == 0) then -1
   else {
     var out = bytes.zeros(16)
     for k in list.range(0, lanes(eb, q)) {
@@ -316,6 +419,80 @@ fn vector_misc_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   }
 }
 
+fn to_odd(v: Float, raw: Int) -> Int =
+  if is_nan(raw, true) then narrowed_nan(raw)
+  else {
+    let near = float32.to_bits(float32.from(v))
+    let back = float.from(float32.from_bits(near))
+    if back == v then near
+    else if float.abs(back) > float.abs(v) then int.bor(near - 1, 1)
+    else int.bor(near, 1)
+  }
+
+fn precision(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let u = bits.bit(i, 29)
+  let opcode = bits.field(i, 12, 5)
+  let n = bits.field(i, 5, 5)
+  let d = bits.field(i, 0, 5)
+  if bits.bit(i, 22) == 0 and u == 0 then half_lanes(regs, i, flags)
+  else if bits.bit(i, 22) == 0 or (u == 1 and opcode == 23) then -1
+  else if opcode == 22 then {
+    var out = if q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+    for k in list.range(0, 2) {
+      let raw_lane = lane(regs, n, 8, k)
+      let v = float.from_bits(raw_lane)
+      let r = if u == 1 then to_odd(v, raw_lane)
+        else if is_nan(raw_lane, true) then narrowed_nan(int.bor(raw_lane, quiet_mask(true)))
+        else float32.to_bits(float32.from(v))
+      put_lane(out, 4, q * 2 + k, r)
+    }
+    set_vec(regs, d, out, 1)
+    if q == 0 then bytes.put_i64_le(regs, vat(d) + 8, 0)
+    flags
+  }
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, 2) {
+      let raw_lane = lane(regs, n, 4, q * 2 + k)
+      let r = if is_nan(raw_lane, false) then widened_nan(int.bor(raw_lane, quiet_mask(false))) else float.to_bits(float.from(float32.from_bits(raw_lane)))
+      put_lane(out, 8, k, r)
+    }
+    set_vec(regs, d, out, 1)
+    flags
+  }
+}
+
+fn extreme(a: Int, b: Int, double: Bool, most: Bool, numeric: Bool) -> Int = {
+  let quiet_a = is_nan(a, double) and int.band(a, quiet_mask(double)) != 0
+  let quiet_b = is_nan(b, double) and int.band(b, quiet_mask(double)) != 0
+  if numeric and quiet_a and not is_nan(b, double) then b
+  else if numeric and quiet_b and not is_nan(a, double) then a
+  else match chosen_nan([a, b], double) {
+    some(x) => x,
+    none => {
+      let fa = if double then float.from_bits(a) else float.from(float32.from_bits(a))
+      let fb = if double then float.from_bits(b) else float.from(float32.from_bits(b))
+      if fa == fb then (if most then int.band(a, b) else int.bor(a, b))
+      else if (fa > fb) == most then a
+      else b
+    },
+  }
+}
+
+fn fp_across(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let most = bits.bit(i, 23) == 0
+  let numeric = bits.field(i, 12, 5) == 12
+  let n = bits.field(i, 5, 5)
+  if bits.bit(i, 30) == 0 or bits.bit(i, 22) == 1 then -1
+  else {
+    let pair = (x: Int, y: Int) => extreme(x, y, false, most, numeric)
+    let r = pair(pair(lane(regs, n, 4, 0), lane(regs, n, 4, 1)), pair(lane(regs, n, 4, 2), lane(regs, n, 4, 3)))
+    set_pair(regs, bits.field(i, 0, 5), r, 0)
+    flags
+  }
+}
+
 fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let ftype = bits.field(i, 22, 2)
   let double = ftype == 1
@@ -324,8 +501,17 @@ fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let mm = bits.field(i, 16, 5)
   let sf = bits.bit(i, 31)
   if bits.bit(i, 21) == 0 then fixed(regs, i, flags, ftype, sf, d, n)
-  else if bits.field(i, 10, 6) == 0 then convert(regs, i, flags, ftype, sf, d, n)
+  else if bits.field(i, 10, 6) == 0 then if ftype == 3 or (ftype == 2 and bits.field(i, 17, 4) != 7) then -1 else convert(regs, i, flags, ftype, sf, d, n)
+  else if bits.field(i, 10, 5) == 16 and ftype == 3 and (bits.field(i, 15, 6) == 4 or bits.field(i, 15, 6) == 5) then {
+    let wide = from_half(lane(regs, n, 2, 0))
+    set_pair(regs, d, if bits.field(i, 15, 6) == 5 then wide else halved(wide), 0)
+    flags
+  }
   else if ftype > 1 then -1
+  else if bits.field(i, 10, 5) == 16 and bits.field(i, 15, 6) == 7 then {
+    set_pair(regs, d, to_half(if double then raw(regs, n, true) else doubled(raw(regs, n, false))), 0)
+    flags
+  }
   else if bits.field(i, 10, 5) == 16 then {
     let a = scalar(regs, n, double)
     let ra = raw(regs, n, double)
@@ -382,31 +568,18 @@ fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
     let b = scalar(regs, mm, double)
     let ra = raw(regs, n, double)
     let rb = raw(regs, mm, double)
-    let nm = bits.field(i, 12, 4) == 6 or bits.field(i, 12, 4) == 7
-    let quiet_only = (x: Int) => is_nan(x, double) and int.band(x, quiet_mask(double)) != 0
-    let inputs = if nm and quiet_only(ra) and not is_nan(rb, double) then [rb]
-      else if nm and quiet_only(rb) and not is_nan(ra, double) then [ra]
-      else [ra, rb]
-    let a2 = if nm and quiet_only(ra) and not is_nan(rb, double) then b else a
-    let b2 = if nm and quiet_only(rb) and not is_nan(ra, double) then a else b
-    let v = match bits.field(i, 12, 4) {
-      0 => some(a * b),
-      1 => some(a / b),
-      2 => some(a + b),
-      3 => some(a - b),
-      4 => some(float.max(a, b)),
-      5 => some(float.min(a, b)),
-      6 => some(float.max(a2, b2)),
-      7 => some(float.min(a2, b2)),
-      8 => some(0.0 - a * b),
-      _ => none,
-    }
-    match v {
-      some(x) => {
-        put_result(regs, d, x, double, inputs)
-        flags
-      },
-      none => -1,
+    let opcode = bits.field(i, 12, 4)
+    if opcode > 8 then -1
+    else {
+      set_pair(regs, d, match opcode {
+        0 => result_bits(a * b, double, [ra, rb]),
+        1 => result_bits(a / b, double, [ra, rb]),
+        2 => result_bits(a + b, double, [ra, rb]),
+        3 => result_bits(a - b, double, [ra, rb]),
+        8 => int.bxor(result_bits(a * b, double, [ra, rb]), sign_mask(double)),
+        _ => extreme(ra, rb, double, opcode == 4 or opcode == 6, opcode >= 6),
+      }, 0)
+      flags
     }
   }
   else {
@@ -440,11 +613,11 @@ fn convert(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: 
     },
     (0, 2) => {
       let v = if sf == 1 then gx(regs, n) else bits.sx(gx(regs, n), 32)
-      put_scalar(regs, d, float.from(v), double)
+      put_scalar(regs, d, from_whole(v, false, double), double)
       flags
     },
     (0, 3) => {
-      put_scalar(regs, d, from_unsigned(bits.fit(gx(regs, n), sf)), double)
+      put_scalar(regs, d, from_whole(bits.fit(gx(regs, n), sf), true, double), double)
       flags
     },
     (3, 0) => {
@@ -494,7 +667,7 @@ fn convert(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: 
 fn fixed(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: Int) -> Int = {
   let double = ftype == 1
   let fbits = 64 - bits.field(i, 10, 6)
-  let scale = float.from(int.bshl(1, fbits))
+  let scale = power(fbits)
   let size = bits.width(sf)
   if ftype > 1 or (sf == 0 and fbits > 32) then -1
   else match (bits.field(i, 19, 2), bits.field(i, 16, 3)) {
@@ -508,11 +681,11 @@ fn fixed(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: In
     },
     (0, 2) => {
       let v = if sf == 1 then gx(regs, n) else bits.sx(gx(regs, n), 32)
-      put_scalar(regs, d, float.from(v) / scale, double)
+      put_scalar(regs, d, from_whole(v, false, double) / scale, double)
       flags
     },
     (0, 3) => {
-      put_scalar(regs, d, from_unsigned(bits.fit(gx(regs, n), sf)) / scale, double)
+      put_scalar(regs, d, from_whole(bits.fit(gx(regs, n), sf), true, double) / scale, double)
       flags
     },
     _ => -1,
@@ -521,23 +694,14 @@ fn fixed(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: In
 
 fn fused(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let double = bits.field(i, 22, 2) == 1
-  let a = scalar(regs, bits.field(i, 10, 5), double)
-  let n = scalar(regs, bits.field(i, 5, 5), double)
-  let m = scalar(regs, bits.field(i, 16, 5), double)
-  let flip_a = bits.bit(i, 21) == 1
-  let flip_n = bits.bit(i, 21) != bits.bit(i, 15)
   let ra = raw(regs, bits.field(i, 10, 5), double)
   let rn = raw(regs, bits.field(i, 5, 5), double)
-  let inputs = [if flip_a then int.bxor(ra, sign_mask(double)) else ra, if flip_n then int.bxor(rn, sign_mask(double)) else rn, raw(regs, bits.field(i, 16, 5), double)]
-  let v = match (bits.bit(i, 21), bits.bit(i, 15)) {
-    (0, 0) => fma(n, m, a),
-    (0, 1) => fma(negate(n), m, a),
-    (1, 0) => fma(negate(n), m, negate(a)),
-    _ => fma(n, m, negate(a)),
-  }
+  let rm = raw(regs, bits.field(i, 16, 5), double)
+  let a = if bits.bit(i, 21) == 1 then int.bxor(ra, sign_mask(double)) else ra
+  let n = if bits.bit(i, 21) != bits.bit(i, 15) then int.bxor(rn, sign_mask(double)) else rn
   if bits.field(i, 22, 2) > 1 then -1
   else {
-    put_result(regs, bits.field(i, 0, 5), v, double, inputs)
+    set_pair(regs, bits.field(i, 0, 5), accumulate(a, n, rm, double), 0)
     flags
   }
 }
@@ -583,53 +747,121 @@ fn fp_lane(regs: Bytes, v: Int, double: Bool, k: Int) -> Float =
 
 fn fp_bits(v: Float, double: Bool) -> Int = if double then float.to_bits(v) else float32.to_bits(float32.from(v))
 
-fn vector_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+fn by_element(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let q = bits.bit(i, 30)
   let u = bits.bit(i, 29)
-  let high = bits.bit(i, 23)
-  let double = bits.bit(i, 22) == 1
-  let eb = if double then 8 else 4
-  let opcode = bits.field(i, 11, 5)
+  let size = bits.field(i, 22, 2)
+  let opcode = bits.field(i, 12, 4)
+  let l = bits.bit(i, 21)
+  let m4 = bits.bit(i, 20)
+  let rm = bits.field(i, 16, 4)
+  let h = bits.bit(i, 11)
   let n = bits.field(i, 5, 5)
-  let mm = bits.field(i, 16, 5)
   let d = bits.field(i, 0, 5)
-  if double and q == 0 then -1
-  else {
-    var out = bytes.zeros(16)
-    for k in list.range(0, lanes(eb, q)) {
-      let a = fp_lane(regs, n, double, k)
-      let b = fp_lane(regs, mm, double, k)
-      let v = match (u, high, opcode) {
-        (0, 0, 26) => a + b,
-        (0, 1, 26) => a - b,
-        (1, 1, 26) => float.abs(a - b),
-        (1, 0, 27) => a * b,
-        _ => a / b,
+  let fp = (u == 0 and (opcode == 1 or opcode == 5 or opcode == 9)) or (u == 1 and opcode == 9)
+  if fp then {
+    let double = size == 3
+    if size < 2 or (double and (q == 0 or l == 1)) then -1
+    else {
+      let eb = if double then 8 else 4
+      let index = if double then h else h * 2 + l
+      let mm = m4 * 16 + rm
+      let rb = lane(regs, mm, eb, index)
+      var out = bytes.zeros(16)
+      for k in list.range(0, lanes(eb, q)) {
+        let ra = lane(regs, n, eb, k)
+        let v = match opcode {
+          1 => accumulate(lane(regs, d, eb, k), ra, rb, double),
+          5 => accumulate(lane(regs, d, eb, k), int.bxor(ra, sign_mask(double)), rb, double),
+          _ => if u == 1 then multiply_extended(ra, rb, double) else result_bits(as_float(ra, double) * as_float(rb, double), double, [ra, rb]),
+        }
+        put_lane(out, eb, k, v)
       }
-      put_lane(out, eb, k, result_bits(v, double, [lane(regs, n, eb, k), lane(regs, mm, eb, k)]))
+      set_vec(regs, d, out, q)
+      flags
     }
-    set_vec(regs, d, out, q)
-    flags
   }
-}
-
-fn fp_by_element(mut regs: Bytes, i: Int, flags: Int) -> Int = {
-  let q = bits.bit(i, 30)
-  let double = bits.bit(i, 22) == 1
-  let eb = if double then 8 else 4
-  let index = if double then bits.bit(i, 11) else bits.bit(i, 11) * 2 + bits.bit(i, 21)
-  let mm = bits.field(i, 16, 4) + bits.bit(i, 20) * 16
-  let n = bits.field(i, 5, 5)
-  let d = bits.field(i, 0, 5)
-  if bits.bit(i, 29) == 1 or (double and q == 0) then -1
+  else if size != 1 and size != 2 then -1
   else {
-    let b = fp_lane(regs, mm, double, index)
-    var out = bytes.zeros(16)
-    for k in list.range(0, lanes(eb, q)) {
-      put_lane(out, eb, k, result_bits(fp_lane(regs, n, double, k) * b, double, [lane(regs, n, eb, k), lane(regs, mm, eb, index)]))
+    let eb = if size == 1 then 2 else 4
+    let index = if size == 1 then h * 4 + l * 2 + m4 else h * 2 + l
+    let mm = if size == 1 then rm else m4 * 16 + rm
+    let rb = lane(regs, mm, eb, index)
+    let w = eb * 8
+    let long = list.contains([2, 3, 6, 7, 10, 11], opcode)
+    let known = match (u, opcode) {
+      (0, 8) => true,
+      (1, 0) => true,
+      (1, 4) => true,
+      (0, 12) => true,
+      (0, 13) => true,
+      (1, 13) => true,
+      (1, 15) => true,
+      (_, 2) => true,
+      (0, 3) => true,
+      (_, 6) => true,
+      (0, 7) => true,
+      (_, 10) => true,
+      (0, 11) => true,
+      (_, 14) => size == 2,
+      _ => false,
     }
-    set_vec(regs, d, out, q)
-    flags
+    if not known then -1
+    else if long then {
+      let half = 8 / eb
+      let from = q * half
+      let wide = eb * 2
+      let b = neon.value(rb, eb, u)
+      var out = bytes.zeros(16)
+      for k in list.range(0, half) {
+        let a = neon.value(lane(regs, n, eb, from + k), eb, u)
+        let acc = lane(regs, d, wide, k)
+        let v = match opcode {
+          2 => int.wrap_add(acc, int.wrap_mul(a, b)),
+          6 => int.wrap_sub(acc, int.wrap_mul(a, b)),
+          10 => int.wrap_mul(a, b),
+          3 => neon.saturated_sum(neon.signed(acc, wide), neon.doubled(a, b, eb), wide),
+          7 => neon.saturated_sum(neon.signed(acc, wide), 0 - neon.doubled(a, b, eb), wide),
+          _ => neon.doubled(a, b, eb),
+        }
+        put_lane(out, wide, k, v)
+      }
+      set_vec(regs, d, out, 1)
+      flags
+    }
+    else if opcode == 14 then {
+      var out = bytes.zeros(16)
+      for k in list.range(0, lanes(4, q)) {
+        var total = lane(regs, d, 4, k)
+        for j in 0..<4 {
+          total = int.wrap_add(total, int.wrap_mul(neon.value(lane(regs, n, 1, k * 4 + j), 1, u), neon.value(lane(regs, mm, 1, index * 4 + j), 1, u)))
+        }
+        put_lane(out, 4, k, total)
+      }
+      set_vec(regs, d, out, q)
+      flags
+    }
+    else {
+      let sb = neon.signed(rb, eb)
+      var out = bytes.zeros(16)
+      for k in list.range(0, lanes(eb, q)) {
+        let a = lane(regs, n, eb, k)
+        let acc = lane(regs, d, eb, k)
+        let sa = neon.signed(a, eb)
+        let v = match (u, opcode) {
+          (0, 8) => int.wrap_mul(a, rb),
+          (1, 0) => int.wrap_add(acc, int.wrap_mul(a, rb)),
+          (1, 4) => int.wrap_sub(acc, int.wrap_mul(a, rb)),
+          (0, 12) => neon.high_doubled(sa, sb, eb, false),
+          (0, 13) => neon.high_doubled(sa, sb, eb, true),
+          (1, 13) => int.clamp(neon.signed(acc, eb) + int.bshr(sa * sb + int.bshl(1, w - 2), w - 1), neon.lowest(eb), neon.widest(eb)),
+          _ => int.clamp(neon.signed(acc, eb) + int.bshr(0 - sa * sb + int.bshl(1, w - 2), w - 1), neon.lowest(eb), neon.widest(eb)),
+        }
+        put_lane(out, eb, k, v)
+      }
+      set_vec(regs, d, out, q)
+      flags
+    }
   }
 }
 
@@ -796,7 +1028,98 @@ fn shift(mut regs: Bytes, i: Int, flags: Int, q: Int, single: Bool) -> Int = {
         flags
       }
     },
-    _ => -1,
+    _ => more_shift(regs, i, flags, q, single),
+  }
+}
+
+fn rounded_right(x: Int, s: Int, u: Int) -> Int = int.wrap_add(neon.right(x, s, u), int.band(neon.right(x, s - 1, u), 1))
+
+fn power(fbits: Int) -> Float = float.from_bits(int.bshl(1023 + fbits, 52))
+
+fn more_shift(mut regs: Bytes, i: Int, flags: Int, q: Int, single: Bool) -> Int = {
+  let immh = bits.field(i, 19, 4)
+  let immhb = bits.field(i, 16, 7)
+  let u = bits.bit(i, 29)
+  let opcode = bits.field(i, 11, 5)
+  let d = bits.field(i, 0, 5)
+  let n = bits.field(i, 5, 5)
+  let eb = if immh >= 8 then 8 else if immh >= 4 then 4 else if immh >= 2 then 2 else 1
+  let esize = eb * 8
+  let right_by = 2 * esize - immhb
+  let left_by = immhb - esize
+  let count = if single then 1 else lanes(eb, q)
+  let narrowing = list.contains([16, 17, 18, 19], opcode)
+  let valid = match (u, opcode) {
+    (_, 4) => true,
+    (_, 6) => true,
+    (1, 8) => true,
+    (1, 12) => true,
+    (_, 14) => true,
+    (1, 16) => true,
+    (_, 17) => true,
+    (_, 18) => true,
+    (_, 19) => true,
+    (_, 28) => eb >= 4,
+    (_, 31) => eb >= 4,
+    _ => false,
+  }
+  if not valid or (narrowing and eb == 8) then -1
+  else if narrowing then {
+    let half = if single then 1 else 8 / eb
+    let from = if q == 1 and not single then half else 0
+    var out = if from > 0 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+    let source_signed = (opcode == 16 or opcode == 17) and u == 1 or (opcode >= 18 and u == 0)
+    let sign = if source_signed then 0 else 1
+    for k in list.range(0, half) {
+      let raw = lane(regs, n, eb * 2, k)
+      let x = if source_signed then bits.sx(raw, esize * 2) else raw
+      let r = if opcode == 17 or opcode == 19 then rounded_right(x, right_by, sign) else neon.right(x, right_by, sign)
+      let v = match (u, opcode) {
+        (0, 17) => r,
+        (1, 16) => int.clamp(r, 0, bits.ones(esize)),
+        (1, 17) => int.clamp(r, 0, bits.ones(esize)),
+        (0, _) => int.clamp(r, neon.lowest(eb), neon.widest(eb)),
+        _ => if bits.ult(bits.ones(esize), r) then bits.ones(esize) else r,
+      }
+      put_lane(out, eb, from + k, v)
+    }
+    set_vec(regs, d, out, if single then 0 else 1)
+    if not single and q == 0 then bytes.put_i64_le(regs, vat(d) + 8, 0)
+    flags
+  }
+  else {
+    var out = bytes.zeros(16)
+    for k in list.range(0, count) {
+      let v = lane(regs, n, eb, k)
+      let x = if u == 1 then v else bits.sx(v, esize)
+      let r = match opcode {
+        4 => rounded_right(x, right_by, u),
+        6 => int.wrap_add(lane(regs, d, eb, k), rounded_right(x, right_by, u)),
+        8 => {
+          let moved = if right_by >= esize then 0 else int.bshr_logical(v, right_by)
+          let kept = if right_by >= esize then bits.ones(esize) else int.band(int.bnot(int.bshr_logical(bits.ones(esize), right_by)), bits.ones(esize))
+          int.bor(int.band(lane(regs, d, eb, k), kept), moved)
+        },
+        12 => {
+          let signed_v = bits.sx(v, esize)
+          if signed_v <= 0 then 0
+          else if bits.ult(int.bshr_logical(bits.ones(esize), left_by), signed_v) then bits.ones(esize)
+          else int.bshl(signed_v, left_by)
+        },
+        14 => neon.shifted(v, left_by, eb, u, false, true),
+        28 => {
+          let value = if u == 1 then (if eb == 8 then from_unsigned(v) else float.from(v)) else float.from(bits.sx(v, esize))
+          fp_bits(value / power(right_by), eb == 8)
+        },
+        _ => {
+          let scaled = fp_lane(regs, n, eb == 8, k) * power(right_by)
+          if u == 1 then to_unsigned(scaled, esize) else to_signed(scaled, esize)
+        },
+      }
+      put_lane(out, eb, k, r)
+    }
+    set_vec(regs, d, out, if single then 0 else q)
+    flags
   }
 }
 

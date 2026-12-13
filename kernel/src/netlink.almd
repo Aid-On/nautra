@@ -1,0 +1,78 @@
+fn le16(v: Int) -> Bytes = {
+  var b = bytes.zeros(2)
+  bytes.put_u16_le(b, 0, v)
+  b
+}
+
+fn le32(v: Int) -> Bytes = {
+  var b = bytes.zeros(4)
+  bytes.put_u32_le(b, 0, v)
+  b
+}
+
+fn padded(b: Bytes) -> Bytes = {
+  let room = int.band(4 - int.band(bytes.len(b), 3), 3)
+  b + bytes.zeros(room)
+}
+
+fn attr(kind: Int, data: Bytes) -> Bytes = padded(le16(4 + bytes.len(data)) + le16(kind) + data)
+
+fn message(kind: Int, flags: Int, seq: Int, body: Bytes) -> Bytes =
+  le32(16 + bytes.len(body)) + le16(kind) + le16(flags) + le32(seq) + le32(0) + body
+
+fn loopback() -> Bytes = bytes.from_list([127, 0, 0, 1])
+
+fn link(seq: Int) -> Bytes = {
+  let info = bytes.from_list([0, 0]) + le16(772) + le32(1) + le32(65609) + le32(0)
+  message(16, 2, seq, info + attr(3, bytes.from_string("lo") + bytes.zeros(1)) + attr(4, le32(65536)) + attr(1, bytes.zeros(6)) + attr(2, bytes.zeros(6)))
+}
+
+fn address(seq: Int) -> Bytes = {
+  let info = bytes.from_list([2, 8, 128, 254]) + le32(1)
+  message(20, 2, seq, info + attr(1, loopback()) + attr(2, loopback()) + attr(3, bytes.from_string("lo") + bytes.zeros(1)))
+}
+
+fn done(seq: Int) -> Bytes = message(3, 2, seq, le32(0))
+
+fn refused(q: Bytes, seq: Int, code: Int) -> Bytes = message(2, 0, seq, le32(int.band(0 - code, 4294967295)) + bytes.slice(q, 0, 16))
+
+fn answer(q: Bytes) -> Bytes =
+  if bytes.len(q) < 16 then bytes.new()
+  else {
+    let kind = bytes.get_u16_le(q, 4) ?? 0
+    let seq = bytes.get_u32_le(q, 8) ?? 0
+    let family = if bytes.len(q) > 16 then bytes.get_u8(q, 16) ?? 0 else 0
+    match kind {
+      18 => if family == 0 or family == 17 then link(seq) + done(seq) else done(seq),
+      22 => if family == 0 or family == 2 then address(seq) + done(seq) else done(seq),
+      _ => refused(q, seq, 95),
+    }
+  }
+
+test "a link dump names lo alone and ends" {
+  let q = le32(32) + le16(18) + le16(769) + le32(7) + le32(0) + bytes.zeros(16)
+  let a = answer(q)
+  let first = bytes.get_u32_le(a, 0) ?? 0
+  assert_eq(bytes.get_u16_le(a, 4) ?? 0, 16)
+  assert_eq(bytes.get_u32_le(a, 8) ?? 0, 7)
+  assert_eq(bytes.get_i32_le(a, 20) ?? 0, 1)
+  assert_eq(bytes.to_string_lossy(bytes.slice(a, 36, 38)), "lo")
+  assert_eq(bytes.get_u16_le(a, first + 4) ?? 0, 3)
+  assert_eq(bytes.len(a), first + 20)
+}
+
+test "an address dump gives 127.0.0.1 on lo, and IPv6 gives nothing" {
+  let q = le32(17) + le16(22) + le16(769) + le32(9) + le32(0) + bytes.from_list([0])
+  let a = answer(q)
+  assert_eq(bytes.get_u16_le(a, 4) ?? 0, 20)
+  assert_eq(bytes.get_u8(a, 16) ?? 0, 2)
+  assert_eq(bytes.slice(a, 28, 32), loopback())
+  let six = answer(le32(17) + le16(22) + le16(769) + le32(9) + le32(0) + bytes.from_list([10]))
+  assert_eq(bytes.get_u16_le(six, 4) ?? 0, 3)
+}
+
+test "another request is refused with EOPNOTSUPP" {
+  let a = answer(le32(16) + le16(26) + le16(5) + le32(3) + le32(0))
+  assert_eq(bytes.get_u16_le(a, 4) ?? 0, 2)
+  assert_eq(bytes.get_i32_le(a, 16) ?? 0, -95)
+}

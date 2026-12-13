@@ -1,0 +1,95 @@
+import self.user
+
+var SPARE: List[Bytes] = []
+
+var FRONT: Int = 0
+
+var MOST: Int = 3489660928
+
+fn whole() -> Int = 4294967296
+
+fn kept_back() -> Int = 268435456
+
+fn start(elsewhere: Int) -> Unit = {
+  SPARE = []
+  FRONT = 0
+  MOST = whole() - kept_back() - elsewhere
+}
+
+fn smallest(size: Int) -> Int = {
+  var found = -1
+  var best = 0
+  for k in 0..<list.len(SPARE) {
+    let n = bytes.len(list.get(SPARE, k) ?? bytes.new())
+    if n >= size and (found < 0 or n < best) then {
+      found = k
+      best = n
+    }
+  }
+  found
+}
+
+fn can(size: Int) -> Bool = smallest(size) >= 0 or FRONT + size <= MOST
+
+fn blank(size: Int) -> Bytes = {
+  let k = smallest(size)
+  if k >= 0 then {
+    let b = list.get(SPARE, k) ?? bytes.new()
+    SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
+    b
+  } else {
+    FRONT = FRONT + size
+    var b = bytes.zeros(size)
+    let _ = user.vacated(b, 0, size)
+    b
+  }
+}
+
+fn spare(b: Bytes) -> Unit =
+  if bytes.len(b) > 0 then {
+    SPARE = SPARE + [b]
+  }
+
+fn rounded(n: Int) -> Int = (n + 1048575) / 1048576 * 1048576
+
+fn enough(have: Int, need: Int, cap: Int) -> Int = {
+  let least = rounded(need)
+  let ample = if least <= 536870912 then int.max(least + 1048576, have * 2) else least + least / 4
+  [ample, least + 67108864] |> list.map((size) => int.min(cap, size)) |> list.find((size) => can(size)) ?? int.min(cap, least)
+}
+
+test "a spare block is used again, the smallest that is large enough" {
+  start(0)
+  let a = blank(30000)
+  let b = blank(10000)
+  spare(a)
+  spare(b)
+  assert_eq(bytes.len(blank(9000)), 10000)
+  assert_eq(bytes.len(blank(9000)), 30000)
+  assert_eq(FRONT, 40000)
+  assert_eq(bytes.len(blank(9000)), 9000)
+  assert_eq(FRONT, 49000)
+}
+
+test "what cannot be placed is said before it is asked for" {
+  start(whole() - kept_back() - 100000)
+  let a = blank(30000)
+  let b = blank(30000)
+  assert(can(40000))
+  assert(not can(40001))
+  spare(a)
+  spare(b)
+  assert(can(30000))
+  assert(not can(60000))
+}
+
+test "room to grow is left while there is any" {
+  start(0)
+  assert_eq(enough(67108864, 70000000, 4294967296), 134217728)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1342177280)
+  assert_eq(enough(134217728, 1073741824, 1073741824), 1073741824)
+  start(whole() - kept_back() - 1200000000)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1140850688)
+  start(whole() - kept_back() - 1100000000)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1073741824)
+}
