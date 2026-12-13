@@ -253,6 +253,8 @@ fn thread(t: Int) -> Thread = map.get(THREADS, t) ?? no_thread()
 
 fn me() -> Thread = thread(TID)
 
+fn holding(t: Thread, regs: Bytes) -> Thread = { ...t, regs: regs }
+
 fn put_thread(t: Thread) -> Unit = {
   THREADS[t.tid] = t
 }

@@ -216,7 +216,7 @@ fn futex(mut m: Bytes, mut regs: Bytes, a0: Int, a1: Int, a2: Int, a3: Int, a4: 
         else if ns >= 0 and until <= state.mono() then -110
         else {
           cpu.set_x(regs, 0, 0)
-          state.put_thread({ ...state.me(), regs: regs, futex: maps.place_of(a0), bits: bits, done: a0, deadline: until, state: state.waiting(), inside: 98 })
+          state.put_thread({ ...state.holding(state.me(), regs), futex: maps.place_of(a0), bits: bits, done: a0, deadline: until, state: state.waiting(), inside: 98 })
           state.blocked()
         }
       },
@@ -672,11 +672,11 @@ fn settled(mut regs: Bytes, r: Int, nr: Int) -> Unit = {
     if r == state.blocked() then {
       if t.futex == 0 then {
         cpu.set_pc(regs, cpu.pc(regs) - 4)
-        state.put_thread({ ...t, regs: regs, state: state.waiting(), seen: state.clock(), inside: nr })
+        state.put_thread({ ...state.holding(t, regs), state: state.waiting(), seen: state.clock(), inside: nr })
       }
     } else {
       cpu.set_x(regs, 0, r)
-      state.put_thread({ ...t, regs: regs, done: 0, deadline: 0, mask: if t.restore >= 0 then t.restore else t.mask, restore: -1 })
+      state.put_thread({ ...state.holding(t, regs), done: 0, deadline: 0, mask: if t.restore >= 0 then t.restore else t.mask, restore: -1 })
     }
   }
 }
@@ -741,7 +741,7 @@ effect fn resumed() -> Int = {
 }
 
 effect fn kept(m: Bytes, regs: Bytes, to: String) -> Int = {
-  state.put_thread({ ...state.me(), regs: regs })
+  state.put_thread(state.holding(state.me(), regs))
   let why = keep.cannot()
   if why != "" then {
     say(why)!
@@ -780,7 +780,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   let counting = env.get("NAUTRA_KERNEL_STATS") != none
   let turning = translating()!
   let heat = threshold()!
-  state.put_thread({ ...state.me(), regs: regs })
+  state.put_thread(state.holding(state.me(), regs))
   while result == none {
     clock()!
     alarm_due()
@@ -818,13 +818,13 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
       let t = state.me()
       if t.state == state.waiting() and t.futex != 0 and due(t) and deliverable(t) == 0 then {
         cpu.set_x(regs, 0, -110)
-        state.put_thread({ ...t, regs: regs, futex: 0, done: 0, deadline: 0, state: state.running() })
+        state.put_thread({ ...state.holding(t, regs), futex: 0, done: 0, deadline: 0, state: state.running() })
       }
       var died = 0
       var sig = deliverable(state.me())
       while sig != 0 and died == 0 {
         died = signalled(m, regs, sig)!
-        state.put_thread({ ...state.me(), regs: regs })
+        state.put_thread(state.holding(state.me(), regs))
         sig = if died == 0 and state.us().state != state.stopped() then deliverable(state.me()) else 0
       }
       let now = state.me()
@@ -907,7 +907,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
           }
           else if nr == 139 then {
             if not unframed(m, regs) then state.raise_on(who, 11, { code: 1, pid: 0, uid: 0, value: cpu.xs(regs, 31) })
-            state.put_thread({ ...state.me(), regs: regs })
+            state.put_thread(state.holding(state.me(), regs))
           }
           else if nr == 221 or nr == 281 then {
             let made = if nr == 221 then kernel.prepared(m, -100, a0, a1, a2, 0) else kernel.prepared(m, a0, a1, a2, a3, a4)
@@ -952,7 +952,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
                     say("${ex.path}: ${wrong}")!
                     state.raise_at(state.pid(), 9, { code: 128, pid: 0, uid: 0, value: 0 })
                   }
-                  state.put_thread({ ...state.me(), regs: regs })
+                  state.put_thread(state.holding(state.me(), regs))
                 }
               },
             }
@@ -984,17 +984,17 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
         else if why == cpu.counter_read() then {
           cpu.set_x(regs, cpu.detail(regs), state.mono())
           cpu.resume(regs)
-          state.put_thread({ ...state.me(), regs: regs })
+          state.put_thread(state.holding(state.me(), regs))
         }
         else if why == cpu.code_written() then {
           let line = cpu.detail(regs)
           cpu.resume(regs)
-          state.put_thread({ ...state.me(), regs: regs })
+          state.put_thread(state.holding(state.me(), regs))
           maps.touched(line, line + 64)
         }
         else if why == cpu.slice_over() then {
           cpu.resume(regs)
-          state.put_thread({ ...state.me(), regs: regs })
+          state.put_thread(state.holding(state.me(), regs))
           left = 0
         }
         else {
@@ -1007,7 +1007,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
             _ => (5, { code: 1, pid: 0, uid: 0, value: cpu.pc(regs) }),
           }
           let (number, told) = fault
-          state.put_thread({ ...state.me(), regs: regs })
+          state.put_thread(state.holding(state.me(), regs))
           state.raise_on(state.tid(), number, told)
           if int.band(state.me().mask, state.sig_bit(number)) != 0 then state.put_thread({ ...state.me(), mask: int.band(state.me().mask, int.bnot(state.sig_bit(number))), bits: 1 })
         }

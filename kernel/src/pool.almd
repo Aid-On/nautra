@@ -12,22 +12,32 @@ fn can(size: Int) -> Bool = fits(size) or LIVE - idle() + size <= most()
 
 fn idle() -> Int = list.fold(SPARE, 0, (acc, b) => acc + bytes.len(b))
 
+fn smallest(size: Int) -> Int = {
+  var found = -1
+  var best = 0
+  for k in 0..<list.len(SPARE) {
+    let n = bytes.len(list.get(SPARE, k) ?? bytes.new())
+    if n >= size and (found < 0 or n < best) then {
+      found = k
+      best = n
+    }
+  }
+  found
+}
+
 fn blank(size: Int) -> Bytes = {
-  let found = SPARE |> list.enumerate |> list.filter(((_, b)) => bytes.len(b) >= size) |> list.map(((k, b)) => (bytes.len(b), k)) |> list.sort
-  match found {
-    [(_, k), ..] => {
-      let b = list.get(SPARE, k) ?? bytes.new()
-      SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
-      b
-    },
-    [] => {
-      if LIVE + size > most() then {
-        LIVE = LIVE - idle()
-        SPARE = []
-      }
-      LIVE = LIVE + size
-      bytes.zeros(size)
-    },
+  let k = smallest(size)
+  if k >= 0 then {
+    let b = list.get(SPARE, k) ?? bytes.new()
+    SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
+    b
+  } else {
+    if LIVE + size > most() then {
+      LIVE = LIVE - idle()
+      SPARE = []
+    }
+    LIVE = LIVE + size
+    bytes.zeros(size)
   }
 }
 
