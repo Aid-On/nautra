@@ -96,8 +96,18 @@ fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from
 
 fn sig_bit(sig: Int) -> Int = int.bshl(1, sig - 1)
 
+fn socket_key(id: Int) -> Int = 0 - 1000000 - id
+
 fn refs_change(p: Proc, o: Open, d: Int) -> Proc =
-  if o.kind == pair_kind() then refs_change(refs_change(p, { ...o, kind: pipe_in() }, d), { ...o, kind: pipe_out(), at: partner(o.at) }, d)
+  if o.kind == tcp_kind() and o.at >= 0 then {
+    let (holders, _) = map.get(p.refs, socket_key(o.at)) ?? (0, 0)
+    if holders + d <= 0 then {
+      let _ = net.close(o.at)
+      { ...p, refs: map.remove(p.refs, socket_key(o.at)) }
+    }
+    else { ...p, refs: map.set(p.refs, socket_key(o.at), (holders + d, 0)) }
+  }
+  else if o.kind == pair_kind() then refs_change(refs_change(p, { ...o, kind: pipe_in() }, d), { ...o, kind: pipe_out(), at: partner(o.at) }, d)
   else if o.kind != pipe_in() and o.kind != pipe_out() then p
   else {
     let (readers, writers) = map.get(p.refs, o.at) ?? (0, 0)
@@ -116,9 +126,6 @@ fn set_fd(p: Proc, fd: Int, o: Open) -> Proc = {
 fn drop_fd(p: Proc, fd: Int) -> Proc = match map.get(p.files, fd) {
   none => p,
   some(o) => {
-    if o.kind == tcp_kind() and o.at >= 0 and not (map.keys(p.files) |> list.any((k) => k != fd and same_socket(p, k, o.at))) then {
-      let _ = net.close(o.at)
-    }
     let counted = refs_change(p, o, -1)
     { ...counted, files: map.remove(counted.files, fd) }
   },
