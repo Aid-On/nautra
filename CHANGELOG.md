@@ -5,6 +5,80 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## 0.6.0 — 2026-12-14
+
+### Added
+
+- `nautra run --linux IMAGE` runs an ordinary `linux/arm64` image under the
+  same grants as a Wasm workload, with no hypervisor, no root and no daemon,
+  on Linux (x86-64 or arm64) and on a Mac with Apple silicon. It runs on
+  nautra's own kernel, a WebAssembly module carried in the nautra binary,
+  which answers the program's system calls and translates its arm64 code to
+  WebAssembly as it runs; the code it translates is kept for the runs after
+  ([ADR-0013](docs/adr/0013-nautra-is-the-kernel.md),
+  [Linux images](docs/manuals/linux-images.md)). The image's entry point,
+  command, user, working directory and environment are used, and layers in
+  gzip or zstd are read. A tool, a check or the agent in a `nautra.toml` may
+  be a Linux image too, and `warm = true` starts its program once, before
+  there is a run.
+- `-p` and `-d` work with `--linux`: a server in the guest is reached from a
+  port on this machine, and is left running in the background.
+- A guest's memory starts small and grows as the program asks, up to 1 GiB
+  or what `-m` says, and what it gives back is returned to the system.
+- Control-C and `nautra stop` reach a Linux guest's first process.
+- `--only 'METHOD HOST/PATH [max=N]'` narrows the HTTP requests to a host
+  that `--secret`, `--auth` or `--allow-net` names, for Wasm and Linux
+  workloads alike. A path that servers read in more than one way is refused
+  ([ADR-0011](docs/adr/0011-what-a-key-may-be-used-for.md)).
+- `-v DIR:/work:staged` gives a workload a copy of a directory. `nautra
+  diff` shows what it changed, `nautra apply` writes that to the directory
+  and `nautra discard` drops it
+  ([ADR-0012](docs/adr/0012-changes-that-wait.md)).
+- A secret can be used inside `Authorization: Basic`, and an answer that
+  quotes the encoded header back has the key taken out.
+
+### Changed
+
+- A Linux guest has no network device. Only HTTP and HTTPS leave it, as
+  requests the grants let out, and a name no grant opens is not found. For
+  HTTPS nautra answers with a certificate made for the run, and sets
+  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to the
+  image's trust store unless the line or the image sets them.
+  `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are written by
+  nautra.
+- `--linux` no longer uses the helper and the separate guest of the
+  builds between releases: `nautra __linux` and the `linux-guest-N`
+  downloads are gone, and nothing is fetched besides the image.
+
+### Checked
+
+- Each change runs `apt-get install`, `pip install` of packages with C
+  extensions and numpy, `npm install`, redis and a Go web server with their
+  ports published, and Python threads with child processes, once under
+  nautra and once on an arm64 machine's own Linux, and the exit codes and
+  output have to be the same. The compatibility check gives the same answer
+  as that Linux for all 99 of its commands on busybox, Alpine, Debian,
+  Ubuntu, Python, Ruby, Node.js, redis, Go and Caddy images.
+- An hour of load from six clients on redis (21,721,642 answers on x86-64,
+  11,942,031 on arm64) and on a Python web server (684,164 and 546,651)
+  had no wrong answer.
+
+### Known limits
+
+- One processor: threads take turns, so work spread over threads is right
+  but no faster. A first run is much slower than the runs after it, and
+  heavy work is slower than on the machine's own Linux
+  ([the measurements](docs/manuals/linux-images.md#measured)).
+- Work that starts many large programs at once, such as `go run`, can need
+  `-m 3g`.
+- No x86-64 images, no Java virtual machine yet, and `--record` and
+  `--fuel` are refused with `--linux`.
+
+### Fixed
+
+- An image that takes over 30 seconds to unpack can be run.
+- A write to a process that has ended fails instead of waiting.
+
 ## 0.5.0 — 2026-12-10
 
 ### Added
