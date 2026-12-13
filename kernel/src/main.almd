@@ -1,3 +1,4 @@
+import self.kernel
 import self.net
 import self.sched
 import self.vfs
@@ -34,7 +35,51 @@ fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
     vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
   })
 
-type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int }
+type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int, user: String, workdir: String }
+
+type Who = { uid: Int, gid: Int, home: String }
+
+fn field_of(line: String, k: Int) -> String = list.get(string.split(line, ":"), k) ?? ""
+
+fn entry(text: String, key: String) -> Option[String] =
+  string.split(text, "\n") |> list.find((line) => line != "" and (field_of(line, 0) == key or field_of(line, 2) == key))
+
+fn who(t: vfs.Tree, spec: String) -> Result[Who, String] = {
+  let (user, group) = string.split_once(spec, ":") ?? (spec, "")
+  let passwd = kernel.text_of(t, "/etc/passwd")
+  let found = entry(passwd, user)
+  let uid = match int.parse(user) {
+    ok(n) => n,
+    err(_) => match found {
+      some(line) => int.parse(field_of(line, 2)) ?? 0,
+      none => -1,
+    },
+  }
+  guard uid >= 0 else err("unable to find user ${user}: no matching entries in passwd file")
+  let gid = if group == "" then (match found {
+    some(line) => int.parse(field_of(line, 3)) ?? 0,
+    none => 0,
+  }) else match int.parse(group) {
+    ok(n) => n,
+    err(_) => match entry(kernel.text_of(t, "/etc/group"), group) {
+      some(line) => int.parse(field_of(line, 2)) ?? 0,
+      none => -1,
+    },
+  }
+  guard gid >= 0 else err("unable to find group ${group}: no matching entries in group file")
+  ok({ uid: uid, gid: gid, home: match found {
+    some(line) => field_of(line, 5),
+    none => "/",
+  } })
+}
+
+fn made_dirs(t: vfs.Tree, dir: String) -> vfs.Tree = {
+  let (made, _) = string.split(dir, "/") |> list.filter((part) => part != "") |> list.fold((t, ""), ((acc, at), part) => {
+    let next = at + "/" + part
+    (vfs.create(acc, next, vfs.directory(), 493, "", 0) ?? acc, next)
+  })
+  made
+}
 
 effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
   let flag = list.get(args, 0) ?? ""
@@ -44,6 +89,8 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
     "--layer" => setup(rest, { ...c, tree: layer(c.tree, value)! }),
     "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
+    "--user" => setup(rest, { ...c, user: value }),
+    "--workdir" => setup(rest, { ...c, workdir: value }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
     "--name" => {
       net.allow(value)
@@ -63,18 +110,25 @@ fn searched(t: vfs.Tree, envs: List[String], program: String) -> String =
   }
 
 effect fn main() -> Unit = {
-  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864 })!
+  let given = setup(env.args(), { tree: vfs.empty(), command: [], envs: [], memory: 67108864, user: "", workdir: "" })!
   let pem = if net.enabled() then net.trust() else bytes.new()
   let c = if bytes.len(pem) > 0 then { ...given, tree: trusted(given.tree, pem) } else given
   match c.command {
     [] => io.eprint("usage: nautra_kernel [--layer TAR] [--file INSIDE=OUTSIDE] [--env K=V] [--memory MIB] -- PROGRAM ARGS..."),
     [program, ..] => {
       let shown = [vfs.base(program)] + list.drop(c.command, 1)
-      let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root"]
+      let person = who(c.tree, if c.user == "" then "0" else c.user) ?? { uid: -1, gid: -1, home: "" }
+      let defaults = ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=${if person.uid == 0 then "/root" else if person.home == "" then "/" else person.home}"]
       let given = if c.envs == [] then defaults + ["TERM=xterm"] else c.envs
       let envs = given + (defaults |> list.filter((d) => not list.any(given, (e) => string.starts_with(e, (string.split(d, "=") |> list.first ?? "") + "="))))
-      let tree = ["/proc", "/dev", "/tmp"] |> list.fold(c.tree, (t, dir) => vfs.create(t, dir, vfs.directory(), 493, "", 0) ?? t)
-      match sched.run(tree, searched(tree, envs, program), shown, envs, c.memory) {
+      let base = ["/proc", "/dev", "/tmp"] |> list.fold(c.tree, (t, dir) => vfs.create(t, dir, vfs.directory(), 493, "", 0) ?? t)
+      let cwd = if c.workdir == "" then "/" else c.workdir
+      let tree = made_dirs(base, cwd)
+      let started = match who(tree, if c.user == "" then "0" else c.user) {
+        err(e) => err(e),
+        ok(person) => sched.run_as(tree, searched(tree, envs, program), shown, envs, c.memory, person.uid, person.gid, cwd),
+      }
+      match started {
         ok(code) => {
           if code >= 126 then {
             let _ = host_exit(code)

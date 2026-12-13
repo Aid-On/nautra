@@ -87,8 +87,11 @@ fn deliverable(p: kernel.Proc) -> Int = {
 
 effect fn say(text: String) -> Unit = io.write(io.stderr()!, bytes.from_string("nautra: ${text}\n")) ?? ()
 
-effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] = {
-  match vfs.resolve(tree, "/", path, true) {
+effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int) -> Result[Int, String] =
+  run_as(tree, path, args, envs, memory, 0, 0, "/")
+
+effect fn run_as(tree: vfs.Tree, path: String, args: List[String], envs: List[String], memory: Int, uid: Int, gid: Int, cwd: String) -> Result[Int, String] = {
+  match vfs.resolve(tree, cwd, path, true) {
     err(e) => err("${path}: not found (${e})"),
     ok(real) => {
       let node = vfs.node(tree, real) ?? vfs.root_node()
@@ -108,7 +111,7 @@ effect fn run(tree: vfs.Tree, path: String, args: List[String], envs: List[Strin
       let translating = env.get("NAUTRA_KERNEL_JIT") != some("off")
       let counting = env.get("NAUTRA_KERNEL_STATS") != none
       let threshold = int.parse(env.get("NAUTRA_KERNEL_HOT") ?? "") ?? jit.hot()
-      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold) }
+      var p = { ...kernel.fresh_proc(tree, path, start, img.top), code: jit.fresh(if translating then 1 else 0, threshold), uid: uid, gid: gid, cwd: cwd }
       var tasks: Map[Int, Task] = map.new()
       var cur = 1
       var lender = 0

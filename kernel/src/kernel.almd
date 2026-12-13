@@ -35,6 +35,8 @@ type Proc = {
   umask: Int,
   waiting_in: Int,
   code: jit.Jit,
+  uid: Int,
+  gid: Int,
 }
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
@@ -90,6 +92,8 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   umask: 18,
   waiting_in: 0,
   code: jit.fresh(0, 0),
+  uid: 0,
+  gid: 0,
 }
 
 fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }
@@ -550,10 +554,18 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   },
   172 => (p.pid, p),
   173 => (p.ppid, p),
-  174 => (0, p),
-  175 => (0, p),
-  176 => (0, p),
-  177 => (0, p),
+  174 => (p.uid, p),
+  175 => (p.uid, p),
+  176 => (p.gid, p),
+  177 => (p.gid, p),
+  143 => become(p, p.uid, if bits_all(a1) then a0 else a1, false),
+  144 => become(p, p.uid, a0, false),
+  145 => become(p, if bits_all(a1) then a0 else a1, p.gid, true),
+  146 => become(p, a0, p.gid, true),
+  147 => become(p, if bits_all(a1) then a0 else a1, p.gid, true),
+  148 => if give(m, a0, ids(p.uid)) and give(m, a1, ids(p.uid)) and give(m, a2, ids(p.uid)) then (0, p) else (errno(14), p),
+  149 => become(p, p.uid, if bits_all(a1) then a0 else a1, false),
+  150 => if give(m, a0, ids(p.gid)) and give(m, a1, ids(p.gid)) and give(m, a2, ids(p.gid)) then (0, p) else (errno(14), p),
   178 => (p.pid, p),
   214 => grow(m, p, a0),
   215 => (0, p),
@@ -561,7 +573,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   73 => poll(m, p, a0, a1, a2),
   20 => (errno(38), p),
   158 => {
-    let groups = groups_of(p.tree)
+    let groups = groups_of(p.tree, p.uid, p.gid)
     if a0 == 0 then (list.len(groups), p)
     else if a0 < list.len(groups) then (errno(22), p)
     else {
@@ -656,12 +668,28 @@ effect fn pause_for(m: Bytes, at: Int) -> Int = match take(m, at, 16) {
 
 fn bits_all(v: Int) -> Bool = v == -1 or v == 4294967295
 
+fn become(p: Proc, uid: Int, gid: Int, user: Bool) -> (Int, Proc) = {
+  let wanted = if bits_all(uid) then p.uid else uid
+  let group = if bits_all(gid) then p.gid else gid
+  if p.uid != 0 and (wanted != p.uid or group != p.gid) then (errno(1), p)
+  else (0, { ...p, uid: wanted, gid: group })
+}
+
+fn ids(v: Int) -> Bytes = {
+  var b = bytes.zeros(4)
+  bytes.put_u32_le(b, 0, v)
+  b
+}
+
+fn owned(t: vfs.Tree, path: String, p: Proc) -> vfs.Tree =
+  if p.uid == 0 and p.gid == 0 then t else vfs.change(t, path, (n) => { ...n, uid: p.uid, gid: p.gid })
+
 fn made(p: Proc, m: Bytes, dirfd: Int, path_at: Int, kind: Int, mode: Int, link: String) -> (Int, Proc) =
   match place_of(p, m, dirfd, path_at) {
     err(e) => (errno(e), p),
     ok(path) => match vfs.create(p.tree, path, kind, mode, link, 0) {
       err(e) => (errno(e), p),
-      ok(tree) => (0, { ...p, tree: tree }),
+      ok(tree) => (0, { ...p, tree: owned(tree, path, p) }),
     },
   }
 
@@ -763,7 +791,7 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
           err(e) => (errno(e), p),
           ok(path) => match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
             err(e) => (errno(e), p),
-            ok(tree) => (fd, set_fd({ ...p, tree: tree }, fd, { path: path, at: 0, kind: file_kind(), flags: flags })),
+            ok(tree) => (fd, set_fd({ ...p, tree: owned(tree, path, p) }, fd, { path: path, at: 0, kind: file_kind(), flags: flags })),
           },
         },
       err(e) => (errno(e), p),
@@ -1364,7 +1392,22 @@ effect fn recv_msg(mut m: Bytes, p: Proc, fd: Int, msg: Int, flags: Int) -> (Int
   },
 }
 
-fn groups_of(t: vfs.Tree) -> List[Int] = {
+fn text_of(t: vfs.Tree, path: String) -> String = match vfs.resolve(t, "/", path, true) {
+  ok(real) => match vfs.node(t, real) {
+    some(n) => bytes.to_string_lossy(vfs.contents(t, n)),
+    none => "",
+  },
+  err(_) => "",
+}
+
+fn name_of(t: vfs.Tree, uid: Int) -> String =
+  string.split(text_of(t, "/etc/passwd"), "\n") |> list.find_map((line) => {
+    let fields = string.split(line, ":")
+    if list.len(fields) >= 3 and int.parse(list.get(fields, 2) ?? "") == ok(uid) then list.get(fields, 0) else none
+  }) ?? ""
+
+fn groups_of(t: vfs.Tree, uid: Int, gid: Int) -> List[Int] = {
+  let name = name_of(t, uid)
   let text = match vfs.resolve(t, "/", "/etc/group", true) {
     ok(real) => match vfs.node(t, real) {
       some(n) => bytes.to_string_lossy(vfs.contents(t, n)),
@@ -1374,9 +1417,9 @@ fn groups_of(t: vfs.Tree) -> List[Int] = {
   }
   let member = string.split(text, "\n") |> list.filter_map((line) => {
     let fields = string.split(line, ":")
-    if list.len(fields) >= 4 and list.contains(string.split(list.get(fields, 3) ?? "", ","), "root") then int.parse(list.get(fields, 2) ?? "")? else none
+    if list.len(fields) >= 4 and name != "" and list.contains(string.split(list.get(fields, 3) ?? "", ","), name) then int.parse(list.get(fields, 2) ?? "")? else none
   })
-  [0] + member
+  [gid] + (member |> list.filter((g) => g != gid))
 }
 
 fn fs_stats() -> Bytes = {

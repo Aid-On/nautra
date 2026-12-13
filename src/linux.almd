@@ -161,9 +161,6 @@ fn kernel_names(g: grants.Grants) -> List[String] =
     |> list.map((rule) => if rule.host == grants.PUBLIC or rule.host == "*" then "*" else rule.host)
     |> list.unique
 
-fn kernel_starts(launch: Launch) -> Bool =
-  list.contains(["", "root", "0", "0:0"], launch.user) and list.contains(["", "/"], launch.workdir)
-
 local effect fn plain_of(store_dir: String, dir: String, digest: String) -> String = {
   let name = "${string.strip_prefix(digest, "sha256:") ?? digest}.tar"
   let made = path.join(dir, name)
@@ -197,6 +194,8 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
     + ["--memory", int.to_string(int.max(guest / 1048576, 16))]
     + (kernel_names(g) |> list.flat_map((name) => ["--name", name]))
     + (env_pairs |> list.flat_map(((name, text)) => ["--env", "${name}=${text}"]))
+    + (if launch.user == "" then [] else ["--user", launch.user])
+    + (if launch.workdir == "" then [] else ["--workdir", launch.workdir])
     + ["--"] + launch.args
   let own = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
   let held = { ...g, mounts: [grants.Mount { host: dir, guest: LAYERS, readonly: true, staged: false }], memory_bytes: 4294967296 - 65536 }
