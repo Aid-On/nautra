@@ -490,7 +490,7 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
     Ok((http::Response::from_parts(parts, body), io))
 }
 
-const MOST_AHEAD: usize = 64 << 20;
+const MOST_AHEAD: usize = 16 << 20;
 
 static AHEAD: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MOST_AHEAD)));
 
