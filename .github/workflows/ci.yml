@@ -149,6 +149,8 @@ jobs:
       - name: The same commands on unkernel's kernel and on nautra's
         run: python3 scripts/kernel_oracle.py target/nautra target/nautra-kernel
       - run: cd kernel && ../.tools/almide/almide build src/main.almd --target wasm --allow-incomplete-verification -o ../target/nautra-kernel.wasm
+      - name: The kernel nautra carries is the one its source builds
+        run: cmp target/nautra-kernel.wasm native/engine/kernel.wasm
       - name: The same commands on unkernel's kernel and on nautra's kernel as Wasm, translating hot code
         env:
           NAUTRA_BIN: ${{ github.workspace }}/target/nautra
