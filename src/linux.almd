@@ -101,12 +101,25 @@ local effect fn plain_of(store_dir: String, dir: String, digest: String) -> Stri
     let data = store.read_blob(store_dir, digest)!
     let scratch = "${made}.tmp-${process.pid()}"
     let magic = hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data))))
-    if magic == ZSTD_MAGIC then {
-      PLAIN_ROOM = MOST_UNPACKED
-      plain_layer(data, scratch)!
-    } else if string.starts_with(magic, "1f8b") then fs.write_bytes(scratch, zlib.gunzip(data)!)!
-    else fs.write_bytes(scratch, data)!
-    fs.rename(scratch, made)!
+    let kind = if magic == ZSTD_MAGIC then "zstd" else if string.starts_with(magic, "1f8b") then "gzip" else ""
+    let done: Result[Unit, String] = match kind {
+      "zstd" => {
+        PLAIN_ROOM = MOST_UNPACKED
+        plain_layer(data, scratch)
+      },
+      "gzip" => match zlib.gunzip(data) {
+        ok(plain) => fs.write_bytes(scratch, plain),
+        err(e) => err(e),
+      },
+      _ => fs.write_bytes(scratch, data),
+    }
+    match done {
+      ok(_) => fs.rename(scratch, made)!,
+      err(why) => {
+        let _ = fs.remove(scratch)
+        err("cannot unpack the layer ${digest}${if kind == "" then "" else ", compressed with " + kind}: ${string.take(oci.printable(why), 300)}")!
+      },
+    }
     name
   }
 }
@@ -149,6 +162,7 @@ local let KEPT_SUFFIX = ".kept"
 
 local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grants.Mount, front: List[String], args: List[String], own: List[(String, String)]) -> (String, String) = {
   fs.mkdir_p(kept_dir)!
+  engine.make_program(kept_dir)!
   let stamp = match fs.stat(kernel) {
     ok(s) => "${s.size}-${s.modified}",
     err(_) => "",

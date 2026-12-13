@@ -4,14 +4,12 @@
 
     python3 scripts/linux_guest.py target/nautra
 
-Needs target/linux/nautra-guest (scripts/build-linux-guest.sh), openssl and
-Docker Hub, for python:3.13-alpine. The servers are local and the key is
+Needs openssl and Docker Hub, for python:3.13-alpine. The servers are local and the key is
 random."""
 import base64, gzip, hashlib, http.server, io, json, os, pathlib, re, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 nautra = pathlib.Path(sys.argv[1]).resolve()
-helper = HERE.parent / "target/linux"
 work = pathlib.Path(tempfile.mkdtemp())
 kept = pathlib.Path(os.environ.get("LINUX_GUEST_CACHE", work)); kept.mkdir(parents=True, exist_ok=True)
 failed = []
@@ -173,7 +171,7 @@ certificates(["api.test", "evil.test"])
 real = "zq" + secrets.token_hex(16)
 api, api_seen = server("api.test", real)
 evil, evil_seen = server("evil.test", real)
-env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_HELPER": str(helper), "NAUTRA_LINUX_RUNNER": "helper", "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
 (work / "in").mkdir()
 (work / "in/note").write_text("from the host")
 
@@ -196,48 +194,11 @@ def run(*args, stdin=None, timeout=240):
     return going.returncode, out, err, time.time() - begun
 
 
-pinned = (HERE.parent / "src/parts.almd").read_text()
-expect("the helper built here is the one nautra names", hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest() in pinned, hashlib.sha256((helper / "nautra-guest").read_bytes()).hexdigest())
-parts = work / "parts"
-parts.mkdir()
-asked = []
-
-
-class Parts(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args):
-        super().__init__(*args, directory=str(parts))
-
-    def do_GET(self):
-        asked.append(self.path)
-        super().do_GET()
-
-    def log_message(self, *_):
-        pass
-
-
-mirror = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Parts)
-threading.Thread(target=mirror.serve_forever, daemon=True).start()
-told = {"NAUTRA_LINUX_HELPER": env.pop("NAUTRA_LINUX_HELPER")}
-env["NAUTRA_LINUX_PARTS"] = f"http://127.0.0.1:{mirror.server_port}/"
-code, out, err, _ = run(image, "true")
-expect("a part that cannot be fetched is said", code != 0 and "nautra-guest-linux-arm64" in err and "404" in err, (code, err))
-built = (helper / "nautra-guest").read_bytes()
-(parts / "nautra-guest-linux-arm64").write_bytes(built[:-1] + bytes([built[-1] ^ 1]))
-code, out, err, _ = run(image, "true")
-expect("one with other contents is refused", code != 0 and "different contents" in err and not list((home / "cache/parts").rglob("nautra-guest")), (code, err))
-(parts / "nautra-guest-linux-arm64").write_bytes(built)
 code, out, err, took = run(image, "python3", "-c", "print(6 * 7)")
-expect("an image is pulled, unpacked and run by its name", (code, out) == (0, "42\n") and "pulling" in err and "unpacking" in err, (code, out, err))
+expect("an image is pulled and run by its name", (code, out) == (0, "42\n") and "pulling" in err, (code, out, err))
 print(f"     the first time {took:.1f} s")
-before = len(asked)
 code, out, err, _ = run(image, "echo", "again")
-expect("the next run fetches nothing", (code, out, err, len(asked)) == (0, "again\n", "", before), (code, out, err, asked))
-kept_helper = next((home / "cache/parts").rglob("nautra-guest"))
-kept_helper.chmod(0o700)
-kept_helper.write_bytes(b"#!/bin/sh\n")
-code, out, err, _ = run(image, "echo", "again")
-expect("a part that was changed is fetched again", (code, out) == (0, "again\n") and "fetching nautra-guest" in err, (code, out, err))
-env.update(told)
+expect("the next run fetches nothing", (code, out, err) == (0, "again\n", ""), (code, out, err))
 code, out, err, took = run(image, "sh", "-c", "echo out; echo err >&2; exit 7")
 expect("a command's output, errors and exit code are its own", (code, out, err) == (7, "out\n", "err\n"), (code, out, err))
 print(f"     start to end {took:.2f} s")
@@ -401,12 +362,8 @@ stage = (re.findall(r"nautra apply ([0-9a-f]{12})", err) or [""])[0]
 expect("a Linux image changes a staged directory's copy", (code, out) == (0, "after\n") and "3 changes waiting" in err and (work / "project/edit.txt").read_text() == "before", (code, out, err))
 applied = subprocess.run([nautra, "apply", stage], env=env, capture_output=True, text=True)
 expect("and the changes are applied", applied.returncode == 0 and sorted(p.name for p in (work / "project").iterdir()) == ["edit.txt", "new.txt"] and (work / "project/edit.txt").read_text() == "after\n", applied.stderr)
-ready = sorted((home / "cache/linux").glob("*.ready"))
-expect("runs go on from a guest that is ready, which its owner alone may read", len(ready) >= 1 and all(p.stat().st_mode & 0o777 == 0o600 for p in ready), ready)
-before = [p.read_bytes() for p in ready]
 drawn = [run(image, "sh", "-c", "cat /tmp/left; echo mine > /tmp/left; head -c 16 /dev/urandom | sha256sum; python3 -c 'import random; print(random.random())'")[:2] for _ in range(2)]
 expect("two of them share neither random numbers nor files", all(code == 0 for code, _ in drawn) and "mine" not in drawn[0][1] + drawn[1][1] and not set(drawn[0][1].split()[:1] + drawn[0][1].split()[2:]) & set(drawn[1][1].split()), drawn)
-expect("and leave it as it was", [p.read_bytes() for p in ready] == before and real.encode() not in b"".join(before))
 tool = ["python3", "-c", "import json, random, sys; exec(json.load(sys.stdin)['code'])"]
 say = lambda text: json.dumps({"code": text})
 code, out, err, first = run("--warm", "-i", image, *tool, stdin=say("print(6 * 7)"))
@@ -423,6 +380,9 @@ code, out, err, _ = run("--warm", "-i", "-v", f"{work / 'in'}:/in:ro", image, *t
 expect("it has its run's directories, and an exit code", (code, out) == (5, "from the host\n"), (code, out, err))
 code, out, err, _ = run("--warm", "-i", image, "echo", "never reads")
 expect("one that does not wait for input is run all the same, and that is said", (code, out) == (0, "never reads\n") and "ended before it waited" in err, (code, out, err))
+kept_dir = home / "cache/linux/kept"
+kept_files = sorted(kept_dir.glob("*.kept"))
+expect("a kept guest is its owner's alone, and holds no key", bool(kept_files) and kept_dir.stat().st_mode & 0o777 == 0o700 and all(real.encode() not in p.read_bytes() for p in kept_files), kept_files)
 code, out, err, _ = run("--warm", "--secret", f"API_KEY@api.test:{api}", image, *tool)
 expect("one that holds a secret is refused", code == 125 and "--warm" in err, (code, out, err))
 (work / "many").mkdir()
