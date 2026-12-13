@@ -147,6 +147,25 @@ def held():
     return int(next(line for line in text.splitlines() if line.startswith("VmRSS")).split()[1]) / 1024
 
 
+def parts():
+    sizes = []
+    for line in pathlib.Path(f"/proc/{run.pid}/smaps").read_text().splitlines():
+        word = line.split()
+        if line[0] in "0123456789abcdef" and "-" in word[0]:
+            lo, hi = (int(x, 16) for x in word[0].split("-"))
+            sizes.append([lo, hi, word[1], word[5] if len(word) > 5 else "", 0])
+        elif word[0] == "Rss:":
+            sizes[-1][4] = int(word[1]) // 1024
+    runs = []
+    for lo, hi, rights, name, rss in sizes:
+        if runs and runs[-1][1] == lo and runs[-1][3] == name == "":
+            runs[-1][1], runs[-1][2] = hi, runs[-1][2] + rss
+        else:
+            runs.append([lo, hi, rss, name])
+    most = sorted(runs, key=lambda r: -r[2])[:6]
+    return [[(hi - lo) >> 20, rss, name] for lo, hi, rss, name in most]
+
+
 until = time.time() + 180
 while True:
     try:
@@ -165,13 +184,15 @@ while True:
 clients = [threading.Thread(target=client, args=(k,)) for k in range(args.clients)]
 began = time.time()
 [c.start() for c in clients]
-samples = []
+samples, held_by = [], []
 while time.time() - began < args.minutes * 60 and not stopping.is_set():
     time.sleep(min(10, args.minutes))
     if run.poll() is not None:
         fail(f"nautra ended with {run.returncode}")
         break
     samples.append((time.time() - began, held(), sum(done)))
+    if len(samples) % 6 == 0:
+        held_by.append((round(samples[-1][0]), parts()))
     if len(samples) % 30 == 0:
         print(f"{samples[-1][0] / 60:5.1f} min  {samples[-1][1]:7.0f} MiB  {samples[-1][2]} answers right", flush=True)
 stopping.set()
@@ -192,7 +213,7 @@ if sum(done) < 100:
 summary = {"what": args.what, "minutes": round((samples[-1][0] if samples else 0) / 60, 1), "answers": sum(done), "most_mib": round(max([size for _, size, _ in samples] or [0])), "grown_mib": round(grown, 1), "wrong": wrong}
 print(json.dumps(summary))
 if args.report:
-    pathlib.Path(args.report).write_text(json.dumps({**summary, "samples": samples}))
+    pathlib.Path(args.report).write_text(json.dumps({**summary, "samples": samples, "held_by": held_by}))
 if wrong:
     print("\n".join(tail[-20:]))
 sys.exit(1 if wrong else 0)
