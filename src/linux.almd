@@ -187,7 +187,10 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
   let dir = path.join(disks()!, "plain")
   fs.mkdir_p(dir)!
   let names = m.layers |> list.map((layer) => plain_of(store_dir, dir, layer.digest)!)!
-  let kernel = engine.kernel(path.join(disks()!, "kernel"))!
+  let kernel = match env.get("NAUTRA_KERNEL_WASM") {
+    some(own) if own != "" => own,
+    _ => engine.kernel(path.join(disks()!, "kernel"))!,
+  }
   guard kernel != "" else err("cannot keep nautra's kernel under ${disks()!}")!
   let guest = if g.memory_bytes > 0 then g.memory_bytes else GUEST_MEMORY
   let words = (names |> list.flat_map((name) => ["--layer", "${LAYERS}/${name}"]))
