@@ -413,7 +413,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   34 => made(p, m, a0, a1, vfs.directory(), int.band(a2, int.bnot(p.umask)), ""),
   35 => match lookup(p, m, a0, a1, false) {
     err(e) => (errno(e), p),
-    ok(path) => match vfs.unlink(p.tree, path, int.band(a2, 512) != 0, datetime.now_ms() / 1000) {
+    ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.unlink(p.tree, path, int.band(a2, 512) != 0, datetime.now_ms() / 1000) {
       err(e) => (errno(e), p),
       ok(tree) => (0, { ...p, tree: tree }),
     },
@@ -424,7 +424,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   },
   37 => match (lookup(p, m, a0, a1, int.band(a4, 1024) != 0), place_of(p, m, a2, a3)) {
     (ok(from), ok(to)) => match vfs.node(p.tree, from) {
-      some(n) => if map.contains(p.tree.nodes, to) then (errno(17), p) else (0, { ...p, tree: vfs.place(vfs.writable(p.tree, from), to, vfs.node(vfs.writable(p.tree, from), from) ?? n) }),
+      some(n) => if map.contains(p.tree.nodes, to) then (errno(17), p) else if not may(p, vfs.parent(to), 3) then (errno(13), p) else (0, { ...p, tree: vfs.place(vfs.writable(p.tree, from), to, vfs.node(vfs.writable(p.tree, from), from) ?? n) }),
       none => (errno(2), p),
     },
     (err(e), _) => (errno(e), p),
@@ -473,7 +473,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     err(e) => (errno(e), p),
   },
   49 => match lookup(p, m, -100, a0, true) {
-    ok(path) => if (vfs.node(p.tree, path) ?? vfs.root_node()).kind == vfs.directory() then (0, { ...p, cwd: path }) else (errno(20), p),
+    ok(path) => if (vfs.node(p.tree, path) ?? vfs.root_node()).kind != vfs.directory() then (errno(20), p) else if not may(p, path, 1) then (errno(13), p) else (0, { ...p, cwd: path }),
     err(e) => (errno(e), p),
   },
   43 => match lookup(p, m, -100, a0, true) {
@@ -681,13 +681,25 @@ fn ids(v: Int) -> Bytes = {
   b
 }
 
+fn may_node(p: Proc, n: vfs.Node, want: Int) -> Bool =
+  if p.uid == 0 then true
+  else {
+    let shift = if n.uid == p.uid then 6 else if n.gid == p.gid or list.contains(groups_of(p.tree, p.uid, p.gid), n.gid) then 3 else 0
+    int.band(int.bshr(n.mode, shift), want) == want
+  }
+
+fn may(p: Proc, path: String, want: Int) -> Bool = match vfs.node(p.tree, path) {
+  some(n) => may_node(p, n, want),
+  none => true,
+}
+
 fn owned(t: vfs.Tree, path: String, p: Proc) -> vfs.Tree =
   if p.uid == 0 and p.gid == 0 then t else vfs.change(t, path, (n) => { ...n, uid: p.uid, gid: p.gid })
 
 fn made(p: Proc, m: Bytes, dirfd: Int, path_at: Int, kind: Int, mode: Int, link: String) -> (Int, Proc) =
   match place_of(p, m, dirfd, path_at) {
     err(e) => (errno(e), p),
-    ok(path) => match vfs.create(p.tree, path, kind, mode, link, 0) {
+    ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, kind, mode, link, 0) {
       err(e) => (errno(e), p),
       ok(tree) => (0, { ...p, tree: owned(tree, path, p) }),
     },
@@ -695,7 +707,7 @@ fn made(p: Proc, m: Bytes, dirfd: Int, path_at: Int, kind: Int, mode: Int, link:
 
 fn moved(p: Proc, m: Bytes, fd1: Int, from_at: Int, fd2: Int, to_at: Int) -> (Int, Proc) =
   match (lookup(p, m, fd1, from_at, false), place_of(p, m, fd2, to_at)) {
-    (ok(from), ok(to)) => match vfs.rename(p.tree, from, to, 0) {
+    (ok(from), ok(to)) => if not may(p, vfs.parent(from), 3) or not may(p, vfs.parent(to), 3) then (errno(13), p) else match vfs.rename(p.tree, from, to, 0) {
       ok(tree) => (0, { ...p, tree: tree }),
       err(e) => (errno(e), p),
     },
@@ -789,7 +801,7 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
       err(2) => if not creating then (errno(2), p)
         else match place_of(p, m, dirfd, path_at) {
           err(e) => (errno(e), p),
-          ok(path) => match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
+          ok(path) => if not may(p, vfs.parent(path), 3) then (errno(13), p) else match vfs.create(p.tree, path, vfs.regular(), int.band(mode, int.bnot(p.umask)), "", now) {
             err(e) => (errno(e), p),
             ok(tree) => (fd, set_fd({ ...p, tree: owned(tree, path, p) }, fd, { path: path, at: 0, kind: file_kind(), flags: flags })),
           },
@@ -802,6 +814,11 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
         else if int.band(flags, 16384) != 0 and not dir then (errno(20), p)
         else if dir and (writing or creating) then (errno(21), p)
         else if n.kind == vfs.symlink() then (errno(40), p)
+        else if not may_node(p, n, int.bor(match int.band(flags, 3) {
+          0 => 4,
+          1 => 2,
+          _ => 6,
+        }, if int.band(flags, 512) != 0 then 2 else 0)) then (errno(13), p)
         else {
           let tree = if int.band(flags, 512) != 0 and n.kind == vfs.regular() and (writing or creating) then vfs.resize(p.tree, path, 0, now) else p.tree
           (fd, set_fd({ ...p, tree: tree }, fd, { path: path, at: 0, kind: if dir then dir_kind() else file_kind(), flags: flags }))
@@ -1049,7 +1066,7 @@ fn prepare_exec(m: Bytes, p: Proc, path_at: Int, argv: Int, envp: Int) -> Result
         let node = vfs.node(p.tree, real) ?? vfs.root_node()
         if node.kind == vfs.directory() then err(13)
         else if node.kind != vfs.regular() then err(13)
-        else if int.band(node.mode, 73) == 0 then err(13)
+        else if int.band(node.mode, 73) == 0 or not may_node(p, node, 1) then err(13)
         else {
           match scripted(p.tree, vfs.contents(p.tree, node), path, args) {
             err(e) => err(e),
@@ -1419,7 +1436,7 @@ fn groups_of(t: vfs.Tree, uid: Int, gid: Int) -> List[Int] = {
     let fields = string.split(line, ":")
     if list.len(fields) >= 4 and name != "" and list.contains(string.split(list.get(fields, 3) ?? "", ","), name) then int.parse(list.get(fields, 2) ?? "")? else none
   })
-  [gid] + (member |> list.filter((g) => g != gid))
+  [gid] + member
 }
 
 fn fs_stats() -> Bytes = {
