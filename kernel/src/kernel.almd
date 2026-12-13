@@ -663,6 +663,21 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   91 => (0, p),
   223 => (0, p),
   283 => (0, p),
+  114 => {
+    var b = bytes.zeros(16)
+    bytes.put_i64_le(b, 8, 1)
+    if a1 == 0 or give(m, a1, b) then (0, p) else (errno(14), p)
+  },
+  179 => {
+    var b = bytes.zeros(112)
+    bytes.put_i64_le(b, 0, datetime.monotonic_ns() / 1000000000)
+    bytes.put_i64_le(b, 32, 4294967296)
+    bytes.put_i64_le(b, 40, 2147483648)
+    bytes.put_u16_le(b, 80, 1)
+    bytes.put_u32_le(b, 104, 1)
+    if give(m, a0, b) then (0, p) else (errno(14), p)
+  },
+  425 => (errno(38), p),
   435 => (errno(38), p),
   293 => (errno(38), p),
   198 => new_socket(p, a0, a1),
