@@ -66,6 +66,8 @@ fn chunk(lines: List[List[Int]], space: Int) -> (Int, Int, List[String]) = {
   for (k, nums) in list.enumerate(lines) {
     var expected = state(nums, spot(k))
     var got = state(nums, spot(k))
+    bytes.put_u32_le(m, spot(k), list.get(nums, 0) ?? 0)
+    bytes.put_u32_le(theirs, spot(k), list.get(nums, 0) ?? 0)
     cpu.step(m, expected)
     let ran = if base < 0 then 0 else jit.enter(space, theirs, got, cache, 1)
     if ran == 0 then cpu.step(theirs, got)
