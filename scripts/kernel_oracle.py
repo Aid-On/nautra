@@ -5,8 +5,9 @@ import hashlib, io, json, os, pathlib, re, subprocess, sys, tarfile, tempfile, u
 HERE = pathlib.Path(__file__).resolve().parent
 import argparse
 parser = argparse.ArgumentParser()
-parser.add_argument("nautra")
-parser.add_argument("kernel")
+parser.add_argument("nautra", nargs="?", default="")
+parser.add_argument("kernel", nargs="?", default="")
+parser.add_argument("--record", default="")
 parser.add_argument("--expected", default=str(pathlib.Path(__file__).resolve().parent.parent / "kernel/check/oracle-expected.json"))
 given = parser.parse_args()
 nautra = pathlib.Path(given.nautra).resolve()
@@ -109,6 +110,35 @@ def ours(args, parts, extra):
 
 
 busybox = fetch_busybox()
+
+
+def on_linux(image, image_cases):
+    root = work / hashlib.sha256(image.encode()).hexdigest()[:12]
+    root.mkdir()
+    subprocess.run(["docker", "pull", "-q", "--platform", "linux/arm64", image], check=True, capture_output=True)
+    said = {}
+    config = json.loads(subprocess.run(["docker", "image", "inspect", image], check=True, capture_output=True, text=True).stdout)[0]["Config"]
+    for at, args in enumerate(image_cases):
+        here = root / str(at)
+        here.mkdir()
+        made = subprocess.run(["docker", "create", "--platform", "linux/arm64", image, "true"], check=True, capture_output=True, text=True).stdout.strip()
+        subprocess.run(f"docker export {made} | sudo tar -x -C {here}", shell=True, check=True)
+        subprocess.run(["docker", "rm", made], check=True, capture_output=True)
+        if image != python_image:
+            subprocess.run(["sudo", "install", "-m", "755", str(busybox), str(here / "bin/busybox")], check=True)
+        subprocess.run(["sudo", "rm", "-f", str(here / ".dockerenv")], check=True)
+        done = subprocess.run(["sudo", "unshare", "--mount", "--pid", "--fork", "sh", "-c", f'mount -t proc proc {here}/proc && mount --rbind /dev {here}/dev && exec chroot {here} /usr/bin/env -i HOME=/root "$@"', "sh", *config["Env"], *args], capture_output=True, text=True)
+        said[json.dumps(args)] = [done.returncode, done.stdout]
+    return said
+
+
+if given.record:
+    taken = {image: on_linux(image, image_cases) for image, image_cases in [(image, cases), (python_image, python_cases)]}
+    pathlib.Path(given.record).write_text(json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    wrong = [(command, answers.get(image, {}).get(command), said) for image, every in taken.items() for command, said in every.items() if answers.get(image, {}).get(command) != said]
+    for command, had, said in wrong:
+        print(f"{command}\n   recorded: {had}\n   Linux:    {said}")
+    sys.exit(f"{len(wrong)} of the recorded answers are not Linux's" if wrong else 0)
 failed = 0
 total = 0
 for image, image_cases, own in [(image, cases, ["--file", f"/bin/busybox={busybox}"]), (python_image, python_cases, ["--memory", "256"])]:

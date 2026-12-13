@@ -23,12 +23,15 @@ images = {
     "docker.io/library/node:22-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070": [["node", "-e", "console.log(require('os').platform())"]],
     "docker.io/library/redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe": [["redis-server", "--version"]],
     "docker.io/library/ruby:3.3-alpine@sha256:0de7723f84a4dbb502c197e3aa48da12f26b5e292e1fe39be84f83d37c9506d8": [["ruby", "-e", "puts [1, 2, 3].sum"]],
+    "docker.io/library/caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0": [["caddy", "version"], ["caddy", "fmt", "/etc/caddy/Caddyfile"]],
+    "docker.io/library/golang:1.25-alpine@sha256:1ae0735f00daffa3aaf1363a5184c0d2dc55c78e3db4ec70241cdac97bf84b59": [["go", "version"], ["go", "env", "GOOS", "GOARCH"]],
 }
 
 parser = argparse.ArgumentParser()
 parser.add_argument("nautra")
 parser.add_argument("--floor", default="")
 parser.add_argument("--only", default="")
+parser.add_argument("--record", default="")
 parser.add_argument("--expected", default=str(pathlib.Path(__file__).resolve().parent.parent / "kernel/check/compat-expected.json"))
 args = parser.parse_args()
 nautra = pathlib.Path(args.nautra).resolve()
@@ -46,6 +49,20 @@ def run(image, command):
     except subprocess.TimeoutExpired:
         return -1, "", "timed out"
 
+
+def on_linux(image, command):
+    done = subprocess.run(["docker", "run", "--rm", "--platform", "linux/arm64", image, *command], capture_output=True, text=True)
+    return [done.returncode, done.stdout]
+
+
+if args.record:
+    taken = {image: {json.dumps(command): on_linux(image, command) for command in common + own} for image, own in images.items()}
+    pathlib.Path(args.record).write_text(json.dumps(taken, indent=1, sort_keys=True) + "\n")
+    kept = json.loads(pathlib.Path(args.expected).read_text())
+    wrong = [(image, command, kept.get(image, {}).get(command), said) for image, all_said in taken.items() for command, said in all_said.items() if kept.get(image, {}).get(command) != said]
+    for image, command, had, said in wrong:
+        print(f"{image.split('/')[-1][:30]} {command}\n   recorded: {had}\n   Linux:    {said}")
+    sys.exit(f"{len(wrong)} of the recorded answers are not Linux's" if wrong else 0)
 
 answers = json.loads(pathlib.Path(args.expected).read_text())
 

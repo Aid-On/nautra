@@ -41,6 +41,8 @@ commands = {
     "npm": (node, ["registry.npmjs.org:443"], ["sh", "-c", "mkdir /a && cd /a && " + quietly % "npm init -y && npm install --no-audit --no-fund semver@7.7.3 lodash@4.17.21" + "node -e 'const s = require(\"semver\"), l = require(\"lodash\"); console.log(s.gt(\"2.0.0\", \"1.9.9\"), s.inc(\"1.2.3\", \"minor\"), JSON.stringify(l.groupBy([6.1, 4.2, 6.3], Math.floor)), l.chunk([1, 2, 3, 4, 5], 2).length)'; ls node_modules"]),
     "javascript": (node, [], ["node", "-e", "let s = 0; const f = (i) => i * 2 + 1; for (let i = 0; i < 2e6; i++) s += f(i); const m = new Map(); for (let i = 0; i < 1e5; i++) m.set('k' + i % 977, (m.get('k' + i % 977) ?? 0) + i); console.log(s, m.size, m.get('k5'), [5, 3, 1].sort().join(), /(\\d+)-(\\d+)/.exec('a 12-34 b').slice(1), (123.456).toFixed(1)); setTimeout(() => console.log('later'), 50); Promise.resolve(1).then(console.log)"]),
     "threads": (python, [], ["python3", "-c", threads_and_processes]),
+    "signals": (small_python, [], ["sh", "-c", "sh -c 'kill -9 $$'; echo $?; sh -c 'kill -15 $$'; echo $?; kill -9 $$; echo still here; kill -15 $$; echo and here; python3 -c 'import ctypes; ctypes.string_at(0)'; echo $?; exit 5"]),
+    "a fault ends the first program": (small_python, [], ["python3", "-c", "import ctypes; print('here', flush=True); ctypes.string_at(0)"]),
     "go": (caddy, [], ["caddy", "fmt", "/etc/caddy/Caddyfile"]),
 }
 
@@ -52,7 +54,7 @@ def grants(hosts):
 def ran(words, **more):
     began = time.time()
     try:
-        done = subprocess.run(words, env=env, capture_output=True, text=True, timeout=1200, **more)
+        done = subprocess.run(words, env=env, capture_output=True, text=True, timeout=400, **more)
         return (done.returncode, done.stdout), done.stderr, time.time() - began
     except subprocess.TimeoutExpired as error:
         return ("no end", (error.stdout or b"").decode(errors="replace")), (error.stderr or b"").decode(errors="replace"), time.time() - began

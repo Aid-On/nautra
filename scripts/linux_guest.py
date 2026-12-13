@@ -385,8 +385,8 @@ for n in range(2000):
     (work / f"many/{n}").write_text(str(n))
 code, out, err, _ = run("-v", f"{work / 'many'}:/many:ro", image, "python3", "-c", "import os; print(sum(int(open('/many/' + name).read()) for name in os.listdir('/many')))")
 expect("every file of a large directory is read", (code, out) == (0, f"{sum(range(2000))}\n"), (code, out, err))
-code, out, err, _ = run(image, "sh", "-c", "kill -9 $$")
-expect("a program ended by a signal is 128 and the signal", code == 137, (code, out, err))
+code, out, err, _ = run(image, "sh", "-c", "sh -c 'kill -9 $$'; echo $?; kill -9 $$; echo still here; exit 5")
+expect("a program ended by a signal is 128 and the signal, and the first program is not ended by its own", (code, out) == (5, "137\nstill here\n"), (code, out, err))
 
 local = [f for port in (api, evil) for f in ("--allow-net", f"127.0.0.0/8:{port}")]
 grants = ["-i", "-v", f"{work / 'in'}:/in:ro", "--secret", f"API_KEY@api.test:{api}", "--allow-net", f"evil.test:{evil}", *local, "-e", f"API=api.test:{api}", "-e", f"EVIL=evil.test:{evil}", "-e", f"OTHER={api + 1 if api + 1 != evil else api + 2}"]

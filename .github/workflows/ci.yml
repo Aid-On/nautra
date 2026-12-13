@@ -176,7 +176,19 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: bash scripts/install-almide.sh
       - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: The recorded answers are those of arm64 Linux
+        run: |
+          python3 scripts/compat.py target/nautra --record target/compat-expected.json; a=$?
+          python3 scripts/kernel_oracle.py --record target/oracle-expected.json; b=$?
+          test $a = 0 && test $b = 0
+        shell: bash {0}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: answers-of-linux
+          path: target/*-expected.json
       - name: What people do with an image comes out as it does on Linux
+        if: always()
         run: python3 scripts/real_use.py target/nautra
       - name: The same without the network has to fail
         run: "! python3 scripts/real_use.py target/nautra --only apt --no-network"
