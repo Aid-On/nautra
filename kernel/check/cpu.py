@@ -140,7 +140,7 @@ def scalar_floating():
         return pick.randrange(32), pick.randrange(32), pick.randrange(32)
     for t in (0, 1):
         base = (0b11110 << 24) | (t << 22) | (1 << 21)
-        for op in [0, 1, 2, 3, 8, 9, 10, 11, 12, 14, 15] + ([4] if t == 1 else [5]):
+        for op in [0, 1, 2, 3, 8, 9, 10, 11, 12, 14, 15, 7] + ([4] if t == 1 else [5]):
             for _ in range(3):
                 d, n, _m = regs()
                 yield base | (op << 15) | (0b10000 << 10) | (n << 5) | d, f"fp1 t{t} op{op}"
@@ -168,6 +168,11 @@ def scalar_floating():
                 for _ in range(3):
                     d, n, m = regs()
                     yield (0b11111 << 24) | (t << 22) | (o1 << 21) | (m << 16) | (o0 << 15) | (pick.randrange(32) << 10) | (n << 5) | d, f"fmadd t{t} {o1}{o0}"
+    for sf in (0, 1):
+        for t in (0, 1):
+            for rmode, opcode in ((3, 0), (3, 1), (0, 2), (0, 3)):
+                for scale in (0, 1, 31, 32, 63) if sf else (32, 33, 63):
+                    yield (sf << 31) | (0b11110 << 24) | (t << 22) | (rmode << 19) | (opcode << 16) | (scale << 10) | (pick.choice(gpr[:-1]) << 5) | pick.choice(gpr[:-1]), f"fixed sf{sf} t{t} {rmode} {opcode} {scale}"
     for u in (0, 1):
         for _ in range(3):
             d, n, m = regs()
@@ -215,6 +220,17 @@ def vector_floating():
                     yield (q << 30) | (u << 29) | (0b01110 << 24) | (size << 22) | (0b10000 << 17) | (opcode << 12) | (2 << 10) | (n << 5) | d, f"estimate u{u} opcode{opcode} size{size} q{q}"
 
 
+def halves():
+    pick = random.Random(20261223)
+    for op in (4, 5):
+        for _ in range(8):
+            yield (0b11110 << 24) | (3 << 22) | (1 << 21) | (op << 15) | (0b10000 << 10) | (pick.randrange(32) << 5) | pick.randrange(32), f"half op{op}"
+    for opcode in (22, 23):
+        for q in (0, 1):
+            for _ in range(8):
+                yield (q << 30) | (0b01110 << 24) | (0b10000 << 17) | (opcode << 12) | (2 << 10) | (pick.randrange(32) << 5) | pick.randrange(32), f"halves opcode{opcode} q{q}"
+
+
 def scalar_rest():
     pick = random.Random(20261222)
     def regs():
@@ -247,7 +263,7 @@ def scalar_rest():
 
 
 generated = set()
-for word, text in list(vector_floating()) + list(scalar_rest()) + list(scalar_floating()):
+for word, text in list(vector_floating()) + list(scalar_rest()) + list(scalar_floating()) + list(halves()):
     generated.add(word)
     words.setdefault(word, text)
 for word, text in list(three_different()) + list(three_same()) + list(shift_immediate()) + list(by_element()) + list(two_register_misc()) + list(across_lanes()):

@@ -88,6 +88,44 @@ fn narrowed_nan(b: Int) -> Int = int.bor(int.bor(int.band(int.bshr_logical(b, 32
 
 fn widened_nan(b: Int) -> Int = int.bor(int.bor(int.bshl(int.band(b, 2147483648), 32), 9221120237041090560), int.bshl(int.band(b, bits.ones(22)), 29))
 
+fn from_half(h: Int) -> Int = {
+  let sign = int.bshl(bits.bit(h, 15), 63)
+  let exponent = bits.field(h, 10, 5)
+  let fraction = bits.field(h, 0, 10)
+  if exponent == 31 then int.bor(sign, int.bor(exponent_mask(true), if fraction == 0 then 0 else int.bor(int.bshl(fraction, 42), quiet_mask(true))))
+  else int.bor(sign, float.to_bits(if exponent == 0 then float.from(fraction) * power(-24) else float.from(fraction + 1024) * power(exponent - 25)))
+}
+
+fn to_half(b: Int) -> Int = {
+  let sign = int.bshl(bits.bit(b, 63), 15)
+  let size = float.abs(float.from_bits(b))
+  if is_nan(b, true) then int.bor(int.bor(sign, 32256), bits.field(b, 42, 9))
+  else if size >= 65520.0 then int.bor(sign, 31744)
+  else if size < power(-14) then int.bor(sign, int.from_saturating(round_plain(size * power(24), 0)))
+  else {
+    let exponent = bits.field(b, 52, 11) - 1023
+    int.bor(sign, int.bshl(exponent + 14, 10) + int.from_saturating(round_plain(size * power(10 - exponent), 0)))
+  }
+}
+
+fn doubled(b: Int) -> Int = if is_nan(b, false) then widened_nan(int.bor(b, quiet_mask(false))) else float.to_bits(float.from(float32.from_bits(b)))
+
+fn halved(b: Int) -> Int = if is_nan(b, true) then narrowed_nan(int.bor(b, quiet_mask(true))) else float32.to_bits(float32.from(float.from_bits(b)))
+
+fn half_lanes(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let q = bits.bit(i, 30)
+  let n = bits.field(i, 5, 5)
+  let d = bits.field(i, 0, 5)
+  let narrow = bits.field(i, 12, 5) == 22
+  var out = if narrow and q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+  for k in list.range(0, 4) {
+    if narrow then put_lane(out, 2, q * 4 + k, to_half(doubled(lane(regs, n, 4, k))))
+    else put_lane(out, 4, k, halved(from_half(lane(regs, n, 2, q * 4 + k))))
+  }
+  set_vec(regs, d, out, 1)
+  flags
+}
+
 fn expand_fp(imm8: Int, double: Bool) -> Int = {
   let a = bits.bit(imm8, 7)
   let b = bits.bit(imm8, 6)
@@ -140,6 +178,13 @@ fn to_unsigned(v: Float, size: Int) -> Int =
   }
 
 fn from_unsigned(v: Int) -> Float = if v >= 0 then float.from(v) else float.from(uint64.from_wrapping(v))
+
+fn from_whole(v: Int, unsigned: Bool, double: Bool) -> Float = {
+  let rest = int.band(v, 2047)
+  let beyond = if unsigned then v < 0 or v >= int.bshl(1, 53) else v >= int.bshl(1, 53) or v <= 0 - int.bshl(1, 53)
+  let kept = if double or not beyond or rest == 0 then v else int.bor(v - rest, 2048)
+  if unsigned then from_unsigned(kept) else float.from(kept)
+}
 
 fn round_to(v: Float, mode: Int) -> Float = {
   let r = round_plain(v, mode)
@@ -390,7 +435,8 @@ fn precision(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let opcode = bits.field(i, 12, 5)
   let n = bits.field(i, 5, 5)
   let d = bits.field(i, 0, 5)
-  if bits.bit(i, 22) == 0 or (u == 1 and opcode == 23) then -1
+  if bits.bit(i, 22) == 0 and u == 0 then half_lanes(regs, i, flags)
+  else if bits.bit(i, 22) == 0 or (u == 1 and opcode == 23) then -1
   else if opcode == 22 then {
     var out = if q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
     for k in list.range(0, 2) {
@@ -456,7 +502,16 @@ fn scalar_fp(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let sf = bits.bit(i, 31)
   if bits.bit(i, 21) == 0 then fixed(regs, i, flags, ftype, sf, d, n)
   else if bits.field(i, 10, 6) == 0 then if ftype == 3 or (ftype == 2 and bits.field(i, 17, 4) != 7) then -1 else convert(regs, i, flags, ftype, sf, d, n)
+  else if bits.field(i, 10, 5) == 16 and ftype == 3 and (bits.field(i, 15, 6) == 4 or bits.field(i, 15, 6) == 5) then {
+    let wide = from_half(lane(regs, n, 2, 0))
+    set_pair(regs, d, if bits.field(i, 15, 6) == 5 then wide else halved(wide), 0)
+    flags
+  }
   else if ftype > 1 then -1
+  else if bits.field(i, 10, 5) == 16 and bits.field(i, 15, 6) == 7 then {
+    set_pair(regs, d, to_half(if double then raw(regs, n, true) else doubled(raw(regs, n, false))), 0)
+    flags
+  }
   else if bits.field(i, 10, 5) == 16 then {
     let a = scalar(regs, n, double)
     let ra = raw(regs, n, double)
@@ -558,11 +613,11 @@ fn convert(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: 
     },
     (0, 2) => {
       let v = if sf == 1 then gx(regs, n) else bits.sx(gx(regs, n), 32)
-      put_scalar(regs, d, float.from(v), double)
+      put_scalar(regs, d, from_whole(v, false, double), double)
       flags
     },
     (0, 3) => {
-      put_scalar(regs, d, from_unsigned(bits.fit(gx(regs, n), sf)), double)
+      put_scalar(regs, d, from_whole(bits.fit(gx(regs, n), sf), true, double), double)
       flags
     },
     (3, 0) => {
@@ -612,7 +667,7 @@ fn convert(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: 
 fn fixed(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: Int) -> Int = {
   let double = ftype == 1
   let fbits = 64 - bits.field(i, 10, 6)
-  let scale = float.from(int.bshl(1, fbits))
+  let scale = power(fbits)
   let size = bits.width(sf)
   if ftype > 1 or (sf == 0 and fbits > 32) then -1
   else match (bits.field(i, 19, 2), bits.field(i, 16, 3)) {
@@ -626,11 +681,11 @@ fn fixed(mut regs: Bytes, i: Int, flags: Int, ftype: Int, sf: Int, d: Int, n: In
     },
     (0, 2) => {
       let v = if sf == 1 then gx(regs, n) else bits.sx(gx(regs, n), 32)
-      put_scalar(regs, d, float.from(v) / scale, double)
+      put_scalar(regs, d, from_whole(v, false, double) / scale, double)
       flags
     },
     (0, 3) => {
-      put_scalar(regs, d, from_unsigned(bits.fit(gx(regs, n), sf)) / scale, double)
+      put_scalar(regs, d, from_whole(bits.fit(gx(regs, n), sf), true, double) / scale, double)
       flags
     },
     _ => -1,
