@@ -540,6 +540,10 @@ fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
         config.cranelift_opt_level(wasmtime::OptLevel::None);
     }
+    if inline {
+        config.generate_address_map(false);
+        config.native_unwind_info(false);
+    }
     if inline && std::env::var_os("NAUTRA_NO_INLINE").is_none() {
         config.compiler_inlining(wasmtime::Inlining::Yes);
     }
@@ -905,6 +909,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         if module.imports().any(|import| import.module() == "nautra_kernel") {
             huge_pages(&instance, &mut store);
+            translated::give_back();
         }
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")

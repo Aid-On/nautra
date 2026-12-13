@@ -41,8 +41,8 @@ Server(("0.0.0.0", 8000), Answer).serve_forever()
 """
 
 image, inside, words = {
-    "redis": ("docker.io/library/redis:7-alpine", 6379, ["redis-server", "--save", "30 1"]),
-    "python": ("docker.io/library/python:3.13-slim", 8000, ["python3", "-c", server] + (["leak"] if args.leak else [])),
+    "redis": ("mirror.gcr.io/library/redis:7-alpine", 6379, ["redis-server", "--save", "30 1"]),
+    "python": ("mirror.gcr.io/library/python:3.13-slim", 8000, ["python3", "-c", server] + (["leak"] if args.leak else [])),
 }[args.what]
 with socket.socket() as s:
     s.bind(("127.0.0.1", 0))
