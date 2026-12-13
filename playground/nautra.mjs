@@ -300,8 +300,11 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       let gone = 0;
       for (const [slot, spans] of jit.spans) {
         if (!spans.some(([a, b]) => a < hi && lo < b)) continue;
-        for (const key of jit.heads.get(slot) ?? []) if (key.startsWith(`${space}:`) && jit.entries.get(key) === slot) jit.entries.delete(key);
-        jit.heads.set(slot, []);
+        const heads = jit.heads.get(slot) ?? [];
+        const own = heads.filter((key) => key.startsWith(`${space}:`));
+        if (!own.length) continue;
+        for (const key of own) if (jit.entries.get(key) === slot) jit.entries.delete(key);
+        jit.heads.set(slot, heads.filter((key) => !own.includes(key)));
         gone++;
       }
       if (gone) jit.wipe();

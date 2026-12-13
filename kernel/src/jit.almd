@@ -51,6 +51,7 @@ type Jit = { space: Int, on: Bool, hot: Int, cache: Bytes, regions: List[Region]
 fn fresh(space: Int, hot: Int) -> Jit = { space: space, on: space > 0, hot: hot, cache: if space > 0 then bytes.zeros(1048576) else bytes.new(), regions: [], ran: 0, stepped: 0, entered: 0, wasm: 0, static: 0 }
 
 fn ended(j: Jit) -> Unit = {
+  let _ = clear(j.space, 0, int.bshl(1, 40))
   for r in j.regions {
     let _ = forget(r.id)
   }

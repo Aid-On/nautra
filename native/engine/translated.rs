@@ -45,10 +45,9 @@ struct Known {
 }
 
 struct Waiting {
-    space: i64,
     first: u64,
     count: u64,
-    learned: Vec<Known>,
+    learned: Vec<(i64, Known)>,
     made: Receiver<Result<Module, String>>,
 }
 
@@ -138,37 +137,55 @@ fn give_back() {
 fn give_back() {}
 
 #[derive(Default)]
+struct Space {
+    entries: Fast<i64, u64>,
+    heads: Fast<u64, Vec<i64>>,
+    pages: Fast<i64, Vec<u64>>,
+    placed: HashSet<u64>,
+    tried: HashSet<i64>,
+    bundled: HashSet<i64>,
+}
+
+#[derive(Default)]
 pub(super) struct Translated {
-    entries: Fast<(i64, i64), u64>,
+    spaces: Fast<i64, Space>,
+    units: HashMap<String, u64>,
     modules: Vec<Option<Entry>>,
     shared: Option<(Table, Func)>,
     kept: Option<PathBuf>,
     waiting: Vec<Waiting>,
-    dropped: HashSet<u64>,
     space: i64,
     shards: Fast<i64, Vec<Known>>,
     all_heads: HashSet<i64, std::hash::BuildHasherDefault<Quick>>,
-    tried: HashSet<(i64, i64)>,
     bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
-    bundled_in: HashSet<(i64, i64)>,
     pool: Pool,
     flags: (bool, bool),
     wants_bundles: bool,
     spans: Fast<u64, Vec<(i64, i64)>>,
-    pages: Fast<(i64, i64), Vec<u64>>,
-    heads: Fast<u64, Vec<(i64, i64)>>,
     cache: Option<(Memory, usize, usize, i64)>,
 }
 
+const WHOLE: i64 = 1 << 40;
+
 impl Translated {
+    fn slot(&self, space: i64, pc: i64) -> Option<u64> {
+        self.spaces.get(&space)?.entries.get(&pc).copied()
+    }
+
+    fn run_at(&self, space: i64, pc: i64) -> Option<Entry> {
+        self.modules.get(self.slot(space, pc)? as usize)?.clone()
+    }
+
     fn enter(&mut self, space: i64, head: i64, slot: u64, spans: &[(i64, i64)]) {
-        self.entries.insert((space, head), slot);
-        self.heads.entry(slot).or_default().push((space, head));
-        if !self.spans.contains_key(&slot) {
-            self.spans.insert(slot, spans.to_vec());
+        self.spans.entry(slot).or_insert_with(|| spans.to_vec());
+        let here = self.spaces.entry(space).or_default();
+        if here.entries.insert(head, slot) != Some(slot) {
+            here.heads.entry(slot).or_default().push(head);
+        }
+        if here.placed.insert(slot) {
             for &(lo, hi) in spans {
                 for page in (lo >> 12)..=((hi.max(lo + 1) - 1) >> 12) {
-                    self.pages.entry((space, page)).or_default().push(slot);
+                    here.pages.entry(page).or_default().push(slot);
                 }
             }
         }
@@ -178,51 +195,40 @@ impl Translated {
         if hi <= lo {
             return 0;
         }
-        let mut gone = HashSet::new();
+        let touches = |spans: &[(i64, i64)]| spans.iter().any(|&(a, b)| a < hi && lo < b);
+        let mut gone = 0i64;
+        for waiting in &mut self.waiting {
+            let before = waiting.learned.len();
+            waiting.learned.retain(|(at, known)| *at != space || !touches(&known.spans));
+            gone += (before - waiting.learned.len()) as i64;
+        }
+        if lo <= 0 && hi >= WHOLE {
+            return gone + self.spaces.remove(&space).map_or(0, |here| here.heads.len() as i64);
+        }
+        let Some(here) = self.spaces.get_mut(&space) else { return gone };
         let first = lo >> 12;
         let last = (hi - 1) >> 12;
-        if last - first > 1 << 16 {
-            for (&slot, spans) in &self.spans {
-                if spans.iter().any(|&(a, b)| a < hi && lo < b) {
-                    gone.insert(slot);
-                }
-            }
+        let spans = &self.spans;
+        let hit = |slot: &u64| spans.get(slot).is_some_and(|spans| touches(spans));
+        let slots: HashSet<u64> = if last - first > 1 << 16 {
+            here.placed.iter().copied().filter(hit).collect()
         } else {
-            for page in first..=last {
-                if let Some(slots) = self.pages.get(&(space, page)) {
-                    for &slot in slots {
-                        if self.spans.get(&slot).is_some_and(|spans| spans.iter().any(|&(a, b)| a < hi && lo < b)) {
-                            gone.insert(slot);
-                        }
+            (first..=last).filter_map(|page| here.pages.get(&page)).flatten().copied().filter(hit).collect()
+        };
+        for slot in &slots {
+            if let Some(heads) = here.heads.remove(slot) {
+                gone += 1;
+                for head in heads {
+                    if here.entries.get(&head) == Some(slot) {
+                        here.entries.remove(&head);
                     }
                 }
             }
         }
-        for waiting in &self.waiting {
-            if waiting.space != space {
-                continue;
-            }
-            for known in &waiting.learned {
-                if known.spans.iter().any(|&(a, b)| a < hi && lo < b) {
-                    let slot = waiting.first + known.k as u64;
-                    self.dropped.insert(slot);
-                    gone.insert(slot);
-                }
-            }
+        if gone > 0 {
+            here.tried.clear();
         }
-        for slot in &gone {
-            for key in self.heads.remove(slot).unwrap_or_default() {
-                if key.0 == space && self.entries.get(&key) == Some(slot) {
-                    self.entries.remove(&key);
-                } else if key.0 != space {
-                    self.heads.entry(*slot).or_default().push(key);
-                }
-            }
-        }
-        if !gone.is_empty() {
-            self.tried.retain(|&(s, _)| s != space);
-        }
-        gone.len() as i64
+        gone
     }
 }
 
@@ -580,7 +586,7 @@ fn shared(caller: &mut Caller<'_, ModuleCtx>) -> Result<(Table, Func), Error> {
     let table = Table::new(&mut *caller, TableType::new(RefType::FUNCREF, 0, None), Ref::Func(None))?;
     let find = Func::wrap(&mut *caller, |mut caller: Caller<'_, ModuleCtx>, pc: i64| -> i32 {
         let state = &caller.data().translated;
-        let Some(&slot) = state.entries.get(&(state.space, pc)) else { return -1 };
+        let Some(slot) = state.slot(state.space, pc) else { return -1 };
         if let Some((memory, base, len, _)) = state.cache {
             let at = base + (((pc as u64 >> 2) as usize) & (CACHE_SLOTS - 1)) * 16;
             if at + 16 <= base + len {
@@ -632,7 +638,7 @@ async fn link(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, module: &Modul
     let count = module.exports().count() as u64;
     for k in 0..count {
         let slot = first + k;
-        if caller.data().translated.dropped.contains(&slot) || slot >= caller.data().translated.modules.len() as u64 {
+        if slot >= caller.data().translated.modules.len() as u64 {
             continue;
         }
         let run = instance.get_typed_func::<(i32, i64, i32, i64, i64), i64>(&mut *caller, &k.to_string())?;
@@ -660,11 +666,10 @@ async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<()
         let Ok(module) = made else { continue };
         let count = link(caller, memory, &module, waiting.first).await?;
         let state = &mut caller.data_mut().translated;
-        for known in &waiting.learned {
-            let slot = waiting.first + known.k as u64;
-            if (0..count as i64).contains(&known.k) && !state.dropped.contains(&slot) {
+        for (space, known) in &waiting.learned {
+            if (0..count as i64).contains(&known.k) {
                 for &head in &known.heads {
-                    state.enter(waiting.space, head, slot, &known.spans);
+                    state.enter(*space, head, waiting.first + known.k as u64, &known.spans);
                 }
             }
         }
@@ -719,7 +724,7 @@ async fn load_bundle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &P
 
 async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, sh: i64, guest: (usize, usize)) -> Result<(), Error> {
     let space = caller.data().translated.space;
-    if !caller.data_mut().translated.bundled_in.insert((space, sh)) {
+    if !caller.data_mut().translated.spaces.entry(space).or_default().bundled.insert(sh) {
         return Ok(());
     }
     if !caller.data().translated.bundles.contains_key(&sh) {
@@ -754,7 +759,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
             probe(5);
             let state = &mut caller.data_mut().translated;
             for &head in &region.heads {
-                if !state.entries.contains_key(&(space, head)) {
+                if state.slot(space, head).is_none() {
                     state.enter(space, head, slot, &region.spans);
                 }
             }
@@ -767,10 +772,10 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
     let space = caller.data().translated.space;
     let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
     bundled(caller, memory, &dir, shard_of(pc), guest).await?;
-    if caller.data().translated.entries.contains_key(&(space, pc)) {
+    if caller.data().translated.slot(space, pc).is_some() {
         return Ok(true);
     }
-    if !caller.data_mut().translated.tried.insert((space, pc)) {
+    if !caller.data_mut().translated.spaces.entry(space).or_default().tried.insert(pc) {
         return Ok(false);
     }
     probe(0);
@@ -793,20 +798,32 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
             probe(2);
             continue;
         }
-        let Some(module) = compiled::kept_small(&dir, caller.engine(), &known.wasm) else {
-            probe(3);
-            continue;
+        let first = match caller.data().translated.units.get(&known.wasm).copied() {
+            Some(first) => {
+                let state = &mut caller.data_mut().translated;
+                if let Some(waiting) = state.waiting.iter_mut().find(|waiting| waiting.first == first) {
+                    waiting.learned.push((space, known));
+                    return Ok(false);
+                }
+                first
+            }
+            None => {
+                let Some(module) = compiled::kept_small(&dir, caller.engine(), &known.wasm) else {
+                    probe(3);
+                    continue;
+                };
+                let count = module.0.exports().count() as u64;
+                let (table, _) = shared(caller)?;
+                let first = reserve(caller, table, count)?;
+                link(caller, memory, &module.0, first).await?;
+                caller.data_mut().translated.units.insert(known.wasm.clone(), first);
+                first
+            }
         };
-        let count = module.0.exports().count() as u64;
-        if known.k < 0 || known.k as u64 >= count {
-            continue;
-        }
-        let (table, _) = shared(caller)?;
-        let first = reserve(caller, table, count)?;
-        link(caller, memory, &module.0, first).await?;
         let state = &mut caller.data_mut().translated;
+        let Some(slot) = u64::try_from(known.k).ok().map(|k| first + k).filter(|&slot| state.modules.get(slot as usize).is_some_and(|run| run.is_some())) else { continue };
         for &head in &known.heads {
-            state.enter(space, head, first + known.k as u64, &known.spans);
+            state.enter(space, head, slot, &known.spans);
         }
         probe(4);
         return Ok(true);
@@ -837,7 +854,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                     let mut learned = Vec::new();
                     for &(pc, _) in &starts {
                         probe(8);
-                        if caller.data().translated.entries.contains_key(&(space, pc)) {
+                        if caller.data().translated.slot(space, pc).is_some() {
                             probe(9);
                         }
                     }
@@ -854,11 +871,29 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let count = starts.iter().map(|&(_, k)| k + 1).max().unwrap_or(0).max(0) as u64;
                 caller.data_mut().translated.space = space;
                 let (table, _) = shared(&mut caller)?;
+                let digest = compiled::digest_hex(&wasm);
+                let learned: Vec<(i64, Known)> = learned.into_iter().map(|known| (space, known)).collect();
+                if let Some(first) = caller.data().translated.units.get(&digest).copied() {
+                    let state = &mut caller.data_mut().translated;
+                    if let Some(waiting) = state.waiting.iter_mut().find(|waiting| waiting.first == first) {
+                        waiting.learned.extend(learned);
+                    } else {
+                        for (space, known) in &learned {
+                            let slot = first + known.k as u64;
+                            if state.modules.get(slot as usize).is_some_and(|run| run.is_some()) {
+                                for &head in &known.heads {
+                                    state.enter(*space, head, slot, &known.spans);
+                                }
+                            }
+                        }
+                    }
+                    return Ok(first as i64);
+                }
                 let first = reserve(&mut caller, table, count)?;
+                caller.data_mut().translated.units.insert(digest.clone(), first);
                 let kept = caller.data().translated.kept.clone();
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
-                let digest = compiled::digest_hex(&wasm);
                 let job: Job = Box::new(move || {
                     if let Some(dir) = &kept {
                         private_dir(dir);
@@ -873,9 +908,10 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 });
                 caller.data_mut().translated.pool.submit(true, job);
                 if let Some(dir) = caller.data().translated.kept.clone() {
-                    remember(&mut caller.data_mut().translated, &dir, &learned);
+                    let known: Vec<Known> = learned.iter().map(|(_, known)| known.clone()).collect();
+                    remember(&mut caller.data_mut().translated, &dir, &known);
                 }
-                caller.data_mut().translated.waiting.push(Waiting { space, first, count, learned, made });
+                caller.data_mut().translated.waiting.push(Waiting { first, count, learned, made });
                 settle(&mut caller, memory).await?;
                 Ok(first as i64)
             })
@@ -919,10 +955,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 if stop != 0 {
                     break;
                 }
-                let found = {
-                    let state = &caller.data().translated;
-                    state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone())
-                };
+                let found = caller.data().translated.run_at(space, pc);
                 probe(11);
                 let run = match found {
                     Some(run) => run,
@@ -930,8 +963,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         if !recall(&mut caller, memory, pc, (mbase, msize)).await? {
                             break;
                         }
-                        let state = &caller.data().translated;
-                        let Some(run) = state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone()) else { break };
+                        let Some(run) = caller.data().translated.run_at(space, pc) else { break };
                         run
                     }
                 };
@@ -951,7 +983,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             settle(&mut caller, memory).await?;
             let state = &caller.data().translated;
             let Some(slot) = usize::try_from(id).ok().filter(|&slot| slot < state.modules.len()) else { return Ok(-1i64) };
-            if state.modules[slot].is_some() || state.dropped.contains(&(slot as u64)) {
+            if state.modules[slot].is_some() {
                 return Ok(1);
             }
             let waits = state.waiting.iter().any(|w| w.first <= slot as u64 && (slot as u64) < w.first + w.count);
@@ -965,24 +997,9 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         }
         gone
     })?;
-    linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
-        let table = caller.data().translated.shared.map(|(table, _)| table);
-        let found = usize::try_from(id).ok().filter(|&id| id < caller.data().translated.modules.len());
-        let Some(slot) = found else { return -1 };
-        if let Some(table) = table {
-            let _ = table.set(&mut caller, slot as u64, Ref::Func(None));
-        }
-        let state = &mut caller.data_mut().translated;
-        state.modules[slot] = None;
-        state.dropped.insert(slot as u64);
-        for key in state.heads.remove(&(slot as u64)).unwrap_or_default() {
-            if state.entries.get(&key) == Some(&(slot as u64)) {
-                state.entries.remove(&key);
-            }
-        }
-        state.tried.clear();
-        wipe(&mut caller);
-        0
+    linker.func_wrap("nautra_kernel", "drop", |caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
+        let known = usize::try_from(id).is_ok_and(|id| id < caller.data().translated.modules.len());
+        if known { 0 } else { -1 }
     })?;
     Ok(())
 }
