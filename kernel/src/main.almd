@@ -1,3 +1,4 @@
+import self.net
 import self.sched
 import self.vfs
 import env
@@ -17,6 +18,18 @@ effect fn place(t: vfs.Tree, spec: String) -> Result[vfs.Tree, String] = match s
   none => err("--file wants INSIDE=OUTSIDE"),
 }
 
+fn trusted(t: vfs.Tree, pem: Bytes) -> vfs.Tree =
+  ["/etc/ssl/certs/ca-certificates.crt", "/etc/ssl/cert.pem"] |> list.fold(t, (acc, path) => {
+    let had = match vfs.resolve(acc, "/", path, true) {
+      ok(real) => match vfs.node(acc, real) {
+        some(n) => if n.kind == vfs.regular() then vfs.contents(acc, n) else bytes.new(),
+        none => bytes.new(),
+      },
+      err(_) => bytes.new(),
+    }
+    vfs.add_file(acc, path, had + bytes.from_string("\n") + pem, 420)
+  })
+
 type Setup = { tree: vfs.Tree, command: List[String], envs: List[String], memory: Int }
 
 effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
@@ -28,6 +41,11 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
     "--file" => setup(rest, { ...c, tree: place(c.tree, value)! }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
     "--memory" => setup(rest, { ...c, memory: (int.parse(value) ?? 64) * 1048576 }),
+    "--name" => {
+      net.allow(value)
+      setup(rest, c)
+    },
+    "--trust" => setup(rest, { ...c, tree: trusted(c.tree, fs.read_bytes(value)!) }),
     "--" => ok({ ...c, command: list.drop(args, 1) }),
     _ => ok({ ...c, command: args }),
   }

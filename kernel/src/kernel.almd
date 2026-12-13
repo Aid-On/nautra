@@ -1,5 +1,7 @@
+import self.bits
 import self.cpu
 import self.jit
+import self.net
 import self.vfs
 import datetime
 import env
@@ -52,6 +54,8 @@ fn pipe_out() -> Int = 7
 fn zero_kind() -> Int = 8
 fn random_kind() -> Int = 9
 fn pipe_room() -> Int = 65536
+fn tcp_kind() -> Int = 10
+fn udp_kind() -> Int = 11
 
 fn cloexec() -> Int = 524288
 
@@ -109,6 +113,9 @@ fn set_fd(p: Proc, fd: Int, o: Open) -> Proc = {
 fn drop_fd(p: Proc, fd: Int) -> Proc = match map.get(p.files, fd) {
   none => p,
   some(o) => {
+    if o.kind == tcp_kind() and o.at >= 0 and not (map.keys(p.files) |> list.any((k) => k != fd and same_socket(p, k, o.at))) then {
+      let _ = net.close(o.at)
+    }
     let counted = refs_change(p, o, -1)
     { ...counted, files: map.remove(counted.files, fd) }
   },
@@ -371,6 +378,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
       1 => (if int.band(o.flags, cloexec()) != 0 then 1 else 0, p),
       2 => (0, { ...p, files: map.set(p.files, a0, { ...o, flags: if int.band(a2, 1) != 0 then int.bor(o.flags, cloexec()) else int.band(o.flags, int.bnot(cloexec())) }) }),
       3 => (int.band(o.flags, int.bnot(cloexec())), p),
+      4 => (0, { ...p, files: map.set(p.files, a0, { ...o, flags: int.bor(int.band(o.flags, int.bnot(2048)), int.band(a2, 2048)) }) }),
       _ => (0, p),
     },
   },
@@ -519,6 +527,21 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   215 => (0, p),
   216 => remap(m, p, a0, a1, a2, a3),
   73 => poll(m, p, a0, a1, a2),
+  198 => new_socket(p, a0, a1),
+  200 => (0, p),
+  201 => (errno(95), p),
+  202 => (errno(95), p),
+  242 => (errno(95), p),
+  203 => connect_to(m, p, a0, a1),
+  204 => sock_name(m, p, a0, a1, a2, false),
+  205 => sock_name(m, p, a0, a1, a2, true),
+  206 => send_to(m, p, a0, a1, a2, a4),
+  207 => recv_from(m, p, a0, a1, a2, a3, a4, a5),
+  208 => (0, p),
+  209 => sock_option(m, p, a3, a4),
+  210 => (0, p),
+  211 => send_msg(m, p, a0, a1),
+  212 => recv_msg(m, p, a0, a1, a2),
   222 => map_memory(m, p, a0, a1, a3, a4, a5),
   226 => (0, p),
   233 => (0, p),
@@ -782,6 +805,8 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
         else (errno(14), p)
       }
     }
+    else if o.kind == tcp_kind() then tcp_read(m, p, o, buf, count, int.band(o.flags, 2048) == 0)
+    else if o.kind == udp_kind() then udp_read(m, p, o, buf, count, 0, 0)
     else if o.kind == dir_kind() then (errno(21), p)
     else if o.kind != file_kind() then (errno(9), p)
     else {
@@ -816,6 +841,8 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
         (count, p)
       }
       else if o.kind == null_kind() or o.kind == zero_kind() or o.kind == random_kind() then (count, p)
+      else if o.kind == tcp_kind() then (if o.at < 0 then (errno(107), p) else (net.send(o.at, m, buf, count), p))
+      else if o.kind == udp_kind() then (count, udp_answer(p, o, b, map.get(p.pipes, peer_key(o.at)) ?? bytes.new()))
       else if o.kind == file_kind() then {
         if int.band(o.flags, 3) == 0 then (errno(9), p)
         else {
@@ -999,6 +1026,8 @@ fn readiness(p: Proc, fd: Int, events: Int) -> Int = match map.get(p.files, fd) 
       if readers <= 0 then 8 else if bytes.len(held) < pipe_room() then wants_out else 0
     }
     else if o.kind == stdout_kind() or o.kind == stderr_kind() then wants_out
+    else if o.kind == tcp_kind() then (if o.at < 0 then wants_out else int.band(net.ready(o.at), int.bor(int.bor(wants_in, wants_out), 24)))
+    else if o.kind == udp_kind() then (if bytes.len(map.get(p.pipes, o.at) ?? bytes.new()) > 0 then int.bor(wants_in, wants_out) else wants_out)
     else int.bor(wants_in, wants_out)
   },
 }
@@ -1017,7 +1046,22 @@ fn poll(mut m: Bytes, p: Proc, at: Int, n: Int, timeout: Int) -> (Int, Proc) =
         if r != 0 then ready = ready + 1
       }
       let immediate = timeout != 0 and (bytes.get_i64_le(m, timeout) ?? 1) == 0 and (bytes.get_i64_le(m, timeout + 8) ?? 1) == 0
-      if ready == 0 and not immediate then (blocked(), p)
+      let sockets = list.range(0, n) |> list.any((k) => is_tcp(p, bits_signed32(bytes.get_u32_le(b, k * 8) ?? 0)))
+      if ready == 0 and not immediate and sockets then {
+        let ms = if timeout == 0 then -1 else (bytes.get_i64_le(m, timeout) ?? 0) * 1000 + (bytes.get_i64_le(m, timeout + 8) ?? 0) / 1000000
+        let _ = net.wait(ms)
+        var again = 0
+        for k in list.range(0, n) {
+          let fd = bits_signed32(bytes.get_u32_le(b, k * 8) ?? 0)
+          let r = if fd < 0 then 0 else readiness(p, fd, bytes.get_u16_le(b, k * 8 + 4) ?? 0)
+          bytes.put_u16_le(out, k * 8 + 6, r)
+          if r != 0 then again = again + 1
+        }
+        if again == 0 and timeout == 0 then (blocked(), p)
+        else if give(m, at, out) then (again, p)
+        else (errno(14), p)
+      }
+      else if ready == 0 and not immediate then (blocked(), p)
       else if give(m, at, out) then (ready, p)
       else (errno(14), p)
     },
@@ -1040,4 +1084,197 @@ fn remap(mut m: Bytes, p: Proc, old: Int, old_size: Int, new_size: Int, flags: I
       (addr, { ...p, top: addr })
     }
   }
+}
+
+fn same_socket(p: Proc, fd: Int, id: Int) -> Bool = match map.get(p.files, fd) {
+  some(o) => o.kind == tcp_kind() and o.at == id,
+  none => false,
+}
+
+fn is_tcp(p: Proc, fd: Int) -> Bool = match map.get(p.files, fd) {
+  some(o) => o.kind == tcp_kind() and o.at >= 0,
+  none => false,
+}
+
+fn peer_key(id: Int) -> Int = 0 - id - 1
+
+fn new_socket(p: Proc, domain: Int, kind: Int) -> (Int, Proc) =
+  if domain != 2 then (errno(97), p)
+  else {
+    let base = int.band(kind, 15)
+    let flags = int.bor(2, int.bor(int.band(kind, 2048), int.band(kind, cloexec())))
+    let fd = free_fd(p, 0)
+    if base == 1 then (fd, set_fd(p, fd, { path: "socket:[tcp]", at: -1, kind: tcp_kind(), flags: flags }))
+    else if base == 2 then {
+      let id = p.next_pipe
+      (fd, set_fd({ ...p, next_pipe: id + 1, pipes: map.set(p.pipes, id, bytes.new()) }, fd, { path: "socket:[udp]", at: id, kind: udp_kind(), flags: flags }))
+    }
+    else (errno(94), p)
+  }
+
+fn inet(ip: Int, port: Int) -> Bytes = {
+  var b = bytes.zeros(16)
+  bytes.put_u16_le(b, 0, 2)
+  bytes.put_u8(b, 2, int.band(int.shr(port, 8), 255))
+  bytes.put_u8(b, 3, int.band(port, 255))
+  bytes.put_u8(b, 4, int.band(int.shr(ip, 24), 255))
+  bytes.put_u8(b, 5, int.band(int.shr(ip, 16), 255))
+  bytes.put_u8(b, 6, int.band(int.shr(ip, 8), 255))
+  bytes.put_u8(b, 7, int.band(ip, 255))
+  b
+}
+
+fn port_of(sa: Bytes) -> Int = bits.byte(sa, 2) * 256 + bits.byte(sa, 3)
+
+fn ip_of(sa: Bytes) -> Int = ((bits.byte(sa, 4) * 256 + bits.byte(sa, 5)) * 256 + bits.byte(sa, 6)) * 256 + bits.byte(sa, 7)
+
+fn connect_to(m: Bytes, p: Proc, fd: Int, addr: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => match take(m, addr, 8) {
+    none => (errno(14), p),
+    some(sa) => {
+      if bits.byte(sa, 0) != 2 then (errno(97), p)
+      else if o.kind == udp_kind() then (0, { ...p, pipes: map.set(p.pipes, peer_key(o.at), inet(ip_of(sa), port_of(sa))) })
+      else if o.kind != tcp_kind() then (errno(88), p)
+      else if o.at >= 0 then (errno(106), p)
+      else {
+        let name = net.name_at(ip_of(sa))
+        if name == "" then (errno(111), p)
+        else {
+          let id = net.open(name, port_of(sa))
+          if id < 0 then (id, p) else (0, set_fd(p, fd, { ...o, at: id, path: "socket:[${ip_of(sa)}:${port_of(sa)}]" }))
+        }
+      }
+    },
+  },
+}
+
+fn sock_name(mut m: Bytes, p: Proc, fd: Int, addr: Int, len_at: Int, peer: Bool) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => {
+    if o.kind != tcp_kind() and o.kind != udp_kind() then (errno(88), p)
+    else {
+      let peer_addr = if o.kind == udp_kind() then map.get(p.pipes, peer_key(o.at)) ?? bytes.new() else match string.split_once(string.slice(o.path, 8, string.len(o.path) - 1), ":") {
+        some((ip, port)) => inet(int.parse(ip) ?? 0, int.parse(port) ?? 0),
+        none => bytes.new(),
+      }
+      if peer and bytes.len(peer_addr) == 0 then (errno(107), p)
+      else {
+        let sa = if peer then peer_addr else inet(167772687, 40000 + fd)
+        var n = bytes.zeros(4)
+        bytes.put_u32_le(n, 0, 16)
+        if give(m, addr, sa) and give(m, len_at, n) then (0, p) else (errno(14), p)
+      }
+    }
+  },
+}
+
+fn sock_option(mut m: Bytes, p: Proc, value: Int, len_at: Int) -> (Int, Proc) = {
+  if value != 0 then {
+    let _ = give(m, value, bytes.zeros(4))
+  }
+  if len_at != 0 then {
+    var n = bytes.zeros(4)
+    bytes.put_u32_le(n, 0, 4)
+    let _ = give(m, len_at, n)
+  }
+  (0, p)
+}
+
+fn tcp_read(m: Bytes, p: Proc, o: Open, buf: Int, count: Int, wait: Bool) -> (Int, Proc) =
+  if o.at < 0 then (errno(107), p)
+  else if buf < 4096 or count < 0 or buf + count > bytes.len(m) then (errno(14), p)
+  else (net.recv(o.at, m, buf, count, wait), p)
+
+fn udp_answer(p: Proc, o: Open, query: Bytes, to: Bytes) -> Proc = {
+  let reply = net.answer(query)
+  if bytes.len(reply) == 0 then p
+  else {
+    var head = bytes.zeros(2)
+    bytes.put_u16_le(head, 0, bytes.len(reply))
+    let from = if bytes.len(to) == 16 then to else inet(2130706433, 53)
+    { ...p, pipes: map.set(p.pipes, o.at, (map.get(p.pipes, o.at) ?? bytes.new()) + head + from + reply) }
+  }
+}
+
+fn udp_read(mut m: Bytes, p: Proc, o: Open, buf: Int, count: Int, name: Int, name_len: Int) -> (Int, Proc) = {
+  let queued = map.get(p.pipes, o.at) ?? bytes.new()
+  if bytes.len(queued) < 18 then (errno(11), p)
+  else {
+    let size = bytes.get_u16_le(queued, 0) ?? 0
+    let from = bytes.slice(queued, 2, 18)
+    let data = bytes.slice(queued, 18, 18 + size)
+    let n = if size < count then size else count
+    let rest = { ...p, pipes: map.set(p.pipes, o.at, bytes.slice(queued, 18 + size, bytes.len(queued))) }
+    if not give(m, buf, bytes.slice(data, 0, n)) then (errno(14), p)
+    else {
+      if name != 0 then {
+        let _ = give(m, name, from)
+        if name_len != 0 then {
+          var l = bytes.zeros(4)
+          bytes.put_u32_le(l, 0, 16)
+          let _ = give(m, name_len, l)
+        }
+      }
+      (n, rest)
+    }
+  }
+}
+
+effect fn send_to(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int, dest: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => {
+    if o.kind == udp_kind() and dest != 0 then match (take(m, buf, count), take(m, dest, 16)) {
+      (some(q), some(to)) => (count, udp_answer(p, o, q, to)),
+      _ => (errno(14), p),
+    }
+    else write_from(m, p, fd, buf, count)!
+  },
+}
+
+effect fn recv_from(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int, flags: Int, src: Int, src_len: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => {
+    if o.kind == udp_kind() then udp_read(m, p, o, buf, count, src, src_len)
+    else if o.kind == tcp_kind() then tcp_read(m, p, o, buf, count, int.band(o.flags, 2048) == 0 and int.band(flags, 64) == 0)
+    else read_into(m, p, fd, buf, count)!
+  },
+}
+
+effect fn send_msg(m: Bytes, p: Proc, fd: Int, msg: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => {
+    let name = bytes.get_i64_le(m, msg) ?? 0
+    let iov = bytes.get_i64_le(m, msg + 16) ?? 0
+    let count = bytes.get_i64_le(m, msg + 24) ?? 0
+    if o.kind == udp_kind() then {
+      var whole = bytes.new()
+      for k in list.range(0, count) {
+        let base = bytes.get_i64_le(m, iov + k * 16) ?? 0
+        let len = bytes.get_i64_le(m, iov + k * 16 + 8) ?? 0
+        whole = whole + (take(m, base, len) ?? bytes.new())
+      }
+      let to = if name != 0 then take(m, name, 16) ?? bytes.new() else map.get(p.pipes, peer_key(o.at)) ?? bytes.new()
+      (bytes.len(whole), udp_answer(p, o, whole, to))
+    }
+    else vectored(m, p, fd, iov, count, true)!
+  },
+}
+
+effect fn recv_msg(mut m: Bytes, p: Proc, fd: Int, msg: Int, flags: Int) -> (Int, Proc) = match map.get(p.files, fd) {
+  none => (errno(9), p),
+  some(o) => {
+    let name = bytes.get_i64_le(m, msg) ?? 0
+    let iov = bytes.get_i64_le(m, msg + 16) ?? 0
+    let count = bytes.get_i64_le(m, msg + 24) ?? 0
+    let base = bytes.get_i64_le(m, iov) ?? 0
+    let len = bytes.get_i64_le(m, iov + 8) ?? 0
+    var zero = bytes.zeros(8)
+    let _ = give(m, msg + 40, zero)
+    let _ = give(m, msg + 48, bytes.zeros(4))
+    if o.kind == udp_kind() then udp_read(m, p, o, base, len, name, if name != 0 then msg + 8 else 0)
+    else if o.kind == tcp_kind() then tcp_read(m, p, o, base, len, int.band(o.flags, 2048) == 0 and int.band(flags, 64) == 0)
+    else if count > 0 then vectored(m, p, fd, iov, count, false)!
+    else (0, p)
+  },
 }
