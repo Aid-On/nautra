@@ -1,4 +1,5 @@
 import self.cpu
+import self.jit
 import self.vfs
 import datetime
 import env
@@ -31,13 +32,14 @@ type Proc = {
   restore_mask: Int,
   umask: Int,
   waiting_in: Int,
+  code: jit.Jit,
 }
 
 type Action = { handler: Int, flags: Int, restorer: Int, mask: Int }
 
-type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int }
+type Image = { entry: Int, start: Int, phdr: Int, phnum: Int, end: Int, base: Int, top: Int, problem: String }
 
-type Loaded = { entry: Int, phdr: Int, phnum: Int, low: Int, end: Int }
+type Loaded = { entry: Int, phdr: Int, phnum: Int, low: Int, end: Int, bad: String }
 
 fn file_kind() -> Int = 0
 fn stdin_kind() -> Int = 1
@@ -47,6 +49,9 @@ fn dir_kind() -> Int = 4
 fn null_kind() -> Int = 5
 fn pipe_in() -> Int = 6
 fn pipe_out() -> Int = 7
+fn zero_kind() -> Int = 8
+fn random_kind() -> Int = 9
+fn pipe_room() -> Int = 65536
 
 fn cloexec() -> Int = 524288
 
@@ -78,6 +83,7 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   restore_mask: -1,
   umask: 18,
   waiting_in: 0,
+  code: jit.fresh(0, 0),
 }
 
 fn share(from: Proc, to: Proc) -> Proc = { ...to, tree: from.tree, missing: from.missing, pipes: from.pipes, refs: from.refs, next_pipe: from.next_pipe }
@@ -157,7 +163,7 @@ fn span(file: Bytes) -> (Int, Int) = {
   (int.band(low, int.bnot(4095)), page(high))
 }
 
-fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Result[Loaded, String] = {
+fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Loaded = {
   let all = heads(file)
   let loads = all |> list.filter((h) => segment_kind(file, h) == 1)
   let phoff = bytes.get_i64_le(file, 32) ?? 0
@@ -183,28 +189,31 @@ fn place_elf(mut m: Bytes, file: Bytes, base: Int, limit: Int) -> Result[Loaded,
     some(h) => base + (bytes.get_i64_le(file, h + 16) ?? 0),
     none => phdr,
   }
-  if bad != "" then err(bad)
-  else ok({ entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr_at, phnum: list.len(all), low: low, end: end })
+  { entry: base + (bytes.get_i64_le(file, 24) ?? 0), phdr: phdr_at, phnum: list.len(all), low: low, end: end, bad: bad }
 }
 
-fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Result[Image, String] =
+fn failed(why: String) -> Image = { entry: 0, start: 0, phdr: 0, phnum: 0, end: 0, base: 0, top: 0, problem: why }
+
+fn load_program(mut m: Bytes, tree: vfs.Tree, file: Bytes) -> Image =
   match check_elf(file) {
-    some(_) => err("not an arm64 executable"),
+    some(_) => failed("not an arm64 executable"),
     none => {
       let kind = bytes.get_u16_le(file, 16) ?? 0
       let base = if kind == 3 then 4194304 else 0
       let ceiling = bytes.len(m) - stack_room()
-      let main = place_elf(m, file, base, ceiling)!
-      match interpreter(file) {
-        none => ok({ entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling }),
+      let main = place_elf(m, file, base, ceiling)
+      if main.bad != "" then failed(main.bad)
+      else match interpreter(file) {
+        none => { entry: main.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: 0, top: ceiling, problem: "" },
         some(path) => match vfs.resolve(tree, "/", path, true) {
-          err(_) => err("${path}: the program's interpreter is not in the image"),
+          err(_) => failed("${path}: the program's interpreter is not in the image"),
           ok(real) => {
             let ld = vfs.contents(tree, vfs.node(tree, real) ?? vfs.root_node())
             let (low, high) = span(ld)
             let at = int.band(ceiling - (high - low) - 65536, int.bnot(65535))
-            let placed = place_elf(m, ld, at - low, ceiling)!
-            ok({ entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at - low })
+            let placed = place_elf(m, ld, at - low, ceiling)
+            if placed.bad != "" then failed(placed.bad)
+            else { entry: placed.entry, start: main.entry, phdr: main.phdr, phnum: main.phnum, end: main.end, base: at - low, top: at - low, problem: "" }
           },
         },
       }
@@ -219,7 +228,7 @@ fn push_text(mut m: Bytes, at: Int, s: String) -> Int = {
   start
 }
 
-effect fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List[String], exe: String) -> Int = {
+fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List[String], exe: String, seed16: Bytes) -> Int = {
   var at = bytes.len(m) - 16
   at = push_text(m, at, exe)
   let execfn = at
@@ -234,7 +243,7 @@ effect fn prepare_stack(mut m: Bytes, img: Image, args: List[String], envs: List
     env_at = env_at + [at]
   }
   at = at - 16
-  bytes.copy_from(m, random.bytes(16), at, 0, 16)
+  bytes.copy_from(m, seed16, at, 0, 16)
   let seed = at
   let aux = [3, img.phdr, 4, 56, 5, img.phnum, 6, 4096, 7, img.base, 8, 0, 9, img.start, 11, 0, 12, 0, 13, 0, 14, 0, 16, 3, 17, 100, 23, 0, 25, seed, 31, execfn, 0, 0]
   let words = [list.len(args)] + arg_at + [0] + env_at + [0] + aux
@@ -668,6 +677,9 @@ fn open_at(m: Bytes, p: Proc, dirfd: Int, path_at: Int, flags: Int, mode: Int, n
   let fd = free_fd(p, 0)
   match cstring(m, path_at) {
     some("/dev/null") => (fd, set_fd(p, fd, { path: "/dev/null", at: 0, kind: null_kind(), flags: flags })),
+    some("/dev/zero") => (fd, set_fd(p, fd, { path: "/dev/zero", at: 0, kind: zero_kind(), flags: flags })),
+    some("/dev/urandom") => (fd, set_fd(p, fd, { path: "/dev/urandom", at: 0, kind: random_kind(), flags: flags })),
+    some("/dev/random") => (fd, set_fd(p, fd, { path: "/dev/random", at: 0, kind: random_kind(), flags: flags })),
     some("/dev/stdin") => dup_to(p, 0, fd, false),
     some("/dev/stdout") => dup_to(p, 1, fd, false),
     some("/dev/stderr") => dup_to(p, 2, fd, false),
@@ -746,10 +758,19 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
   none => (errno(9), p),
   some(o) => {
     if o.kind == stdin_kind() then {
-      let got = io.read(io.stdin()!, count) ?? bytes.new()
+      let got = match io.stdin() {
+        ok(h) => io.read(h, count) ?? bytes.new(),
+        err(_) => bytes.new(),
+      }
       if give(m, buf, got) then (bytes.len(got), p) else (errno(14), p)
     }
     else if o.kind == null_kind() then (0, p)
+    else if o.kind == zero_kind() then {
+      if give(m, buf, bytes.zeros(count)) then (count, p) else (errno(14), p)
+    }
+    else if o.kind == random_kind() then {
+      if give(m, buf, random.bytes(count)) then (count, p) else (errno(14), p)
+    }
     else if o.kind == pipe_in() then {
       let data = map.get(p.pipes, o.at) ?? bytes.new()
       if bytes.len(data) == 0 then {
@@ -781,14 +802,20 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
     none => (errno(14), p),
     some(b) => {
       if o.kind == stdout_kind() then {
-        io.write(io.stdout()!, b) ?? ()
+        match io.stdout() {
+          ok(h) => io.write(h, b) ?? (),
+          err(_) => (),
+        }
         (count, p)
       }
       else if o.kind == stderr_kind() then {
-        io.write(io.stderr()!, b) ?? ()
+        match io.stderr() {
+          ok(h) => io.write(h, b) ?? (),
+          err(_) => (),
+        }
         (count, p)
       }
-      else if o.kind == null_kind() then (count, p)
+      else if o.kind == null_kind() or o.kind == zero_kind() or o.kind == random_kind() then (count, p)
       else if o.kind == file_kind() then {
         if int.band(o.flags, 3) == 0 then (errno(9), p)
         else {
@@ -800,8 +827,14 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
       }
       else if o.kind == pipe_out() then {
         let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
+        let held = map.get(p.pipes, o.at) ?? bytes.new()
+        let room = pipe_room() - bytes.len(held)
         if readers <= 0 then (errno(32), { ...p, pending: int.bor(p.pending, sig_bit(13)) })
-        else (count, { ...p, pipes: map.set(p.pipes, o.at, (map.get(p.pipes, o.at) ?? bytes.new()) + b) })
+        else if room <= 0 then (if int.band(o.flags, 2048) != 0 then errno(11) else blocked(), p)
+        else {
+          let n = if count < room then count else room
+          (n, { ...p, pipes: map.set(p.pipes, o.at, held + bytes.slice(b, 0, n)) })
+        }
       }
       else (errno(9), p)
     },
@@ -844,8 +877,14 @@ effect fn send_file(mut m: Bytes, p: Proc, out: Int, input: Int, offset_at: Int,
       match map.get(p.files, out) {
         none => (errno(9), p),
         some(w) => {
-          if w.kind == stdout_kind() then io.write(io.stdout()!, chunk) ?? ()
-          else if w.kind == stderr_kind() then io.write(io.stderr()!, chunk) ?? ()
+          if w.kind == stdout_kind() then match io.stdout() {
+            ok(h) => io.write(h, chunk) ?? (),
+            err(_) => (),
+          }
+          else if w.kind == stderr_kind() then match io.stderr() {
+            ok(h) => io.write(h, chunk) ?? (),
+            err(_) => (),
+          }
           if w.kind != stdout_kind() and w.kind != stderr_kind() and w.kind != null_kind() then (errno(22), p)
           else if offset_at != 0 then {
             bytes.put_i64_le(m, offset_at, from + len)
@@ -956,7 +995,8 @@ fn readiness(p: Proc, fd: Int, events: Int) -> Int = match map.get(p.files, fd) 
     }
     else if o.kind == pipe_out() then {
       let (readers, _) = map.get(p.refs, o.at) ?? (0, 0)
-      if readers <= 0 then 8 else wants_out
+      let held = map.get(p.pipes, o.at) ?? bytes.new()
+      if readers <= 0 then 8 else if bytes.len(held) < pipe_room() then wants_out else 0
     }
     else if o.kind == stdout_kind() or o.kind == stderr_kind() then wants_out
     else int.bor(wants_in, wants_out)
@@ -999,14 +1039,5 @@ fn remap(mut m: Bytes, p: Proc, old: Int, old_size: Int, new_size: Int, flags: I
       bytes.copy_from(m, bytes.slice(m, old, old + had), addr, 0, had)
       (addr, { ...p, top: addr })
     }
-  }
-}
-
-fn burst(mut m: Bytes, mut regs: Bytes, budget: Int) -> Unit = {
-  var left = budget
-  while cpu.stop(regs) == cpu.running() {
-    cpu.step(m, regs)
-    left = left - 1
-    if left <= 0 and cpu.stop(regs) == cpu.running() then cpu.halt(regs, cpu.slice_over(), 0)
   }
 }

@@ -173,7 +173,7 @@ certificates(["api.test", "evil.test"])
 real = "zq" + secrets.token_hex(16)
 api, api_seen = server("api.test", real)
 evil, evil_seen = server("evil.test", real)
-env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_HELPER": str(helper), "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
+env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(home), "NAUTRA_LINUX_HELPER": str(helper), "NAUTRA_LINUX_RUNNER": "helper", "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
 (work / "in").mkdir()
 (work / "in/note").write_text("from the host")
 

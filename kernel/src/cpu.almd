@@ -59,19 +59,19 @@ fn vat(n: Int) -> Int = at_v() + n * 16
 
 fn inside(m: Bytes, a: Int, n: Int) -> Bool = a >= 4096 and a <= bytes.len(m) - n
 
-fn load(m: Bytes, mut regs: Bytes, a: Int, n: Int) -> Int =
-  if not inside(m, a, n) then {
-    halt(regs, bad_address(), a)
-    0
-  } else match n {
-    1 => bytes.get_u8(m, a) ?? 0,
+fn touch(mut m: Bytes, a: Int, n: Int) -> Unit = if not inside(m, a, n) then halt(m, bad_address(), a)
+
+fn peek(m: Bytes, a: Int, n: Int) -> Int =
+  if not inside(m, a, n) then 0
+  else match n {
+    1 => bits.byte(m, a),
     2 => bytes.get_u16_le(m, a) ?? 0,
     4 => bytes.get_u32_le(m, a) ?? 0,
     _ => bytes.get_i64_le(m, a) ?? 0,
   }
 
-fn store(mut m: Bytes, mut regs: Bytes, a: Int, n: Int, v: Int) -> Unit =
-  if not inside(m, a, n) then halt(regs, bad_address(), a)
+fn store(mut m: Bytes, a: Int, n: Int, v: Int) -> Unit =
+  if not inside(m, a, n) then halt(m, bad_address(), a)
   else match n {
     1 => bytes.put_u8(m, a, int.band(v, 255)),
     2 => bytes.put_u16_le(m, a, int.band(v, 65535)),
@@ -79,16 +79,17 @@ fn store(mut m: Bytes, mut regs: Bytes, a: Int, n: Int, v: Int) -> Unit =
     _ => bytes.put_i64_le(m, a, v),
   }
 
-fn vload(m: Bytes, mut regs: Bytes, t: Int, a: Int, n: Int) -> Unit =
-  if not inside(m, a, n) then halt(regs, bad_address(), a)
+fn vload(mut m: Bytes, t: Int, a: Int, n: Int) -> Unit =
+  if not inside(m, a, n) then halt(m, bad_address(), a)
   else {
-    bytes.copy_from(regs, bytes.zeros(16), vat(t), 0, 16)
-    bytes.copy_from(regs, m, vat(t), a, n)
+    put(m, vat(t), 0)
+    put(m, vat(t) + 8, 0)
+    bytes.copy_within(m, a, a + n, vat(t))
   }
 
-fn vstore(mut m: Bytes, mut regs: Bytes, t: Int, a: Int, n: Int) -> Unit =
-  if not inside(m, a, n) then halt(regs, bad_address(), a)
-  else bytes.copy_from(m, regs, a, vat(t), n)
+fn vstore(mut m: Bytes, t: Int, a: Int, n: Int) -> Unit =
+  if not inside(m, a, n) then halt(m, bad_address(), a)
+  else bytes.copy_within(m, vat(t), vat(t) + n, a)
 
 fn vlo(regs: Bytes, n: Int) -> Int = word(regs, vat(n))
 
@@ -102,25 +103,32 @@ fn set_v(mut regs: Bytes, n: Int, lo: Int, hi: Int) -> Unit = {
 fn undefined(mut regs: Bytes, i: Int) -> Unit = halt(regs, bad_instruction(), i)
 
 fn step(mut m: Bytes, mut regs: Bytes) -> Unit = {
-  let here = pc(regs)
-  let i = load(m, regs, here, 4)
-  if stop(regs) == running() then {
-    set_pc(regs, here + 4)
-    put(regs, at_count(), word(regs, at_count()) + 1)
+  bytes.copy_from(m, regs, 0, 0, size())
+  advance(m)
+  bytes.copy_from(regs, m, 0, 0, size())
+}
+
+fn advance(mut m: Bytes) -> Unit = {
+  let here = pc(m)
+  touch(m, here, 4)
+  let i = peek(m, here, 4)
+  if stop(m) == running() then {
+    set_pc(m, here + 4)
+    put(m, at_count(), word(m, at_count()) + 1)
     match bits.field(i, 25, 4) {
-      8 => immediate(regs, i, here),
-      9 => immediate(regs, i, here),
-      10 => branch(m, regs, i, here),
-      11 => branch(m, regs, i, here),
-      4 => memory(m, regs, i, here),
-      6 => memory(m, regs, i, here),
-      12 => memory(m, regs, i, here),
-      14 => memory(m, regs, i, here),
-      5 => register(regs, i),
-      13 => register(regs, i),
-      7 => floating(regs, i),
-      15 => floating(regs, i),
-      _ => undefined(regs, i),
+      8 => immediate(m, i, here),
+      9 => immediate(m, i, here),
+      10 => branch(m, i, here),
+      11 => branch(m, i, here),
+      4 => memory(m, i, here),
+      6 => memory(m, i, here),
+      12 => memory(m, i, here),
+      14 => memory(m, i, here),
+      5 => register(m, i),
+      13 => register(m, i),
+      7 => floating(m, i),
+      15 => floating(m, i),
+      _ => undefined(m, i),
     }
   }
 }
@@ -195,42 +203,42 @@ fn relative(mut regs: Bytes, i: Int, here: Int) -> Unit = {
   else set_x(regs, d, bits.add(here, imm))
 }
 
-fn branch(mut m: Bytes, mut regs: Bytes, i: Int, here: Int) -> Unit = {
+fn branch(mut m: Bytes, i: Int, here: Int) -> Unit = {
   let top = bits.field(i, 26, 6)
-  if top == 5 then set_pc(regs, bits.add(here, bits.sx(bits.field(i, 0, 26), 26) * 4))
+  if top == 5 then set_pc(m, bits.add(here, bits.sx(bits.field(i, 0, 26), 26) * 4))
   else if top == 37 then {
-    set_x(regs, 30, here + 4)
-    set_pc(regs, bits.add(here, bits.sx(bits.field(i, 0, 26), 26) * 4))
+    set_x(m, 30, here + 4)
+    set_pc(m, bits.add(here, bits.sx(bits.field(i, 0, 26), 26) * 4))
   }
   else if bits.field(i, 24, 8) == 84 and bits.bit(i, 4) == 0 then {
-    if bits.holds(flags(regs), bits.field(i, 0, 4)) then set_pc(regs, bits.add(here, bits.sx(bits.field(i, 5, 19), 19) * 4))
+    if bits.holds(flags(m), bits.field(i, 0, 4)) then set_pc(m, bits.add(here, bits.sx(bits.field(i, 5, 19), 19) * 4))
   }
-  else if bits.field(i, 24, 8) == 212 then exception(regs, i)
-  else if bits.field(i, 22, 10) == 852 then system(m, regs, i)
+  else if bits.field(i, 24, 8) == 212 then exception(m, i)
+  else if bits.field(i, 22, 10) == 852 then system(m, i)
   else if bits.field(i, 25, 6) == 26 then {
-    let v = xv(regs, bits.field(i, 0, 5), bits.bit(i, 31))
+    let v = xv(m, bits.field(i, 0, 5), bits.bit(i, 31))
     let jump = if bits.bit(i, 24) == 0 then v == 0 else v != 0
-    if jump then set_pc(regs, bits.add(here, bits.sx(bits.field(i, 5, 19), 19) * 4))
+    if jump then set_pc(m, bits.add(here, bits.sx(bits.field(i, 5, 19), 19) * 4))
   }
   else if bits.field(i, 25, 6) == 27 then {
     let b = bits.bit(i, 31) * 32 + bits.field(i, 19, 5)
-    let set = bits.bit(x(regs, bits.field(i, 0, 5)), b) == 1
+    let set = bits.bit(x(m, bits.field(i, 0, 5)), b) == 1
     let jump = if bits.bit(i, 24) == 0 then not set else set
-    if jump then set_pc(regs, bits.add(here, bits.sx(bits.field(i, 5, 14), 14) * 4))
+    if jump then set_pc(m, bits.add(here, bits.sx(bits.field(i, 5, 14), 14) * 4))
   }
   else if bits.field(i, 25, 7) == 107 then {
-    let target = x(regs, bits.field(i, 5, 5))
+    let target = x(m, bits.field(i, 5, 5))
     match bits.field(i, 21, 4) {
-      0 => set_pc(regs, target),
+      0 => set_pc(m, target),
       1 => {
-        set_x(regs, 30, here + 4)
-        set_pc(regs, target)
+        set_x(m, 30, here + 4)
+        set_pc(m, target)
       },
-      2 => set_pc(regs, target),
-      _ => undefined(regs, i),
+      2 => set_pc(m, target),
+      _ => undefined(m, i),
     }
   }
-  else undefined(regs, i)
+  else undefined(m, i)
 }
 
 fn exception(mut regs: Bytes, i: Int) -> Unit = match (bits.field(i, 21, 3), bits.field(i, 0, 5)) {
@@ -239,7 +247,7 @@ fn exception(mut regs: Bytes, i: Int) -> Unit = match (bits.field(i, 21, 3), bit
   _ => undefined(regs, i),
 }
 
-fn system(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn system(mut m: Bytes, i: Int) -> Unit = {
   let read = bits.bit(i, 21) == 1
   let op0 = bits.field(i, 19, 2)
   let op1 = bits.field(i, 16, 3)
@@ -250,56 +258,65 @@ fn system(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   if op0 == 0 then ()
   else if op0 == 1 then {
     if not read and op1 == 3 and crn == 7 and crm == 4 and op2 == 1 then {
-      let a = int.band(x(regs, t), int.bnot(63))
-      if inside(m, a, 64) then bytes.copy_from(m, bytes.zeros(64), a, 0, 64) else halt(regs, bad_address(), a)
+      let a = int.band(x(m, t), int.bnot(63))
+      if inside(m, a, 64) then bytes.copy_from(m, bytes.zeros(64), a, 0, 64) else halt(m, bad_address(), a)
     }
   }
   else if read then match (op0, op1, crn, crm, op2) {
-    (3, 3, 13, 0, 2) => set_x(regs, t, word(regs, at_tls())),
-    (3, 3, 4, 2, 0) => set_x(regs, t, int.bshl(flags(regs), 28)),
-    (3, 3, 4, 4, 0) => set_x(regs, t, word(regs, at_fpcr())),
-    (3, 3, 4, 4, 1) => set_x(regs, t, word(regs, at_fpsr())),
-    (3, 3, 0, 0, 7) => set_x(regs, t, 16),
-    (3, 3, 0, 0, 1) => set_x(regs, t, 2219098116),
-    (3, 3, 14, 0, 0) => set_x(regs, t, 1000000000),
-    (3, 3, 14, 0, 1) => halt(regs, counter_read(), t),
-    (3, 3, 14, 0, 2) => halt(regs, counter_read(), t),
-    (3, 0, 0, _, _) => set_x(regs, t, 0),
-    _ => undefined(regs, i),
+    (3, 3, 13, 0, 2) => set_x(m, t, word(m, at_tls())),
+    (3, 3, 4, 2, 0) => set_x(m, t, int.bshl(flags(m), 28)),
+    (3, 3, 4, 4, 0) => set_x(m, t, word(m, at_fpcr())),
+    (3, 3, 4, 4, 1) => set_x(m, t, word(m, at_fpsr())),
+    (3, 3, 0, 0, 7) => set_x(m, t, 16),
+    (3, 3, 0, 0, 1) => set_x(m, t, 2219098116),
+    (3, 3, 14, 0, 0) => set_x(m, t, 1000000000),
+    (3, 3, 14, 0, 1) => halt(m, counter_read(), t),
+    (3, 3, 14, 0, 2) => halt(m, counter_read(), t),
+    (3, 0, 0, _, _) => set_x(m, t, 0),
+    _ => undefined(m, i),
   }
   else match (op0, op1, crn, crm, op2) {
-    (3, 3, 13, 0, 2) => put(regs, at_tls(), x(regs, t)),
-    (3, 3, 4, 2, 0) => set_flags(regs, bits.field(x(regs, t), 28, 4)),
-    (3, 3, 4, 4, 0) => put(regs, at_fpcr(), x(regs, t)),
-    (3, 3, 4, 4, 1) => put(regs, at_fpsr(), x(regs, t)),
-    _ => undefined(regs, i),
+    (3, 3, 13, 0, 2) => put(m, at_tls(), x(m, t)),
+    (3, 3, 4, 2, 0) => set_flags(m, bits.field(x(m, t), 28, 4)),
+    (3, 3, 4, 4, 0) => put(m, at_fpcr(), x(m, t)),
+    (3, 3, 4, 4, 1) => put(m, at_fpsr(), x(m, t)),
+    _ => undefined(m, i),
   }
 }
 
-fn memory(mut m: Bytes, mut regs: Bytes, i: Int, here: Int) -> Unit =
-  if bits.field(i, 27, 3) == 3 and bits.field(i, 24, 2) == 0 then literal(m, regs, i, here)
-  else if bits.field(i, 24, 6) == 8 then exclusive(m, regs, i)
-  else if bits.field(i, 27, 3) == 5 then pair(m, regs, i)
-  else if bits.field(i, 27, 3) == 7 then single(m, regs, i)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(m, regs, i)
-  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 and bits.bit(i, 21) == 0 and bits.bit(i, 13) == 0 then lane(m, regs, i)
-  else undefined(regs, i)
+fn memory(mut m: Bytes, i: Int, here: Int) -> Unit =
+  if bits.field(i, 27, 3) == 3 and bits.field(i, 24, 2) == 0 then literal(m, i, here)
+  else if bits.field(i, 24, 6) == 8 then exclusive(m, i)
+  else if bits.field(i, 27, 3) == 5 then pair(m, i)
+  else if bits.field(i, 27, 3) == 7 then single(m, i)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 12 then structures(m, i)
+  else if bits.bit(i, 31) == 0 and bits.field(i, 24, 6) == 13 and bits.bit(i, 21) == 0 and bits.bit(i, 13) == 0 then lane(m, i)
+  else undefined(m, i)
 
-fn literal(m: Bytes, mut regs: Bytes, i: Int, here: Int) -> Unit = {
+fn literal(mut m: Bytes, i: Int, here: Int) -> Unit = {
   let a = bits.add(here, bits.sx(bits.field(i, 5, 19), 19) * 4)
   let t = bits.field(i, 0, 5)
   let opc = bits.field(i, 30, 2)
   if bits.bit(i, 26) == 1 then {
-    if opc == 3 then undefined(regs, i) else vload(m, regs, t, a, int.bshl(4, opc))
+    if opc == 3 then undefined(m, i) else vload(m, t, a, int.bshl(4, opc))
   } else match opc {
-    0 => set_x(regs, t, load(m, regs, a, 4)),
-    1 => set_x(regs, t, load(m, regs, a, 8)),
-    2 => set_x(regs, t, bits.sx(load(m, regs, a, 4), 32)),
+    0 => {
+      touch(m, a, 4)
+      set_x(m, t, peek(m, a, 4))
+    },
+    1 => {
+      touch(m, a, 8)
+      set_x(m, t, peek(m, a, 8))
+    },
+    2 => {
+      touch(m, a, 4)
+      set_x(m, t, bits.sx(peek(m, a, 4), 32))
+    },
     _ => (),
   }
 }
 
-fn exclusive(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn exclusive(mut m: Bytes, i: Int) -> Unit = {
   let n = int.bshl(1, bits.field(i, 30, 2))
   let acquire_release = bits.bit(i, 23) == 1
   let loading = bits.bit(i, 22) == 1
@@ -307,30 +324,33 @@ fn exclusive(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let s = bits.field(i, 16, 5)
   let t2 = bits.field(i, 10, 5)
   let t = bits.field(i, 0, 5)
-  let a = xs(regs, bits.field(i, 5, 5))
+  let a = xs(m, bits.field(i, 5, 5))
   if acquire_release and two and bits.field(i, 10, 5) == 31 then {
-    let old = load(m, regs, a, n)
-    let expected = bits.fit(x(regs, s), if n == 8 then 1 else 0)
+    touch(m, a, n)
+    let old = peek(m, a, n)
+    let expected = bits.fit(x(m, s), if n == 8 then 1 else 0)
     let masked_expected = if n < 4 then int.band(expected, bits.ones(n * 8)) else expected
-    if stop(regs) == running() then {
-      if old == masked_expected then store(m, regs, a, n, x(regs, t))
-      set_x(regs, s, old)
+    if stop(m) == running() then {
+      if old == masked_expected then store(m, a, n, x(m, t))
+      set_x(m, s, old)
     }
   }
-  else if acquire_release and two then undefined(regs, i)
+  else if acquire_release and two then undefined(m, i)
   else if loading then {
-    let v = load(m, regs, a, n)
-    let v2 = if two then load(m, regs, a + n, n) else 0
-    set_x(regs, t, v)
-    if two then set_x(regs, t2, v2)
+    touch(m, a, n)
+    let v = peek(m, a, n)
+    if two then touch(m, a + n, n)
+    let v2 = if two then peek(m, a + n, n) else 0
+    set_x(m, t, v)
+    if two then set_x(m, t2, v2)
   } else {
-    store(m, regs, a, n, x(regs, t))
-    if two then store(m, regs, a + n, n, x(regs, t2))
-    if not acquire_release then set_x(regs, s, 0)
+    store(m, a, n, x(m, t))
+    if two then store(m, a + n, n, x(m, t2))
+    if not acquire_release then set_x(m, s, 0)
   }
 }
 
-fn pair(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn pair(mut m: Bytes, i: Int) -> Unit = {
   let opc = bits.field(i, 30, 2)
   let vector = bits.bit(i, 26) == 1
   let mode = bits.field(i, 23, 2)
@@ -340,37 +360,39 @@ fn pair(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let n = bits.field(i, 5, 5)
   let t = bits.field(i, 0, 5)
   let t2 = bits.field(i, 10, 5)
-  let base = xs(regs, n)
+  let base = xs(m, n)
   let a = if mode == 1 then base else bits.add(base, off)
   let w = int.bshl(1, scale)
   if vector then {
     if loading then {
-      vload(m, regs, t, a, w)
-      vload(m, regs, t2, a + w, w)
+      vload(m, t, a, w)
+      vload(m, t2, a + w, w)
     } else {
-      vstore(m, regs, t, a, w)
-      vstore(m, regs, t2, a + w, w)
+      vstore(m, t, a, w)
+      vstore(m, t2, a + w, w)
     }
   } else if loading then {
-    let v1 = load(m, regs, a, w)
-    let v2 = load(m, regs, a + w, w)
-    set_x(regs, t, if opc == 1 then bits.sx(v1, 32) else v1)
-    set_x(regs, t2, if opc == 1 then bits.sx(v2, 32) else v2)
+    touch(m, a, w)
+    let v1 = peek(m, a, w)
+    touch(m, a + w, w)
+    let v2 = peek(m, a + w, w)
+    set_x(m, t, if opc == 1 then bits.sx(v1, 32) else v1)
+    set_x(m, t2, if opc == 1 then bits.sx(v2, 32) else v2)
   } else {
-    store(m, regs, a, w, x(regs, t))
-    store(m, regs, a + w, w, x(regs, t2))
+    store(m, a, w, x(m, t))
+    store(m, a + w, w, x(m, t2))
   }
-  if mode == 1 or mode == 3 then set_xs(regs, n, bits.add(base, off))
+  if mode == 1 or mode == 3 then set_xs(m, n, bits.add(base, off))
 }
 
-fn single(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn single(mut m: Bytes, i: Int) -> Unit = {
   let sz = bits.field(i, 30, 2)
   let vector = bits.bit(i, 26) == 1
   let opc = bits.field(i, 22, 2)
   let n = bits.field(i, 5, 5)
   let t = bits.field(i, 0, 5)
   let scale = if vector and opc >= 2 then 4 else sz
-  let base = xs(regs, n)
+  let base = xs(m, n)
   let kind = if bits.bit(i, 24) == 1 then 4
     else if bits.bit(i, 21) == 0 then bits.field(i, 10, 2)
     else if bits.field(i, 10, 2) == 2 then 5
@@ -379,35 +401,45 @@ fn single(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let a = match kind {
     4 => bits.add(base, int.bshl(bits.field(i, 10, 12), scale)),
     1 => base,
-    5 => bits.add(base, bits.extended(x(regs, bits.field(i, 16, 5)), bits.field(i, 13, 3), if bits.bit(i, 12) == 1 then scale else 0)),
+    5 => bits.add(base, bits.extended(x(m, bits.field(i, 16, 5)), bits.field(i, 13, 3), if bits.bit(i, 12) == 1 then scale else 0)),
     _ => bits.add(base, imm9),
   }
-  if kind == 6 then atomic(m, regs, i, base)
+  if kind == 6 then atomic(m, i, base)
   else {
     let w = int.bshl(1, scale)
     if vector then {
-      if bits.bit(i, 22) == 1 then vload(m, regs, t, a, w) else vstore(m, regs, t, a, w)
+      if bits.bit(i, 22) == 1 then vload(m, t, a, w) else vstore(m, t, a, w)
     } else match opc {
-      0 => store(m, regs, a, w, x(regs, t)),
-      1 => set_x(regs, t, load(m, regs, a, w)),
-      2 => if sz != 3 then set_x(regs, t, bits.sx(load(m, regs, a, w), w * 8)),
-      _ => if sz == 2 then undefined(regs, i) else set_x(regs, t, bits.lo32(bits.sx(load(m, regs, a, w), w * 8))),
+      0 => store(m, a, w, x(m, t)),
+      1 => {
+        touch(m, a, w)
+        set_x(m, t, peek(m, a, w))
+      },
+      2 => if sz != 3 then {
+        touch(m, a, w)
+        set_x(m, t, bits.sx(peek(m, a, w), w * 8))
+      },
+      _ => if sz == 2 then undefined(m, i) else {
+        touch(m, a, w)
+        set_x(m, t, bits.lo32(bits.sx(peek(m, a, w), w * 8)))
+      },
     }
-    if kind == 1 or kind == 3 then set_xs(regs, n, bits.add(base, imm9))
+    if kind == 1 or kind == 3 then set_xs(m, n, bits.add(base, imm9))
   }
 }
 
-fn atomic(mut m: Bytes, mut regs: Bytes, i: Int, a: Int) -> Unit = {
+fn atomic(mut m: Bytes, i: Int, a: Int) -> Unit = {
   let n = int.bshl(1, bits.field(i, 30, 2))
   let s = bits.field(i, 16, 5)
   let t = bits.field(i, 0, 5)
   let o3 = bits.bit(i, 15)
   let opc = bits.field(i, 12, 3)
   let w = n * 8
-  if bits.bit(i, 26) == 1 or (o3 == 1 and opc != 0) then undefined(regs, i)
+  if bits.bit(i, 26) == 1 or (o3 == 1 and opc != 0) then undefined(m, i)
   else {
-    let old = load(m, regs, a, n)
-    let operand = if n == 8 then x(regs, s) else int.band(x(regs, s), bits.ones(w))
+    touch(m, a, n)
+    let old = peek(m, a, n)
+    let operand = if n == 8 then x(m, s) else int.band(x(m, s), bits.ones(w))
     let sold = bits.sx(old, w)
     let sop = bits.sx(operand, w)
     let next = if o3 == 1 then operand else match opc {
@@ -420,14 +452,14 @@ fn atomic(mut m: Bytes, mut regs: Bytes, i: Int, a: Int) -> Unit = {
       6 => if bits.ult(operand, old) then old else operand,
       _ => if bits.ult(old, operand) then old else operand,
     }
-    if stop(regs) == running() then {
-      store(m, regs, a, n, next)
-      set_x(regs, t, old)
+    if stop(m) == running() then {
+      store(m, a, n, next)
+      set_x(m, t, old)
     }
   }
 }
 
-fn structures(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn structures(mut m: Bytes, i: Int) -> Unit = {
   let q = bits.bit(i, 30)
   let loading = bits.bit(i, 22) == 1
   let post = bits.bit(i, 23) == 1
@@ -445,39 +477,39 @@ fn structures(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
   let n = bits.field(i, 5, 5)
   let t = bits.field(i, 0, 5)
   let w = if q == 1 then 16 else 8
-  let base = xs(regs, n)
+  let base = xs(m, n)
   let total = regs_count * w
-  if regs_count == 0 or (interleave > 1 and eb == 8 and q == 0) then undefined(regs, i)
-  else if not inside(m, base, total) then halt(regs, bad_address(), base)
+  if regs_count == 0 or (interleave > 1 and eb == 8 and q == 0) then undefined(m, i)
+  else if not inside(m, base, total) then halt(m, bad_address(), base)
   else {
     if interleave == 1 then {
       for k in list.range(0, regs_count) {
         let reg = int.band(t + k, 31)
-        if loading then vload(m, regs, reg, base + k * w, w) else vstore(m, regs, reg, base + k * w, w)
+        if loading then vload(m, reg, base + k * w, w) else vstore(m, reg, base + k * w, w)
       }
     } else {
       let lanes = w / eb
       if loading then for k in list.range(0, regs_count) {
-        bytes.put_i64_le(regs, vat(int.band(t + k, 31)), 0)
-        bytes.put_i64_le(regs, vat(int.band(t + k, 31)) + 8, 0)
+        bytes.put_i64_le(m, vat(int.band(t + k, 31)), 0)
+        bytes.put_i64_le(m, vat(int.band(t + k, 31)) + 8, 0)
       }
       for e in list.range(0, lanes) {
         for k in list.range(0, interleave) {
           let reg = int.band(t + k, 31)
           let at = base + (e * interleave + k) * eb
-          if loading then bytes.copy_from(regs, m, vat(reg) + e * eb, at, eb)
-          else bytes.copy_from(m, regs, at, vat(reg) + e * eb, eb)
+          if loading then bytes.copy_within(m, at, at + eb, vat(reg) + e * eb)
+          else bytes.copy_within(m, vat(reg) + e * eb, vat(reg) + e * eb + eb, at)
         }
       }
     }
     if post then {
       let mm = bits.field(i, 16, 5)
-      set_xs(regs, n, bits.add(base, if mm == 31 then total else x(regs, mm)))
+      set_xs(m, n, bits.add(base, if mm == 31 then total else x(m, mm)))
     }
   }
 }
 
-fn lane(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
+fn lane(mut m: Bytes, i: Int) -> Unit = {
   let q = bits.bit(i, 30)
   let loading = bits.bit(i, 22) == 1
   let post = bits.bit(i, 23) == 1
@@ -492,11 +524,12 @@ fn lane(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
     4 => if sz == 0 then (4, q * 2 + s) else (8, q),
     _ => (int.bshl(1, sz), -1),
   }
-  let base = xs(regs, n)
+  let base = xs(m, n)
   if opcode == 6 then {
-    if not loading then undefined(regs, i)
+    if not loading then undefined(m, i)
     else {
-      let v = load(m, regs, base, eb)
+      touch(m, base, eb)
+      let v = peek(m, base, eb)
       var out = bytes.zeros(16)
       for k in list.range(0, (if q == 1 then 16 else 8) / eb) {
         match eb {
@@ -506,17 +539,17 @@ fn lane(mut m: Bytes, mut regs: Bytes, i: Int) -> Unit = {
           _ => bytes.put_i64_le(out, k * 8, v),
         }
       }
-      bytes.copy_from(regs, out, vat(t), 0, 16)
+      bytes.copy_from(m, out, vat(t), 0, 16)
     }
-  } else if index < 0 then undefined(regs, i)
+  } else if index < 0 then undefined(m, i)
   else if loading then {
-    if inside(m, base, eb) then bytes.copy_from(regs, m, vat(t) + index * eb, base, eb) else halt(regs, bad_address(), base)
+    if inside(m, base, eb) then bytes.copy_within(m, base, base + eb, vat(t) + index * eb) else halt(m, bad_address(), base)
   } else {
-    if inside(m, base, eb) then bytes.copy_from(m, regs, base, vat(t) + index * eb, eb) else halt(regs, bad_address(), base)
+    if inside(m, base, eb) then bytes.copy_within(m, vat(t) + index * eb, vat(t) + index * eb + eb, base) else halt(m, bad_address(), base)
   }
   if post then {
     let mm = bits.field(i, 16, 5)
-    set_xs(regs, n, bits.add(base, if mm == 31 then eb else x(regs, mm)))
+    set_xs(m, n, bits.add(base, if mm == 31 then eb else x(m, mm)))
   }
 }
 

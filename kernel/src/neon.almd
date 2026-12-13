@@ -5,7 +5,7 @@ fn vat(n: Int) -> Int = 512 + n * 16
 fn get(regs: Bytes, v: Int, eb: Int, k: Int) -> Int = {
   let at = vat(v) + k * eb
   match eb {
-    1 => bytes.get_u8(regs, at) ?? 0,
+    1 => bits.byte(regs, at),
     2 => bytes.get_u16_le(regs, at) ?? 0,
     4 => bytes.get_u32_le(regs, at) ?? 0,
     _ => bytes.get_i64_le(regs, at) ?? 0,
@@ -104,6 +104,11 @@ fn same(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   }
 }
 
+fn lane_of(regs: Bytes, v: Int, eb: Int, k: Int, u: Int) -> Int = {
+  let x = get(regs, v, eb, k)
+  if u == 1 then x else signed(x, eb)
+}
+
 fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let q = bits.bit(i, 30)
   let u = bits.bit(i, 29)
@@ -115,25 +120,17 @@ fn different(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let half = 8 / eb
   let from = if q == 1 then half else 0
-  let narrow = (v: Int, k: Int) => {
-    let x = get(regs, v, eb, from + k)
-    if u == 1 then x else signed(x, eb)
-  }
-  let whole = (v: Int, k: Int) => {
-    let x = get(regs, v, wide, k)
-    if u == 1 then x else signed(x, wide)
-  }
   if eb == 8 then -1
   else {
     var out = bytes.zeros(16)
     var known = true
     for k in list.range(0, half) {
       let v = match opcode {
-        0 => some(narrow(n, k) + narrow(mm, k)),
-        1 => some(whole(n, k) + narrow(mm, k)),
-        2 => some(narrow(n, k) - narrow(mm, k)),
-        3 => some(whole(n, k) - narrow(mm, k)),
-        12 => some(int.wrap_mul(narrow(n, k), narrow(mm, k))),
+        0 => some(lane_of(regs, n, eb, from + k, u) + lane_of(regs, mm, eb, from + k, u)),
+        1 => some(lane_of(regs, n, wide, k, u) + lane_of(regs, mm, eb, from + k, u)),
+        2 => some(lane_of(regs, n, eb, from + k, u) - lane_of(regs, mm, eb, from + k, u)),
+        3 => some(lane_of(regs, n, wide, k, u) - lane_of(regs, mm, eb, from + k, u)),
+        12 => some(int.wrap_mul(lane_of(regs, n, eb, from + k, u), lane_of(regs, mm, eb, from + k, u))),
         _ => none,
       }
       match v {
@@ -161,20 +158,19 @@ fn misc(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let d = bits.field(i, 0, 5)
   let lanes = count(eb, q)
   var out = bytes.zeros(16)
-  let simple = (f: (Int) -> Int) => lanewise(regs, n, d, eb, q, flags, f)
   match (u, opcode) {
     (0, 0) => reverse(regs, i, flags, 8),
     (1, 0) => reverse(regs, i, flags, 4),
     (0, 1) => reverse(regs, i, flags, 2),
-    (0, 5) => simple((v) => int.count_ones(v)),
-    (1, 5) => simple((v) => int.band(int.bnot(v), mask(eb))),
-    (0, 8) => simple((v) => all_ones(signed(v, eb) > 0, eb)),
-    (1, 8) => simple((v) => all_ones(signed(v, eb) >= 0, eb)),
-    (0, 9) => simple((v) => all_ones(v == 0, eb)),
-    (1, 9) => simple((v) => all_ones(signed(v, eb) <= 0, eb)),
-    (0, 10) => simple((v) => all_ones(signed(v, eb) < 0, eb)),
-    (0, 11) => simple((v) => int.band(int.abs(signed(v, eb)), mask(eb))),
-    (1, 11) => simple((v) => int.band(0 - v, mask(eb))),
+    (0, 5) => lanewise(regs, n, d, eb, q, flags, (v) => int.count_ones(v)),
+    (1, 5) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(int.bnot(v), mask(eb))),
+    (0, 8) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) > 0, eb)),
+    (1, 8) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) >= 0, eb)),
+    (0, 9) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(v == 0, eb)),
+    (1, 9) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) <= 0, eb)),
+    (0, 10) => lanewise(regs, n, d, eb, q, flags, (v) => all_ones(signed(v, eb) < 0, eb)),
+    (0, 11) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(int.abs(signed(v, eb)), mask(eb))),
+    (1, 11) => lanewise(regs, n, d, eb, q, flags, (v) => int.band(0 - v, mask(eb))),
     (_, 2) => {
       for k in list.range(0, lanes / 2) {
         let a = get(regs, n, eb, k * 2)
@@ -260,7 +256,10 @@ fn across(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let opcode = bits.field(i, 12, 5)
   let n = bits.field(i, 5, 5)
   let d = bits.field(i, 0, 5)
-  let values = list.range(0, count(eb, q)) |> list.map((k) => get(regs, n, eb, k))
+  var values: List[Int] = []
+  for k in list.range(0, count(eb, q)) {
+    values = values + [get(regs, n, eb, k)]
+  }
   let pick = (better: (Int, Int) -> Bool) => values |> list.fold(list.get(values, 0) ?? 0, (acc, v) => if better(v, acc) then v else acc)
   let result = match (u, opcode) {
     (0, 27) => some(int.band(values |> list.fold(0, (a, v) => a + v), mask(eb))),

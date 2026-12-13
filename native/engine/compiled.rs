@@ -46,6 +46,22 @@ impl Code for Module {
     }
 }
 
+pub(super) struct Small(pub(super) Module);
+
+impl Code for Small {
+    const KIND: &'static str = "module";
+    fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+        Module::from_binary(engine, bytes).map(Small)
+    }
+    fn serialize(&self) -> wasmtime::Result<Vec<u8>> {
+        self.0.serialize()
+    }
+    unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
+        let bytes = fs::read(file)?;
+        unsafe { Module::deserialize(engine, bytes) }.map(Small)
+    }
+}
+
 impl Code for Component {
     const KIND: &'static str = "component";
     fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
@@ -67,6 +83,32 @@ fn file_for<C: Code>(dir: &Path, engine: &Engine, bytes: &[u8]) -> PathBuf {
     std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
     let engine_id = hex(&made_by.finalize()[..8]);
     dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&Sha256::digest(bytes))))
+}
+
+pub(super) fn kept_mapped(dir: &Path, engine: &Engine, digest: &str) -> Option<Module> {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    if !(trusted(dir) && trusted(&file)) {
+        return None;
+    }
+    unsafe { Module::deserialize_file(engine, &file) }.ok()
+}
+
+pub(super) fn kept_small(dir: &Path, engine: &Engine, digest: &str) -> Option<Small> {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    if !(trusted(dir) && trusted(&file)) {
+        return None;
+    }
+    unsafe { Small::load(engine, &file) }.ok()
+}
+
+pub(super) fn digest_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
 }
 
 /// The guest compiled for `engine`: loaded from `dir` when it was kept

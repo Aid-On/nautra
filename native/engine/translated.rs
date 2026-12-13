@@ -1,0 +1,956 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
+
+use sha2::{Digest, Sha256};
+use wasmtime::{Caller, Error, Extern, Func, Linker, Memory, Module, Ref, RefType, Table, TableType, TypedFunc};
+
+use super::compiled;
+use super::ModuleCtx;
+
+type Entry = TypedFunc<(i32, i64, i32, i64, i64), i64>;
+
+#[derive(Default, Clone, Copy)]
+struct Quick(u64);
+
+impl std::hash::Hasher for Quick {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+        }
+    }
+    fn write_i64(&mut self, n: i64) {
+        self.0 = (self.0.rotate_left(5) ^ n as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.write_i64(n as i64);
+    }
+}
+
+type Fast<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+
+#[derive(Clone)]
+struct Known {
+    wasm: String,
+    k: i64,
+    guest: String,
+    heads: Vec<i64>,
+    spans: Vec<(i64, i64)>,
+}
+
+struct Waiting {
+    space: i64,
+    first: u64,
+    count: u64,
+    learned: Vec<Known>,
+    made: Receiver<Result<Module, String>>,
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct Queue {
+    urgent: std::collections::VecDeque<Job>,
+    later: std::collections::VecDeque<Job>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Pool {
+    shared: std::sync::Arc<(std::sync::Mutex<Queue>, std::sync::Condvar)>,
+    workers: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Pool {
+    fn submit(&mut self, urgent: bool, job: Job) {
+        if self.workers.is_empty() {
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            for _ in 0..cores.saturating_sub(1).max(1) {
+                let shared = self.shared.clone();
+                self.workers.push(std::thread::spawn(move || work(&shared)));
+            }
+        }
+        let (lock, ready) = &*self.shared;
+        let Ok(mut queue) = lock.lock() else { return };
+        if urgent {
+            queue.urgent.push_back(job);
+        } else {
+            queue.later.push_back(job);
+        }
+        ready.notify_one();
+    }
+
+    fn finish(&mut self) {
+        {
+            let (lock, ready) = &*self.shared;
+            if let Ok(mut queue) = lock.lock() {
+                queue.closed = true;
+            }
+            ready.notify_all();
+        }
+        for worker in std::mem::take(&mut self.workers) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
+    let (lock, ready) = shared;
+    loop {
+        let job = {
+            let Ok(mut queue) = lock.lock() else { return };
+            loop {
+                if let Some(job) = queue.urgent.pop_back().or_else(|| queue.later.pop_front()) {
+                    break job;
+                }
+                if queue.closed {
+                    return;
+                }
+                queue = match ready.wait(queue) {
+                    Ok(queue) => queue,
+                    Err(_) => return,
+                };
+            }
+        };
+        job();
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Translated {
+    entries: Fast<(i64, i64), u64>,
+    modules: Vec<Option<Entry>>,
+    shared: Option<(Table, Func)>,
+    kept: Option<PathBuf>,
+    waiting: Vec<Waiting>,
+    dropped: HashSet<u64>,
+    space: i64,
+    shards: Fast<i64, Vec<Known>>,
+    all_heads: HashSet<i64, std::hash::BuildHasherDefault<Quick>>,
+    tried: HashSet<(i64, i64)>,
+    bundles: Fast<i64, Option<Vec<(u64, Known)>>>,
+    bundled_in: HashSet<(i64, i64)>,
+    pool: Pool,
+    flags: (bool, bool),
+    wants_bundles: bool,
+    spans: Fast<u64, Vec<(i64, i64)>>,
+    pages: Fast<(i64, i64), Vec<u64>>,
+    heads: Fast<u64, Vec<(i64, i64)>>,
+    cache: Option<(Memory, usize, usize, i64)>,
+}
+
+impl Translated {
+    fn enter(&mut self, space: i64, head: i64, slot: u64, spans: &[(i64, i64)]) {
+        self.entries.insert((space, head), slot);
+        self.heads.entry(slot).or_default().push((space, head));
+        if !self.spans.contains_key(&slot) {
+            self.spans.insert(slot, spans.to_vec());
+            for &(lo, hi) in spans {
+                for page in (lo >> 12)..=((hi.max(lo + 1) - 1) >> 12) {
+                    self.pages.entry((space, page)).or_default().push(slot);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self, space: i64, lo: i64, hi: i64) -> i64 {
+        if hi <= lo {
+            return 0;
+        }
+        let mut gone = HashSet::new();
+        let first = lo >> 12;
+        let last = (hi - 1) >> 12;
+        if last - first > 1 << 16 {
+            for (&slot, spans) in &self.spans {
+                if spans.iter().any(|&(a, b)| a < hi && lo < b) {
+                    gone.insert(slot);
+                }
+            }
+        } else {
+            for page in first..=last {
+                if let Some(slots) = self.pages.get(&(space, page)) {
+                    for &slot in slots {
+                        if self.spans.get(&slot).is_some_and(|spans| spans.iter().any(|&(a, b)| a < hi && lo < b)) {
+                            gone.insert(slot);
+                        }
+                    }
+                }
+            }
+        }
+        for waiting in &self.waiting {
+            if waiting.space != space {
+                continue;
+            }
+            for known in &waiting.learned {
+                if known.spans.iter().any(|&(a, b)| a < hi && lo < b) {
+                    let slot = waiting.first + known.k as u64;
+                    self.dropped.insert(slot);
+                    gone.insert(slot);
+                }
+            }
+        }
+        for slot in &gone {
+            for key in self.heads.remove(slot).unwrap_or_default() {
+                if key.0 == space && self.entries.get(&key) == Some(slot) {
+                    self.entries.remove(&key);
+                } else if key.0 != space {
+                    self.heads.entry(*slot).or_default().push(key);
+                }
+            }
+        }
+        if !gone.is_empty() {
+            self.tried.retain(|&(s, _)| s != space);
+        }
+        gone.len() as i64
+    }
+}
+
+pub(super) static PROBE: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
+
+fn probe(i: usize) {
+    PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+impl Drop for Translated {
+    fn drop(&mut self) {
+        if std::env::var_os("NAUTRA_TRANSLATED_PROBE").is_some() {
+            let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
+            eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
+        }
+        self.pool.finish();
+        if self.wants_bundles {
+            if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
+                let _ = std::process::Command::new(me)
+                    .arg("__bundle")
+                    .arg(dir)
+                    .arg(if self.flags.0 { "1" } else { "0" })
+                    .arg(if self.flags.1 { "1" } else { "0" })
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+            }
+        }
+    }
+}
+
+impl Translated {
+    pub(super) fn kept_in(dir: Option<&Path>, flags: (bool, bool)) -> Self {
+        let mut made = Translated::default();
+        made.kept = dir.map(|dir| dir.join("translated"));
+        made.flags = flags;
+        made
+    }
+}
+
+const PAYLOAD: usize = 12;
+const AT_CACHE: usize = 400;
+const CACHE_SLOTS: usize = 65536;
+const AT_PC: usize = 256;
+const AT_STOP: usize = 280;
+
+#[cfg(unix)]
+fn private_dir(dir: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+}
+
+#[cfg(not(unix))]
+fn private_dir(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+}
+
+fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
+    match caller.get_export("memory") {
+        Some(Extern::Memory(memory)) => Ok(memory),
+        _ => Err(Error::msg("the kernel exports no memory")),
+    }
+}
+
+fn word(data: &[u8], at: usize) -> Option<u32> {
+    data.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn long(data: &[u8], at: usize) -> Option<i64> {
+    data.get(at..at + 8).map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+}
+
+fn block(data: &[u8], handle: i32) -> Option<(usize, usize)> {
+    let at = usize::try_from(handle).ok()?;
+    let len = word(data, at + 4)? as usize;
+    let base = at + PAYLOAD;
+    data.get(base..base + len)?;
+    Some((base, len))
+}
+
+fn longs(data: &[u8], base: usize, len: usize) -> Vec<i64> {
+    (0..len / 8).filter_map(|k| long(data, base + k * 8)).collect()
+}
+
+fn guest_digest(guest: &[u8], spans: &[(i64, i64)]) -> Option<String> {
+    let mut hash = Sha256::new();
+    for &(lo, hi) in spans {
+        let (lo, hi) = (usize::try_from(lo).ok()?, usize::try_from(hi).ok()?);
+        hash.update(guest.get(lo..hi)?);
+    }
+    Some(compiled::digest_hex(&hash.finalize()))
+}
+
+fn wasm_file(dir: &Path, digest: &str) -> PathBuf {
+    dir.join("wasm").join(digest)
+}
+
+fn keep_wasm(dir: &Path, digest: &str, wasm: &[u8]) {
+    let file = wasm_file(dir, digest);
+    if file.exists() {
+        return;
+    }
+    private_dir(&dir.join("wasm"));
+    let scratch = dir.join("wasm").join(format!(".{}.{digest}", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut out) = options.open(&scratch) {
+        if out.write_all(wasm).is_ok() {
+            let _ = std::fs::rename(&scratch, &file);
+            return;
+        }
+    }
+    let _ = std::fs::remove_file(&scratch);
+}
+
+fn leb(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let mut value = 0usize;
+    let mut shift = 0;
+    loop {
+        let b = *bytes.get(*at)?;
+        *at += 1;
+        value |= ((b & 127) as usize) << shift;
+        if b < 128 {
+            return Some(value);
+        }
+        shift += 7;
+        if shift > 35 {
+            return None;
+        }
+    }
+}
+
+fn put_leb(out: &mut Vec<u8>, mut value: usize) {
+    loop {
+        let b = (value & 127) as u8;
+        value >>= 7;
+        if value == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 128);
+    }
+}
+
+fn sections(wasm: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    if wasm.get(..8)? != [0, 97, 115, 109, 1, 0, 0, 0] {
+        return None;
+    }
+    let mut at = 8;
+    let mut found = Vec::new();
+    while at < wasm.len() {
+        let id = wasm[at];
+        at += 1;
+        let len = leb(wasm, &mut at)?;
+        found.push((id, wasm.get(at..at + len)?));
+        at += len;
+    }
+    Some(found)
+}
+
+fn bodies(wasm: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let (_, code) = sections(wasm)?.into_iter().find(|(id, _)| *id == 10)?;
+    let mut at = 0;
+    let count = leb(code, &mut at)?;
+    let mut found = Vec::with_capacity(count);
+    for _ in 0..count {
+        let len = leb(code, &mut at)?;
+        found.push(code.get(at..at + len)?.to_vec());
+        at += len;
+    }
+    Some(found)
+}
+
+fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
+    out.push(id);
+    put_leb(out, body.len());
+    out.extend_from_slice(body);
+}
+
+fn combine(model: &[u8], parts: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let found = sections(model)?;
+    let types = found.iter().find(|(id, _)| *id == 1)?.1;
+    let imports = found.iter().find(|(id, _)| *id == 2)?.1;
+    let mut out = vec![0, 97, 115, 109, 1, 0, 0, 0];
+    section(&mut out, 1, types);
+    section(&mut out, 2, imports);
+    let mut funcs = Vec::new();
+    put_leb(&mut funcs, parts.len());
+    funcs.extend(std::iter::repeat_n(0u8, parts.len()));
+    section(&mut out, 3, &funcs);
+    let mut exports = Vec::new();
+    put_leb(&mut exports, parts.len());
+    for k in 0..parts.len() {
+        let name = k.to_string();
+        put_leb(&mut exports, name.len());
+        exports.extend_from_slice(name.as_bytes());
+        exports.push(0);
+        put_leb(&mut exports, k + 1);
+    }
+    section(&mut out, 7, &exports);
+    let mut code = Vec::new();
+    put_leb(&mut code, parts.len());
+    for part in parts {
+        put_leb(&mut code, part.len());
+        code.extend_from_slice(part);
+    }
+    section(&mut out, 10, &code);
+    Some(out)
+}
+
+fn bundle_file(dir: &Path, shard: i64, kind: &str) -> PathBuf {
+    dir.join("index").join(format!("{shard:x}.{kind}"))
+}
+
+fn read_bundle(dir: &Path, shard: i64, kind: &str) -> Option<(String, usize, usize, Vec<Known>)> {
+    let text = std::fs::read_to_string(bundle_file(dir, shard, kind)).ok()?;
+    let mut lines = text.lines();
+    let mut head = lines.next()?.split(' ');
+    let digest = head.next()?.to_string();
+    let considered = head.next()?.parse().ok()?;
+    let base = head.next().and_then(|b| b.parse().ok()).unwrap_or(0);
+    Some((digest, considered, base, lines.filter_map(parse).collect()))
+}
+
+fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<Known>, considered: usize, base: usize, kind: &'static str) {
+    let mut parts = Vec::new();
+    let mut listed = Vec::new();
+    let mut model = None;
+    for region in known {
+        let Ok(wasm) = std::fs::read(wasm_file(&dir, &region.wasm)) else { continue };
+        let Some(found) = bodies(&wasm) else { continue };
+        let Some(body) = usize::try_from(region.k).ok().and_then(|k| found.get(k)) else { continue };
+        if model.is_none() {
+            model = Some(wasm.clone());
+        }
+        listed.push(Known { wasm: String::new(), k: parts.len() as i64, ..region });
+        parts.push(body.clone());
+    }
+    let Some(model) = model else { return };
+    let Some(combined) = combine(&model, &parts) else { return };
+    let digest = compiled::digest_hex(&combined);
+    if compiled::code::<compiled::Small>(Some(&dir), &engine, &combined).is_err() {
+        return;
+    }
+    let mut text = format!("{digest} {considered} {base}\n");
+    for region in &listed {
+        text.push_str(&line(&Known { wasm: digest.clone(), ..region.clone() }));
+    }
+    let file = bundle_file(&dir, shard, kind);
+    let scratch = dir.join("index").join(format!(".{}.{shard:x}.{kind}", std::process::id()));
+    if std::fs::write(&scratch, text).is_ok() {
+        let _ = std::fs::rename(&scratch, &file);
+    }
+}
+
+fn shard_of(pc: i64) -> i64 {
+    pc >> 16
+}
+
+fn shard_file(dir: &Path, shard: i64) -> PathBuf {
+    dir.join("index").join(format!("{shard:x}"))
+}
+
+fn parse(line: &str) -> Option<Known> {
+    let mut parts = line.split(' ');
+    let wasm = parts.next()?.to_string();
+    let k = parts.next()?.parse().ok()?;
+    let guest = parts.next()?.to_string();
+    let heads = parts.next()?.split(',').map(|h| h.parse().ok()).collect::<Option<Vec<i64>>>()?;
+    let spans = parts
+        .next()?
+        .split(',')
+        .map(|span| {
+            let (lo, hi) = span.split_once('-')?;
+            Some((lo.parse().ok()?, hi.parse().ok()?))
+        })
+        .collect::<Option<Vec<(i64, i64)>>>()?;
+    Some(Known { wasm, k, guest, heads, spans })
+}
+
+fn line(known: &Known) -> String {
+    let heads: Vec<String> = known.heads.iter().map(|h| h.to_string()).collect();
+    let spans: Vec<String> = known.spans.iter().map(|(lo, hi)| format!("{lo}-{hi}")).collect();
+    format!("{} {} {} {} {}\n", known.wasm, known.k, known.guest, heads.join(","), spans.join(","))
+}
+
+fn read_shard(dir: &Path, shard: i64) -> Vec<Known> {
+    let Ok(text) = std::fs::read_to_string(shard_file(dir, shard)) else { return Vec::new() };
+    let mut seen = HashSet::new();
+    text.lines().filter_map(parse).filter(|known| seen.insert((known.wasm.clone(), known.k, known.guest.clone()))).collect()
+}
+
+fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<Known> {
+    if !state.shards.contains_key(&shard) {
+        let read = read_shard(dir, shard);
+        for known in &read {
+            state.all_heads.extend(known.heads.iter().copied());
+        }
+        state.shards.insert(shard, read);
+    }
+    state.shards.entry(shard).or_default()
+}
+
+fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
+    let mut lines: HashMap<i64, String> = HashMap::new();
+    for known in learned {
+        let shards: HashSet<i64> = known.heads.iter().map(|&h| shard_of(h)).collect();
+        for s in shards {
+            let held = shard(state, dir, s);
+            if held.iter().any(|k| k.wasm == known.wasm && k.k == known.k && k.guest == known.guest) {
+                continue;
+            }
+            held.push(known.clone());
+            lines.entry(s).or_default().push_str(&line(known));
+        }
+        state.all_heads.extend(known.heads.iter().copied());
+    }
+    if lines.is_empty() {
+        return;
+    }
+    private_dir(&dir.join("index"));
+    for (s, text) in lines {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(shard_file(dir, s)) {
+            let _ = file.write_all(text.as_bytes());
+        }
+    }
+}
+
+fn shared(caller: &mut Caller<'_, ModuleCtx>) -> Result<(Table, Func), Error> {
+    if let Some(both) = caller.data().translated.shared {
+        return Ok(both);
+    }
+    let table = Table::new(&mut *caller, TableType::new(RefType::FUNCREF, 0, None), Ref::Func(None))?;
+    let find = Func::wrap(&mut *caller, |mut caller: Caller<'_, ModuleCtx>, pc: i64| -> i32 {
+        let state = &caller.data().translated;
+        let Some(&slot) = state.entries.get(&(state.space, pc)) else { return -1 };
+        if let Some((memory, base, len, _)) = state.cache {
+            let at = base + (((pc as u64 >> 2) as usize) & (CACHE_SLOTS - 1)) * 16;
+            if at + 16 <= base + len {
+                if let Some(cell) = memory.data_mut(&mut caller).get_mut(at..at + 16) {
+                    cell[..8].copy_from_slice(&pc.to_le_bytes());
+                    cell[8..].copy_from_slice(&(slot as i64).to_le_bytes());
+                }
+            }
+        }
+        slot as i32
+    });
+    caller.data_mut().translated.shared = Some((table, find));
+    Ok((table, find))
+}
+
+fn wipe(caller: &mut Caller<'_, ModuleCtx>) {
+    if let Some((memory, base, len, _)) = caller.data().translated.cache {
+        if let Some(area) = memory.data_mut(&mut *caller).get_mut(base..base + len) {
+            area.fill(0);
+        }
+    }
+}
+
+fn reserve(caller: &mut Caller<'_, ModuleCtx>, table: Table, count: u64) -> Result<u64, Error> {
+    let first = table.grow(&mut *caller, count, Ref::Func(None))?;
+    let state = &mut caller.data_mut().translated;
+    if state.modules.len() as u64 != first {
+        return Err(Error::msg("the table of translated code is out of step"));
+    }
+    state.modules.extend((0..count).map(|_| None));
+    Ok(first)
+}
+
+async fn link(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, module: &Module, first: u64) -> Result<u64, Error> {
+    let (table, find) = shared(caller)?;
+    let mut linker: Linker<ModuleCtx> = Linker::new(caller.engine());
+    linker.define(&mut *caller, "env", "memory", memory)?;
+    linker.define(&mut *caller, "env", "code", table)?;
+    linker.define(&mut *caller, "env", "find", find)?;
+    let instance = linker.instantiate_async(&mut *caller, module).await?;
+    let count = module.exports().count() as u64;
+    for k in 0..count {
+        let slot = first + k;
+        if caller.data().translated.dropped.contains(&slot) || slot >= caller.data().translated.modules.len() as u64 {
+            continue;
+        }
+        let run = instance.get_typed_func::<(i32, i64, i32, i64, i64), i64>(&mut *caller, &k.to_string())?;
+        table.set(&mut *caller, slot, Ref::Func(Some(*run.func())))?;
+        caller.data_mut().translated.modules[slot as usize] = Some(run);
+    }
+    Ok(count)
+}
+
+async fn settle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory) -> Result<(), Error> {
+    if caller.data().translated.waiting.is_empty() {
+        return Ok(());
+    }
+    let mut ready = Vec::new();
+    let mut still = Vec::new();
+    for waiting in std::mem::take(&mut caller.data_mut().translated.waiting) {
+        match waiting.made.try_recv() {
+            Ok(made) => ready.push((waiting, made)),
+            Err(TryRecvError::Empty) => still.push(waiting),
+            Err(TryRecvError::Disconnected) => {}
+        }
+    }
+    caller.data_mut().translated.waiting = still;
+    for (waiting, made) in ready {
+        let Ok(module) = made else { continue };
+        let count = link(caller, memory, &module, waiting.first).await?;
+        let state = &mut caller.data_mut().translated;
+        for known in &waiting.learned {
+            let slot = waiting.first + known.k as u64;
+            if (0..count as i64).contains(&known.k) && !state.dropped.contains(&slot) {
+                for &head in &known.heads {
+                    state.enter(waiting.space, head, slot, &known.spans);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known>, usize, &'static str)> {
+    if known.len() >= main + (main / 8).max(8) {
+        Some((known.to_vec(), 0, "bundle"))
+    } else if known.len() > covered {
+        Some((known[main.min(known.len())..].to_vec(), main, "extra"))
+    } else {
+        None
+    }
+}
+
+pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
+    let index = dir.join("index");
+    let lock = index.join(".bundling");
+    let fresh = std::fs::metadata(&lock).and_then(|m| m.modified()).map(|t| t.elapsed().map(|e| e.as_secs() < 600).unwrap_or(true)).unwrap_or(false);
+    if fresh {
+        return;
+    }
+    let _ = std::fs::remove_file(&lock);
+    if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
+        return;
+    }
+    let shards: Vec<i64> = std::fs::read_dir(&index)
+        .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str().and_then(|n| i64::from_str_radix(n, 16).ok())).collect())
+        .unwrap_or_default();
+    for sh in shards {
+        let known = read_shard(dir, sh);
+        let main = read_bundle(dir, sh, "bundle").map(|(_, seen, _, _)| seen).unwrap_or(0);
+        let covered = read_bundle(dir, sh, "extra").filter(|(_, seen, base, _)| *base == main && *seen > main).map(|(_, seen, _, _)| seen).unwrap_or(main);
+        if let Some((regions, base, kind)) = bundle_job(&known, main, covered) {
+            build_bundle(dir.to_path_buf(), engine.clone(), sh, regions, known.len(), base, kind);
+        }
+    }
+    let _ = std::fs::remove_file(&lock);
+}
+
+async fn load_bundle(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, digest: &str, regions: Vec<Known>) -> Result<Vec<(u64, Known)>, Error> {
+    let Some(module) = compiled::kept_mapped(dir, caller.engine(), digest) else { return Ok(Vec::new()) };
+    let count = module.exports().count() as u64;
+    let (table, _) = shared(caller)?;
+    let first = reserve(caller, table, count)?;
+    link(caller, memory, &module, first).await?;
+    probe(6);
+    Ok(regions.into_iter().filter(|r| r.k >= 0 && (r.k as u64) < count).map(|r| (first + r.k as u64, r)).collect())
+}
+
+async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path, sh: i64, guest: (usize, usize)) -> Result<(), Error> {
+    let space = caller.data().translated.space;
+    if !caller.data_mut().translated.bundled_in.insert((space, sh)) {
+        return Ok(());
+    }
+    if !caller.data().translated.bundles.contains_key(&sh) {
+        let mut loaded = Vec::new();
+        let mut main = 0;
+        if let Some((digest, seen, _, regions)) = read_bundle(dir, sh, "bundle") {
+            main = seen;
+            loaded.extend(load_bundle(caller, memory, dir, &digest, regions).await?);
+        }
+        let mut covered = main;
+        if let Some((digest, seen, base, regions)) = read_bundle(dir, sh, "extra") {
+            if base == main && seen > main {
+                covered = seen;
+                loaded.extend(load_bundle(caller, memory, dir, &digest, regions).await?);
+            }
+        }
+        let known = shard(&mut caller.data_mut().translated, dir, sh).clone();
+        if bundle_job(&known, main, covered).is_some() {
+            probe(7);
+            caller.data_mut().translated.wants_bundles = true;
+        }
+        caller.data_mut().translated.bundles.insert(sh, Some(loaded));
+    }
+    let regions = caller.data().translated.bundles.get(&sh).cloned().flatten().unwrap_or_default();
+    for (slot, region) in regions {
+        let matches = {
+            let data = memory.data(&caller);
+            let (base, len) = guest;
+            data.get(base..base + len).and_then(|bytes| guest_digest(bytes, &region.spans)) == Some(region.guest.clone())
+        };
+        if matches {
+            probe(5);
+            let state = &mut caller.data_mut().translated;
+            for &head in &region.heads {
+                if !state.entries.contains_key(&(space, head)) {
+                    state.enter(space, head, slot, &region.spans);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, guest: (usize, usize)) -> Result<bool, Error> {
+    let space = caller.data().translated.space;
+    let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
+    bundled(caller, memory, &dir, shard_of(pc), guest).await?;
+    if caller.data().translated.entries.contains_key(&(space, pc)) {
+        return Ok(true);
+    }
+    if !caller.data_mut().translated.tried.insert((space, pc)) {
+        return Ok(false);
+    }
+    probe(0);
+    shard(&mut caller.data_mut().translated, &dir, shard_of(pc));
+    if !caller.data().translated.all_heads.contains(&pc) {
+        probe(1);
+        return Ok(false);
+    }
+    let candidates: Vec<Known> = shard(&mut caller.data_mut().translated, &dir, shard_of(pc)).iter().filter(|known| known.heads.contains(&pc)).cloned().collect();
+    if candidates.is_empty() {
+        probe(1);
+    }
+    for known in candidates {
+        let matches = {
+            let data = memory.data(&caller);
+            let (base, len) = guest;
+            data.get(base..base + len).and_then(|bytes| guest_digest(bytes, &known.spans)) == Some(known.guest.clone())
+        };
+        if !matches {
+            probe(2);
+            continue;
+        }
+        let Some(module) = compiled::kept_small(&dir, caller.engine(), &known.wasm) else {
+            probe(3);
+            continue;
+        };
+        let count = module.0.exports().count() as u64;
+        if known.k < 0 || known.k as u64 >= count {
+            continue;
+        }
+        let (table, _) = shared(caller)?;
+        let first = reserve(caller, table, count)?;
+        link(caller, memory, &module.0, first).await?;
+        let state = &mut caller.data_mut().translated;
+        for &head in &known.heads {
+            state.enter(space, head, first + known.k as u64, &known.spans);
+        }
+        probe(4);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error> {
+    linker.func_wrap_async(
+        "nautra_kernel",
+        "load",
+        |mut caller: Caller<'_, ModuleCtx>, (space, mem, code, heads, spans): (i64, i32, i32, i32, i32)| {
+            Box::new(async move {
+                probe(15);
+                let memory = memory(&mut caller)?;
+                let (wasm, starts, learned) = {
+                    let data = memory.data(&caller);
+                    let Some((base, len)) = block(data, code) else { return Ok(-1i64) };
+                    let Some((hbase, hlen)) = block(data, heads) else { return Ok(-1i64) };
+                    let Some((sbase, slen)) = block(data, spans) else { return Ok(-1i64) };
+                    let Some((gbase, glen)) = block(data, mem) else { return Ok(-1i64) };
+                    let wasm = data[base..base + len].to_vec();
+                    let pairs = longs(data, hbase, hlen);
+                    let starts: Vec<(i64, i64)> = pairs.chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])).collect();
+                    let triples = longs(data, sbase, slen);
+                    let digest = compiled::digest_hex(&wasm);
+                    let guest = &data[gbase..gbase + glen];
+                    let mut learned = Vec::new();
+                    for &(pc, _) in &starts {
+                        probe(8);
+                        if caller.data().translated.entries.contains_key(&(space, pc)) {
+                            probe(9);
+                        }
+                    }
+                    let ks: HashSet<i64> = starts.iter().map(|&(_, k)| k).collect();
+                    for k in ks {
+                        let spans: Vec<(i64, i64)> = triples.chunks(3).filter(|c| c.len() == 3 && c[0] == k).map(|c| (c[1], c[2])).collect();
+                        let heads: Vec<i64> = starts.iter().filter(|&&(_, kk)| kk == k).map(|&(pc, _)| pc).collect();
+                        if let Some(guest) = guest_digest(guest, &spans) {
+                            learned.push(Known { wasm: digest.clone(), k, guest, heads, spans });
+                        }
+                    }
+                    (wasm, starts, learned)
+                };
+                let count = starts.iter().map(|&(_, k)| k + 1).max().unwrap_or(0).max(0) as u64;
+                caller.data_mut().translated.space = space;
+                let (table, _) = shared(&mut caller)?;
+                let first = reserve(&mut caller, table, count)?;
+                let kept = caller.data().translated.kept.clone();
+                let engine = caller.engine().clone();
+                let (sent, made) = std::sync::mpsc::channel();
+                let digest = compiled::digest_hex(&wasm);
+                let job: Job = Box::new(move || {
+                    if let Some(dir) = &kept {
+                        private_dir(dir);
+                        keep_wasm(dir, &digest, &wasm);
+                    }
+                    let begun = std::time::Instant::now();
+                    let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
+                    probe(12);
+                    PROBE[13].fetch_add(wasm.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                    PROBE[14].fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                    let _ = sent.send(made);
+                });
+                caller.data_mut().translated.pool.submit(true, job);
+                if let Some(dir) = caller.data().translated.kept.clone() {
+                    remember(&mut caller.data_mut().translated, &dir, &learned);
+                }
+                caller.data_mut().translated.waiting.push(Waiting { space, first, count, learned, made });
+                settle(&mut caller, memory).await?;
+                Ok(first as i64)
+            })
+        },
+    )?;
+    linker.func_wrap_async("nautra_kernel", "enter", |mut caller: Caller<'_, ModuleCtx>, (space, mem, regs, cache, budget): (i64, i32, i32, i32, i64)| {
+        Box::new(async move {
+            let memory = memory(&mut caller)?;
+            caller.data_mut().translated.space = space;
+            let area = block(memory.data(&caller), cache).filter(|&(_, len)| len >= CACHE_SLOTS * 16);
+            let had = caller.data().translated.cache;
+            match area {
+                Some((base, len)) if base <= i32::MAX as usize => {
+                    let same = had.is_some_and(|(_, b, l, s)| b == base && l == len && s == space);
+                    caller.data_mut().translated.cache = Some((memory, base, len, space));
+                    if !same {
+                        wipe(&mut caller);
+                    }
+                }
+                _ => caller.data_mut().translated.cache = None,
+            }
+            settle(&mut caller, memory).await?;
+            let (mbase, msize, rbase) = {
+                let data = memory.data(&caller);
+                let (Some((mbase, msize)), Some((rbase, rlen))) = (block(data, mem), block(data, regs)) else { return Ok(0i64) };
+                if rlen < 1024 || mbase > i32::MAX as usize || rbase > i32::MAX as usize {
+                    return Ok(0);
+                }
+                (mbase, msize, rbase)
+            };
+            let at = caller.data().translated.cache.map(|(_, base, _, _)| base as u32).unwrap_or(0);
+            if let Some(cell) = memory.data_mut(&mut caller).get_mut(rbase + AT_CACHE..rbase + AT_CACHE + 4) {
+                cell.copy_from_slice(&at.to_le_bytes());
+            }
+            let mut done = 0i64;
+            while done < budget {
+                let (pc, stop) = {
+                    let data = memory.data(&caller);
+                    (long(data, rbase + AT_PC).unwrap_or(0), long(data, rbase + AT_STOP).unwrap_or(1))
+                };
+                if stop != 0 {
+                    break;
+                }
+                let found = {
+                    let state = &caller.data().translated;
+                    state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone())
+                };
+                probe(11);
+                let run = match found {
+                    Some(run) => run,
+                    None => {
+                        if !recall(&mut caller, memory, pc, (mbase, msize)).await? {
+                            break;
+                        }
+                        let state = &caller.data().translated;
+                        let Some(run) = state.entries.get(&(space, pc)).and_then(|&slot| state.modules[slot as usize].clone()) else { break };
+                        run
+                    }
+                };
+                let total = run.call_async(&mut caller, (mbase as i32, msize as i64, rbase as i32, budget, done)).await?;
+                if total <= done {
+                    probe(10);
+                    break;
+                }
+                done = total;
+            }
+            Ok(done)
+        })
+    })?;
+    linker.func_wrap_async("nautra_kernel", "ready", |mut caller: Caller<'_, ModuleCtx>, (id,): (i64,)| {
+        Box::new(async move {
+            let memory = memory(&mut caller)?;
+            settle(&mut caller, memory).await?;
+            let state = &caller.data().translated;
+            let Some(slot) = usize::try_from(id).ok().filter(|&slot| slot < state.modules.len()) else { return Ok(-1i64) };
+            if state.modules[slot].is_some() || state.dropped.contains(&(slot as u64)) {
+                return Ok(1);
+            }
+            let waits = state.waiting.iter().any(|w| w.first <= slot as u64 && (slot as u64) < w.first + w.count);
+            Ok(if waits { 0 } else { -1 })
+        })
+    })?;
+    linker.func_wrap("nautra_kernel", "clear", |mut caller: Caller<'_, ModuleCtx>, space: i64, lo: i64, hi: i64| -> i64 {
+        let gone = caller.data_mut().translated.clear(space, lo, hi);
+        if gone > 0 {
+            wipe(&mut caller);
+        }
+        gone
+    })?;
+    linker.func_wrap("nautra_kernel", "drop", |mut caller: Caller<'_, ModuleCtx>, id: i64| -> i64 {
+        let table = caller.data().translated.shared.map(|(table, _)| table);
+        let found = usize::try_from(id).ok().filter(|&id| id < caller.data().translated.modules.len());
+        let Some(slot) = found else { return -1 };
+        if let Some(table) = table {
+            let _ = table.set(&mut caller, slot as u64, Ref::Func(None));
+        }
+        let state = &mut caller.data_mut().translated;
+        state.modules[slot] = None;
+        state.dropped.insert(slot as u64);
+        for key in state.heads.remove(&(slot as u64)).unwrap_or_default() {
+            if state.entries.get(&key) == Some(&(slot as u64)) {
+                state.entries.remove(&key);
+            }
+        }
+        state.tried.clear();
+        wipe(&mut caller);
+        0
+    })?;
+    Ok(())
+}

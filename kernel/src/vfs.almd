@@ -275,6 +275,14 @@ fn change(t: Tree, path: String, f: (Node) -> Node) -> Tree = match map.get(t.no
   none => t,
 }
 
+fn kind_at(t: Tree, path: String) -> Int = match resolve(t, "/", path, true) {
+  ok(real) => match node(t, real) {
+    some(n) => n.kind,
+    none => 0,
+  },
+  err(_) => 0,
+}
+
 fn resolve(t: Tree, cwd: String, path: String, follow: Bool) -> Result[String, Int] = {
   let start = if string.starts_with(path, "/") then "/" else cwd
   walk(t, start, string.split(path, "/") |> list.filter((p) => p != "" and p != "."), follow, 0)

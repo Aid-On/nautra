@@ -262,31 +262,53 @@ local effect fn locate_linux(line: grants.RunLine, runner: linux.Runner) -> (Str
     guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
     (text, linux.Launch { args: line.args, env: [], user: "", workdir: "" })
   } else {
-    let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
-    let store_dir = store.open()!
-    let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
-    let kept = match found {
-      some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
-      none => none,
-    }
-    let stored = match kept {
-      some(d) => d,
-      none => {
-        guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
-        guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
-        pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
-      },
-    }
-    let manifest = store.read_manifest(store_dir, stored.digest)!
-    let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
-    (linux.disk(store_dir, stored.digest, manifest, runner, reference.key(r), line.quiet)!, launch)
+    let (store_dir, digest, manifest, launch, key) = linux_image(line)!
+    (linux.disk(store_dir, digest, manifest, runner, key, line.quiet)!, launch)
   }
+}
+
+local effect fn linux_image(line: grants.RunLine) -> (String, String, oci.Manifest, linux.Launch, String) = {
+  let text = line.image
+  let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
+  let store_dir = store.open()!
+  let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
+  let kept = match found {
+    some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
+    none => none,
+  }
+  let stored = match kept {
+    some(d) => d,
+    none => {
+      guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
+      guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
+      pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
+    },
+  }
+  let manifest = store.read_manifest(store_dir, stored.digest)!
+  let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
+  (store_dir, stored.digest, manifest, launch, reference.key(r))
 }
 
 // A run of a Linux image (ADR-0010). Its secrets and credentials are bound
 // as any run's, before anything is fetched for it.
 local effect fn prepare_linux(line: grants.RunLine) -> Value = {
   grants.fits_linux(line)!
+  match kernel_linux(line)! {
+    some(request) => request,
+    none => helper_linux(line)!,
+  }
+}
+
+local effect fn kernel_linux(line: grants.RunLine) -> Option[Value] =
+  if is_file_word(line.image)! or not linux.kernel_grants(line.grants)! then none else {
+    let (store_dir, _, manifest, launch, _) = linux_image(line)!
+    if not linux.kernel_starts(launch) then none else {
+      let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, [])!
+      some(value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants)!)!, value.object([("compiled", value.string(store.compiled_dir()!))])))
+    }
+  }
+
+local effect fn helper_linux(line: grants.RunLine) -> Value = {
   let (secrets, auths) = credentials(line, true)!
   let runner = linux.runner(line.quiet)!
   let (disk, launch) = locate_linux(line, runner)!
@@ -1844,6 +1866,10 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
+    "__bundle" => {
+      let _ = engine.nt_bundle(said |> list.join("\n"))
+      0
+    },
     "__linux" => {
       nautra_linux.serve()!
       0

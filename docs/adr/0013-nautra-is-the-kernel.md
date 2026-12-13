@@ -135,3 +135,36 @@ pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
 - A language whose runtime writes code is translated twice, by its own JIT
   and by nautra's. Until step 5 such a program runs on the interpreter, far
   slower than it should.
+
+## 8. Where it stands (2026-12-13)
+
+Steps 1 to 3 are done, and `--linux` runs an image on nautra's kernel when
+the run needs nothing it lacks: no mount, network, secret, published port,
+`--warm`, other user or working directory. Any other run, and any run with
+`NAUTRA_LINUX_RUNNER=helper`, stays on ADR-0010's path. The kernel is built to
+Wasm from `kernel/` and carried in the binary; CI refuses a binary whose
+kernel is not the one its source builds. An image's layers are unpacked once
+and kept by their digests.
+
+Measured on a GCE n2-standard-8 (x86-64), `nautra run --linux
+python:3.13-alpine …` from start to end against go-linux v0.1.1 called as a
+library, the faster of its JIT on and off, in ms: the median of 5 later runs,
+and of 3 first runs, each after the kept code and the compiled kernel were
+removed.
+
+| Work | nautra, later runs | nautra, first run | go-linux |
+| --- | --- | --- | --- |
+| `echo x` | 156 | 744 | 171 |
+| `python3 -c pass` | 729 | 4960 | 1105 |
+| JSON round trips | 4025 | 11398 | 8077 |
+| a loop of 1,000,000 | 5540 | 10006 | 19701 |
+| SHA-256 of 64 MB | 10387 | 11504 | 40495 |
+
+A later run finds the translated code kept from the runs before it. The
+first run has none, and loses three of the five: its interpreter takes about
+270 ns an instruction, and building, loading and compiling the translation
+of the code it finds hot costs more than the work itself. Two pieces of work
+close that gap, and neither is done: an interpreter several times faster,
+which needs Almide's Wasm to pass a `mut` buffer without reference counting
+and to inline small functions (almide/almide#5292), and a first tier of
+translation that is cheap to build and to compile.
