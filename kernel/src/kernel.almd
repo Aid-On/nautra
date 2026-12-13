@@ -66,6 +66,8 @@ fn pipe_room() -> Int = 65536
 fn tcp_kind() -> Int = 10
 fn udp_kind() -> Int = 11
 fn pair_kind() -> Int = 12
+fn event_kind() -> Int = 13
+fn epoll_kind() -> Int = 14
 fn partner(id: Int) -> Int = if int.band(id, 1) == 0 then id + 1 else id - 1
 
 fn cloexec() -> Int = 524288
@@ -611,7 +613,11 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
   215 => (0, p),
   216 => remap(m, p, a0, a1, a2, a3),
   73 => poll(m, p, a0, a1, a2),
-  20 => (errno(38), p),
+  19 => made_event(p, a0, a1),
+  20 => made_epoll(p, a0),
+  21 => epoll_ctl(m, p, a0, a1, a2, a3),
+  22 => epoll_wait(m, p, a0, a1, a2, a3)!,
+  441 => (errno(38), p),
   158 => {
     let groups = groups_of(p.tree, p.uid, p.gid)
     if a0 == 0 then (list.len(groups), p)
@@ -979,6 +985,7 @@ effect fn read_into(mut m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (In
       if give(m, buf, random.bytes(count)) then (count, p) else (errno(14), p)
     }
     else if o.kind == pipe_in() or o.kind == pair_kind() then pipe_read(m, p, o, buf, count)
+    else if o.kind == event_kind() then event_read(m, p, o, buf, count)
     else if o.kind == tcp_kind() then tcp_read(m, p, o, buf, count, int.band(o.flags, 2048) == 0)
     else if o.kind == udp_kind() then udp_read(m, p, o, buf, count, 0, 0)
     else if o.kind == dir_kind() then (errno(21), p)
@@ -1000,7 +1007,16 @@ effect fn write_from(m: Bytes, p: Proc, fd: Int, buf: Int, count: Int) -> (Int, 
   some(o) => match take(m, buf, count) {
     none => (errno(14), p),
     some(b) => {
-      if o.kind == stdout_kind() then {
+      if o.kind == event_kind() then {
+        if count < 8 then (errno(22), p)
+        else {
+          let had = bytes.get_i64_le(map.get(p.pipes, o.at) ?? bytes.zeros(8), 0) ?? 0
+          var c = bytes.zeros(8)
+          bytes.put_i64_le(c, 0, had + (bytes.get_i64_le(b, 0) ?? 0))
+          (8, { ...p, pipes: map.set(p.pipes, o.at, c) })
+        }
+      }
+      else if o.kind == stdout_kind() then {
         match io.stdout() {
           ok(h) => io.write(h, b) ?? (),
           err(_) => (),
@@ -1185,8 +1201,107 @@ fn readiness(p: Proc, fd: Int, events: Int) -> Int = match map.get(p.files, fd) 
     else if o.kind == stdout_kind() or o.kind == stderr_kind() then wants_out
     else if o.kind == tcp_kind() then (if o.at < 0 then wants_out else int.band(net.ready(o.at), int.bor(int.bor(wants_in, wants_out), 24)))
     else if o.kind == udp_kind() then (if bytes.len(map.get(p.pipes, o.at) ?? bytes.new()) > 0 then int.bor(wants_in, wants_out) else wants_out)
+    else if o.kind == event_kind() then (if (bytes.get_i64_le(map.get(p.pipes, o.at) ?? bytes.zeros(8), 0) ?? 0) != 0 then int.bor(wants_in, wants_out) else wants_out)
+    else if o.kind == epoll_kind() then (if list.len(epoll_ready(p, o.at)) > 0 then wants_in else 0)
     else int.bor(wants_in, wants_out)
   },
+}
+
+fn made_event(p: Proc, initial: Int, flags: Int) -> (Int, Proc) = {
+  let fd = free_fd(p, 0)
+  let id = p.next_pipe
+  var c = bytes.zeros(8)
+  bytes.put_i64_le(c, 0, initial)
+  (fd, set_fd({ ...p, pipes: map.set(p.pipes, id, c), next_pipe: id + 1 }, fd, { path: "anon_inode:[eventfd]", at: id, kind: event_kind(), flags: int.bor(2, int.band(flags, int.bor(2048, cloexec()))) + int.band(flags, 1) * 4096 }))
+}
+
+fn event_read(mut m: Bytes, p: Proc, o: Open, buf: Int, count: Int) -> (Int, Proc) = {
+  let had = bytes.get_i64_le(map.get(p.pipes, o.at) ?? bytes.zeros(8), 0) ?? 0
+  let semaphore = int.band(o.flags, 4096) != 0
+  if count < 8 then (errno(22), p)
+  else if had == 0 then (if int.band(o.flags, 2048) != 0 then errno(11) else blocked(), p)
+  else {
+    var out = bytes.zeros(8)
+    bytes.put_i64_le(out, 0, if semaphore then 1 else had)
+    var left = bytes.zeros(8)
+    bytes.put_i64_le(left, 0, if semaphore then had - 1 else 0)
+    if give(m, buf, out) then (8, { ...p, pipes: map.set(p.pipes, o.at, left) }) else (errno(14), p)
+  }
+}
+
+fn made_epoll(p: Proc, flags: Int) -> (Int, Proc) = {
+  let fd = free_fd(p, 0)
+  let id = p.next_pipe
+  (fd, set_fd({ ...p, pipes: map.set(p.pipes, id, bytes.new()), next_pipe: id + 1 }, fd, { path: "anon_inode:[eventpoll]", at: id, kind: epoll_kind(), flags: int.bor(2, int.band(flags, cloexec())) }))
+}
+
+fn epoll_entries(p: Proc, id: Int) -> List[(Int, Int, Int)] = {
+  let raw = map.get(p.pipes, id) ?? bytes.new()
+  list.range(0, bytes.len(raw) / 16) |> list.map((k) => (bits_signed32(bytes.get_u32_le(raw, k * 16) ?? 0), bytes.get_u32_le(raw, k * 16 + 4) ?? 0, bytes.get_i64_le(raw, k * 16 + 8) ?? 0))
+}
+
+fn epoll_stored(p: Proc, id: Int, entries: List[(Int, Int, Int)]) -> Proc = {
+  var raw = bytes.zeros(list.len(entries) * 16)
+  for (k, (fd, events, data)) in list.enumerate(entries) {
+    bytes.put_u32_le(raw, k * 16, int.band(fd, 4294967295))
+    bytes.put_u32_le(raw, k * 16 + 4, events)
+    bytes.put_i64_le(raw, k * 16 + 8, data)
+  }
+  { ...p, pipes: map.set(p.pipes, id, raw) }
+}
+
+fn epoll_ready(p: Proc, id: Int) -> List[(Int, Int)] =
+  epoll_entries(p, id) |> list.filter_map(((fd, events, data)) => {
+    let r = int.band(readiness(p, fd, events), int.bor(events, 24))
+    if r != 0 then some((r, data)) else none
+  })
+
+fn epoll_ctl(m: Bytes, p: Proc, epfd: Int, op: Int, fd: Int, at: Int) -> (Int, Proc) = match map.get(p.files, epfd) {
+  none => (errno(9), p),
+  some(e) => if e.kind != epoll_kind() then (errno(22), p)
+    else if not map.contains(p.files, fd) or fd == epfd then (errno(9), p)
+    else {
+      let entries = epoll_entries(p, e.at)
+      let has = list.any(entries, ((f, _, _)) => f == fd)
+      let others = entries |> list.filter(((f, _, _)) => f != fd)
+      if op == 2 then (if has then (0, epoll_stored(p, e.at, others)) else (errno(2), p))
+      else match take(m, at, 16) {
+        none => (errno(14), p),
+        some(b) => {
+          let wanted = (fd, bytes.get_u32_le(b, 0) ?? 0, bytes.get_i64_le(b, 8) ?? 0)
+          if op == 1 then (if has then (errno(17), p) else (0, epoll_stored(p, e.at, entries + [wanted])))
+          else if op == 3 then (if has then (0, epoll_stored(p, e.at, others + [wanted])) else (errno(2), p))
+          else (errno(22), p)
+        },
+      }
+    },
+}
+
+effect fn epoll_wait(mut m: Bytes, p: Proc, epfd: Int, at: Int, most: Int, timeout: Int) -> (Int, Proc) = match map.get(p.files, epfd) {
+  none => (errno(9), p),
+  some(e) => if e.kind != epoll_kind() or most <= 0 then (errno(22), p)
+    else {
+      let first = epoll_ready(p, e.at)
+      let sockets = epoll_entries(p, e.at) |> list.any(((fd, _, _)) => is_tcp(p, fd))
+      let found = if list.len(first) == 0 and timeout != 0 and sockets then {
+        let _ = net.wait(if timeout < 0 then -1 else timeout)
+        epoll_ready(p, e.at)
+      } else first
+      if list.len(found) == 0 and timeout < 0 then (blocked(), p)
+      else if list.len(found) == 0 and timeout > 0 and not sockets then {
+        env.sleep_ms(int.min(timeout, 50))
+        (0, p)
+      }
+      else {
+        let shown = list.take(found, most)
+        var out = bytes.zeros(list.len(shown) * 16)
+        for (k, (r, data)) in list.enumerate(shown) {
+          bytes.put_u32_le(out, k * 16, r)
+          bytes.put_i64_le(out, k * 16 + 8, data)
+        }
+        if give(m, at, out) then (list.len(shown), p) else (errno(14), p)
+      }
+    },
 }
 
 fn poll(mut m: Bytes, p: Proc, at: Int, n: Int, timeout: Int) -> (Int, Proc) =
