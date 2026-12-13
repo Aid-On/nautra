@@ -119,22 +119,19 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             }
         };
         job();
-        let idle = lock.lock().is_ok_and(|queue| queue.urgent.is_empty() && queue.later.is_empty());
-        if idle {
-            give_back();
-        }
+        give_back();
     }
 }
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn give_back() {
+pub(super) fn give_back() {
     unsafe {
         libc::malloc_trim(0);
     }
 }
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn give_back() {}
+pub(super) fn give_back() {}
 
 #[derive(Default)]
 struct Space {

@@ -54,20 +54,42 @@ impl Code for Module {
 
 pub(super) struct Small(pub(super) Module);
 
+#[cfg(target_os = "linux")]
+fn thinned(module: Module) -> Small {
+    let range = module.image_range();
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(65536);
+    let (first, last) = ((range.start as usize).next_multiple_of(page), range.end as usize / page * page);
+    let empty = |at: usize| unsafe { std::slice::from_raw_parts(at as *const u64, page / 8) }.iter().all(|&word| word == 0);
+    let mut at = first;
+    while at < last {
+        let from = at;
+        while at < last && empty(at) {
+            at += page;
+        }
+        if at > from {
+            unsafe { libc::madvise(from as *mut libc::c_void, at - from, libc::MADV_DONTNEED) };
+        }
+        at += page;
+    }
+    Small(module)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thinned(module: Module) -> Small {
+    Small(module)
+}
+
 impl Code for Small {
     const KIND: &'static str = "module";
     fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
-        Module::from_binary(engine, bytes).map(Small)
+        Module::from_binary(engine, bytes).map(thinned)
     }
     fn serialize(&self) -> wasmtime::Result<Vec<u8>> {
         self.0.serialize()
     }
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
-        if cfg!(target_arch = "aarch64") {
-            return unsafe { Module::deserialize_file(engine, file) }.map(Small);
-        }
         let bytes = fs::read(file)?;
-        unsafe { Module::deserialize(engine, bytes) }.map(Small)
+        unsafe { Module::deserialize(engine, bytes) }.map(thinned)
     }
 }
 

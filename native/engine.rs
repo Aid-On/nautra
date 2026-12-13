@@ -905,6 +905,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         if module.imports().any(|import| import.module() == "nautra_kernel") {
             huge_pages(&instance, &mut store);
+            translated::give_back();
         }
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
