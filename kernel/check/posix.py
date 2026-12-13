@@ -495,6 +495,25 @@ def ports_by_address():
 
 
 @check
+def integers_are_thirty_two_bits():
+    import platform
+    arm = platform.machine() == "aarch64"
+    libc = ctypes.CDLL(None, use_errno=True)
+
+    def call(names, *given):
+        ctypes.set_errno(0)
+        said = libc.syscall(ctypes.c_long(names[0] if arm else names[1]), *[ctypes.c_ulong(x) if isinstance(x, int) else ctypes.c_char_p(x) for x in given])
+        return said if said != -1 else errno.errorcode[ctypes.get_errno()]
+
+    here, junk = 4294967196, 0x1234567800000000
+    fd = call((56, 257), here, b"made", junk | os.O_CREAT | os.O_RDWR, 0o600)
+    return (call((34, 258), here, b"d", 0o700), os.path.isdir("d"), fd == junk, os.path.exists("made"), call((48, 269), junk | here, b"made", 0),
+            call((38, 264), here, b"made", here, b"moved"), os.path.exists("moved"), call((54, 260), here, b"moved", 4294967295, 4294967295, 0), os.stat("moved").st_uid,
+            call((129, 62), junk | os.getpid(), junk), call((147, 117), 4294967295, 4294967295, 4294967295), os.getresuid() == (0, 0, 0),
+            call((62, 8), junk | fd, 0, junk | 2), call((57, 3), junk | fd), call((57, 3), junk | fd), call((260, 61), 4294967295, 0, 0, 0))
+
+
+@check
 def a_descriptor_is_passed():
     a, b = socket.socketpair()
     pathlib.Path("passed").write_text("through")

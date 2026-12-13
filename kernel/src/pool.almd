@@ -34,7 +34,7 @@ fn hole(blocks: List[Block], size: Int) -> Int = {
 }
 
 fn unspared() -> List[Block] = {
-  let ats = SPARE |> list.map(at_of)
+  let ats = list.range(0, list.len(SPARE)) |> list.map((k) => at_of(list.get(SPARE, k) ?? bytes.new()))
   BLOCKS |> list.filter((b) => not list.contains(ats, b.at))
 }
 
