@@ -832,8 +832,10 @@ fn by_element(mut regs: Bytes, i: Int, flags: Int) -> Int = {
     else if opcode == 14 then {
       var out = bytes.zeros(16)
       for k in list.range(0, lanes(4, q)) {
-        let total = list.range(0, 4) |> list.fold(lane(regs, d, 4, k), (acc, j) =>
-          int.wrap_add(acc, int.wrap_mul(neon.value(lane(regs, n, 1, k * 4 + j), 1, u), neon.value(lane(regs, mm, 1, index * 4 + j), 1, u))))
+        var total = lane(regs, d, 4, k)
+        for j in 0..<4 {
+          total = int.wrap_add(total, int.wrap_mul(neon.value(lane(regs, n, 1, k * 4 + j), 1, u), neon.value(lane(regs, mm, 1, index * 4 + j), 1, u)))
+        }
         put_lane(out, 4, k, total)
       }
       set_vec(regs, d, out, q)

@@ -1,0 +1,51 @@
+import self.cpu
+import io
+
+effect fn tried(mut m: Bytes, word: Int) -> Int = {
+  cpu.set_pc(m, 8192)
+  for k in 0..<31 {
+    cpu.set_x(m, k, 65536 + k * 256)
+  }
+  bytes.put_u32_le(m, 8192, word)
+  let begin = datetime.monotonic_ns()
+  cpu.advance(m)
+  let took = datetime.monotonic_ns() - begin
+  cpu.resume(m)
+  took
+}
+
+effect fn quickest(mut m: Bytes, word: Int) -> Int = {
+  var best = tried(m, word)!
+  for _ in 0..<3 {
+    if best > 1000000 then {
+      best = int.min(best, tried(m, word)!)
+    }
+  }
+  best
+}
+
+effect fn main() -> Unit = {
+  var m = bytes.zeros(134217728)
+  var seen: Map[Int, Bool] = map.new()
+  var slow = 0
+  var going = true
+  while going {
+    match io.read_line() {
+      none => {
+        going = false
+      },
+      some(line) => {
+        let word = int.parse(list.first(string.split(line, " ")) ?? "") ?? -1
+        if word >= 0 and not map.contains(seen, word) then {
+          seen[word] = true
+          let took = quickest(m, word)!
+          if took > 1000000 then {
+            slow = slow + 1
+            if slow <= 60 then println("${int.to_hex(word)} took ${took / 1000} us")
+          }
+        }
+      },
+    }
+  }
+  println("${map.len(seen)} instruction words, ${slow} copied the memory they work in")
+}

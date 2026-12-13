@@ -728,21 +728,29 @@ fn poll(mut m: Bytes, at: Int, n: Int, timeout: Int, mask: Int) -> Int =
     }
   }
 
+fn moved_on(mut m: Bytes, at: Int, by: Int) -> Unit = {
+  let was = user.long(m, at)
+  bytes.put_i64_le(m, at, was + by)
+}
+
+fn asked(m: Bytes, a: Int, fd: Int) -> Bool = a != 0 and int.band(bits.byte(m, a + fd / 8), int.bshl(1, fd % 8)) != 0
+
+fn unfit(m: Bytes, a: Int, size: Int) -> Bool = a != 0 and not user.fits(m, a, size)
+
 fn select(mut m: Bytes, n: Int, r_at: Int, w_at: Int, e_at: Int, timeout: Int, sig_at: Int) -> Int = {
   let size = (n + 63) / 64 * 8
   if n < 0 or n > 1048576 then -22
-  else if list.any([r_at, w_at, e_at], (a) => a != 0 and not user.fits(m, a, size)) then -14
+  else if unfit(m, r_at, size) or unfit(m, w_at, size) or unfit(m, e_at, size) then -14
   else {
     if sig_at != 0 then swapped_mask(m, user.long(m, sig_at))
-    let asked = (a: Int, fd: Int) => a != 0 and int.band(bits.byte(m, a + fd / 8), int.bshl(1, fd % 8)) != 0
     var count = 0
     var bad = false
     var r_out = bytes.zeros(size)
     var w_out = bytes.zeros(size)
     for fd in 0..<n {
-      let wants_in = asked(r_at, fd)
-      let wants_out = asked(w_at, fd)
-      if wants_in or wants_out or asked(e_at, fd) then {
+      let wants_in = asked(m, r_at, fd)
+      let wants_out = asked(m, w_at, fd)
+      if wants_in or wants_out or asked(m, e_at, fd) then {
         let r = files.readiness(state.desc_of(fd))
         if int.band(r, 32) != 0 then bad = true
         if wants_in and int.band(r, 25) != 0 then {
@@ -1349,13 +1357,13 @@ effect fn answer(mut m: Bytes, regs: Bytes, nr: Int, a0: Int, a1: Int, a2: Int, 
   287 => write_vector(m, a0, a1, a2, a3)!,
   71 => if a2 != 0 and not user.fits(m, a2, 8) then -14 else {
     let n = copy_between(a1, a0, if a2 == 0 then -1 else user.long(m, a2), -1, a3)!
-    if n > 0 and a2 != 0 then bytes.put_i64_le(m, a2, user.long(m, a2) + n)
+    if n > 0 and a2 != 0 then moved_on(m, a2, n)
     n
   },
   285 => if state.file(a0).kind != state.file_kind() or state.file(a2).kind != state.file_kind() then (if state.is_open(a0) and state.is_open(a2) then -22 else -9) else {
     let n = copy_between(a0, a2, if a1 == 0 then -1 else user.long(m, a1), if a3 == 0 then -1 else user.long(m, a3), a4)!
-    if n > 0 and a1 != 0 then bytes.put_i64_le(m, a1, user.long(m, a1) + n)
-    if n > 0 and a3 != 0 then bytes.put_i64_le(m, a3, user.long(m, a3) + n)
+    if n > 0 and a1 != 0 then moved_on(m, a1, n)
+    if n > 0 and a3 != 0 then moved_on(m, a3, n)
     n
   },
   72 => select(m, a0, a1, a2, a3, a4, a5),

@@ -4,9 +4,14 @@ import self.simd
 
 fn execute(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let class = int.band(i, 520093696)
+  if bits.field(i, 30, 2) == 1 and (class == 503316480 or class == 520093696) then single(regs, i, flags)
+  else lanes(regs, i, flags)
+}
+
+fn lanes(mut regs: Bytes, i: Int, flags: Int) -> Int = {
+  let class = int.band(i, 520093696)
   if class == 234881024 and bits.bit(i, 31) == 0 and bits.bit(i, 21) == 1 and bits.bit(i, 10) == 1 and bits.field(i, 11, 5) >= 24 then same(regs, i, flags)
   else if class == 234881024 and bits.bit(i, 31) == 0 and bits.field(i, 17, 5) == 16 and bits.field(i, 10, 2) == 2 and estimating(i) then estimates(regs, i, flags)
-  else if bits.field(i, 30, 2) == 1 and (class == 503316480 or class == 520093696) then single(regs, i, flags)
   else simd.execute(regs, i, flags)
 }
 
@@ -244,7 +249,8 @@ fn single(mut regs: Bytes, i: Int, flags: Int) -> Int = {
       (_, 1, 13) => one_lane(regs, i, flags, 1, fp_width),
       (0, 1, 14) => one_lane(regs, i, flags, 1, fp_width),
       (0, 1, 31) => {
-        simd.set_pair(regs, d, turned_over(simd.lane(regs, n, fp_width, 0), double), 0)
+        let x = simd.lane(regs, n, fp_width, 0)
+        simd.set_pair(regs, d, turned_over(x, double), 0)
         flags
       },
       _ => simd.execute(regs, i, flags),
@@ -255,7 +261,12 @@ fn single(mut regs: Bytes, i: Int, flags: Int) -> Int = {
 
 fn one_lane(mut regs: Bytes, i: Int, flags: Int, q: Int, width: Int) -> Int = {
   let many = int.bor(int.band(i, int.bnot(1342177280)), int.bshl(q, 30))
-  let done = execute(regs, many, flags)
-  if done >= 0 then simd.set_pair(regs, bits.field(i, 0, 5), simd.lane(regs, bits.field(i, 0, 5), width, 0), 0)
-  done
+  let done = lanes(regs, many, flags)
+  if done < 0 then -1
+  else {
+    let d = bits.field(i, 0, 5)
+    let kept = simd.lane(regs, d, width, 0)
+    simd.set_pair(regs, d, kept, 0)
+    done
+  }
 }

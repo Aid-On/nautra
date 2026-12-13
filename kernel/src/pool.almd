@@ -1,10 +1,6 @@
 import self.user
 
-type Block = { at: Int, size: Int }
-
 var SPARE: List[Bytes] = []
-
-var BLOCKS: List[Block] = []
 
 var FRONT: Int = 0
 
@@ -14,30 +10,10 @@ fn whole() -> Int = 4294967296
 
 fn kept_back() -> Int = 268435456
 
-fn label() -> Int = 4000
-
 fn start(elsewhere: Int) -> Unit = {
   SPARE = []
-  BLOCKS = []
   FRONT = 0
   MOST = whole() - kept_back() - elsewhere
-}
-
-fn at_of(b: Bytes) -> Int = bytes.get_i64_le(b, label()) ?? -1
-
-fn hole(blocks: List[Block], size: Int) -> Int = {
-  var from = 0
-  var found = -1
-  for b in blocks |> list.sort_by((x) => x.at) {
-    if found < 0 and b.at - from >= size then found = from
-    from = int.max(from, b.at + b.size)
-  }
-  if found >= 0 then found else if FRONT - from >= size then from else if FRONT + size <= MOST then FRONT else -1
-}
-
-fn unspared() -> List[Block] = {
-  let ats = list.range(0, list.len(SPARE)) |> list.map((k) => at_of(list.get(SPARE, k) ?? bytes.new()))
-  BLOCKS |> list.filter((b) => not list.contains(ats, b.at))
 }
 
 fn smallest(size: Int) -> Int = {
@@ -53,7 +29,7 @@ fn smallest(size: Int) -> Int = {
   found
 }
 
-fn can(size: Int) -> Bool = smallest(size) >= 0 or hole(BLOCKS, size) >= 0 or hole(unspared(), size) >= 0
+fn can(size: Int) -> Bool = smallest(size) >= 0 or FRONT + size <= MOST
 
 fn blank(size: Int) -> Bytes = {
   let k = smallest(size)
@@ -62,16 +38,9 @@ fn blank(size: Int) -> Bytes = {
     SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
     b
   } else {
-    if hole(BLOCKS, size) < 0 then {
-      BLOCKS = unspared()
-      SPARE = []
-    }
-    let at = int.max(hole(BLOCKS, size), 0)
-    BLOCKS = BLOCKS + [{ at: at, size: size }]
-    FRONT = int.max(FRONT, at + size)
+    FRONT = FRONT + size
     var b = bytes.zeros(size)
     let _ = user.vacated(b, 0, size)
-    bytes.put_i64_le(b, label(), at)
     b
   }
 }
@@ -84,8 +53,9 @@ fn spare(b: Bytes) -> Unit =
 fn rounded(n: Int) -> Int = (n + 1048575) / 1048576 * 1048576
 
 fn enough(have: Int, need: Int, cap: Int) -> Int = {
-  let roomy = int.min(cap, int.max(rounded(need) + 1048576, have + have / 2))
-  if can(roomy) then roomy else int.min(cap, rounded(need))
+  let least = rounded(need)
+  let ample = if least <= 536870912 then int.max(least + 1048576, have * 2) else least + least / 4
+  [ample, least + 67108864] |> list.map((size) => int.min(cap, size)) |> list.find((size) => can(size)) ?? int.min(cap, least)
 }
 
 test "a spare block is used again, the smallest that is large enough" {
@@ -101,18 +71,25 @@ test "a spare block is used again, the smallest that is large enough" {
   assert_eq(FRONT, 49000)
 }
 
-test "spare blocks are given up for a larger one, and what cannot be placed is said first" {
+test "what cannot be placed is said before it is asked for" {
   start(whole() - kept_back() - 100000)
   let a = blank(30000)
   let b = blank(30000)
-  let c = blank(30000)
-  assert(not can(40000))
-  assert(can(10000))
+  assert(can(40000))
+  assert(not can(40001))
   spare(a)
-  assert(not can(40000))
   spare(b)
-  assert(can(60000))
-  assert_eq(at_of(blank(60000)), 0)
-  assert_eq(FRONT, 90000)
-  assert_eq(bytes.len(c), 30000)
+  assert(can(30000))
+  assert(not can(60000))
+}
+
+test "room to grow is left while there is any" {
+  start(0)
+  assert_eq(enough(67108864, 70000000, 4294967296), 134217728)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1342177280)
+  assert_eq(enough(134217728, 1073741824, 1073741824), 1073741824)
+  start(whole() - kept_back() - 1200000000)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1140850688)
+  start(whole() - kept_back() - 1100000000)
+  assert_eq(enough(134217728, 1073741824, 4294967296), 1073741824)
 }
