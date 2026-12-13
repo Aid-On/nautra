@@ -71,7 +71,8 @@ impl Pool {
     fn submit(&mut self, urgent: bool, job: Job) {
         if self.workers.is_empty() {
             let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-            for _ in 0..cores.saturating_sub(1).max(1) {
+            let most = std::env::var("NAUTRA_COMPILE_THREADS").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(usize::MAX);
+            for _ in 0..cores.saturating_sub(1).max(1).min(most.max(1)) {
                 let shared = self.shared.clone();
                 self.workers.push(std::thread::spawn(move || work(&shared)));
             }
@@ -119,8 +120,22 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             }
         };
         job();
+        let idle = lock.lock().is_ok_and(|queue| queue.urgent.is_empty() && queue.later.is_empty());
+        if idle {
+            give_back();
+        }
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_back() {
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn give_back() {}
 
 #[derive(Default)]
 pub(super) struct Translated {
