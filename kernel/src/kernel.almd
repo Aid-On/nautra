@@ -1364,7 +1364,7 @@ fn groups_of(t: vfs.Tree) -> List[Int] = {
   }
   let member = string.split(text, "\n") |> list.filter_map((line) => {
     let fields = string.split(line, ":")
-    if list.len(fields) >= 4 and list.contains(string.split(list.get(fields, 3) ?? "", ","), "root") then int.parse(list.get(fields, 2) ?? "") else none
+    if list.len(fields) >= 4 and list.contains(string.split(list.get(fields, 3) ?? "", ","), "root") then int.parse(list.get(fields, 2) ?? "")? else none
   })
   [0] + member
 }
