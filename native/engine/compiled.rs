@@ -138,8 +138,25 @@ pub(super) fn kept_small(dir: &Path, engine: &Engine, digest: &str) -> Option<Sm
     unsafe { Small::load(engine, &file) }.ok()
 }
 
-pub(super) fn digest_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
+pub(super) type Mark = [u8; 32];
+
+pub(super) fn mark(bytes: &[u8]) -> Mark {
+    Sha256::digest(bytes).into()
+}
+
+pub(super) fn written(mark: &Mark) -> String {
+    hex(mark)
+}
+
+pub(super) fn read(text: &str) -> Option<Mark> {
+    let mut out = [0; 32];
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    for (k, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[k * 2..k * 2 + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// The guest compiled for `engine`: loaded from `dir` when it was kept

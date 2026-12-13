@@ -427,4 +427,6 @@ record = audit.read_text() if audit.exists() else ""
 expect("the key is in no output and not in the audit", real not in out + err + record)
 decisions = [json.loads(line) for line in record.splitlines()]
 expect("the audit says what was sent and what was refused", any(d.get("secrets") == ["API_KEY"] and d["decision"] == "allow" for d in decisions) and any("not bound" in d.get("reason", "") for d in decisions), record)
+index = home / "cache/compiled/translated-5/index"
+print(f"     the index of translated code: {sum(len(f.read_bytes().splitlines()) for f in index.iterdir() if f.is_file())} lines, {sum(f.stat().st_size for f in index.iterdir()) >> 20} MiB" if index.is_dir() else "     no index of translated code")
 sys.exit(f"{len(failed)} failed: {failed}" if failed else 0)
