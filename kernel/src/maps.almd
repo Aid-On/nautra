@@ -183,12 +183,12 @@ fn emptied_at(mut m: Bytes, space: Int, at: Int, size: Int, reserved: Bool) -> U
   }
 }
 
-fn opened(m: Bytes, at: Int, len: Int) -> Int = {
+fn opened(mut m: Bytes, at: Int, len: Int) -> Int = {
   let space = state.us().space
   let s = state.space(space)
   let left = room.without(s.clean, at, at + user.page(len))
   if left == s.clean then 0
-  else if not allowed(s, held_of({ ...s, clean: left }) - held_of(s)) then -12
+  else if not allowed(s, held_of({ ...s, clean: left }) - held_of(s)) or not widened(m, s, at + user.page(len)) then -12
   else {
     state.put_space(space, { ...s, clean: left })
     0
@@ -246,7 +246,7 @@ fn map_memory(mut m: Bytes, want: Int, len: Int, rights: Int, flags: Int, fd: In
   else if int.band(flags, 1048576) != 0 and (want < s.peak or not room.free(state.room_of(s), want, want + size)) then -17
   else match placed(s, want, size, fixed) {
     none => -12,
-    some((addr, left)) => if not widened(m, s, addr + size) then -12 else {
+    some((addr, left)) => if not (rights == 0 and anonymous and not shared) and not widened(m, s, addr + size) then -12 else {
       if fixed then cut(m, at, addr, addr + size)
       state.put_room(at, left)
       emptied_at(m, at, addr, size, rights == 0 and anonymous and not shared)
