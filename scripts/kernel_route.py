@@ -57,4 +57,9 @@ check("a --warm program is started once and each run goes on from it",
       [(c, o) for c, o, _ in answers] == [(0, "2\n"), (0, "4\n"), (0, "6\n")]
       and len(list(home.rglob("*.kept"))) == 1, (answers, list(home.rglob("*.kept"))))
 
+code, out, err = run("--linux", "-q", "docker.io/library/python:3.13-alpine", "python3", "-c",
+                     (pathlib.Path(__file__).resolve().parent.parent / "kernel/check/room.py").read_text())
+check("memory a program gives back is used again, and what it holds is kept",
+      (code, out) == (0, "maps given back 1000 times\nblocks 1280\nthreads 150\nmixed 0 wrong\nchildren 0 1 2 3 4 5 6 7\n"), (code, out, err))
+
 sys.exit(f"{len(failed)} failed: {failed}" if failed else 0)
