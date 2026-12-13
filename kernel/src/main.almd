@@ -1,5 +1,6 @@
 import self.net
 import self.nodes
+import self.pool
 import self.sched
 import self.state
 import self.vfs
@@ -217,6 +218,7 @@ effect fn main() -> Unit = {
   state.start()
   state.put_proc({ ...state.no_one(), pid: 1, caps: 5 })
   layered(c.layers, c.resume == "")!
+  pool.start(nodes.layer_bytes())
   let pem = if net.enabled() then net.trust() else bytes.new()
   if c.resume != "" then {
     let data = fs.read_bytes(c.resume)!

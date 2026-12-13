@@ -181,6 +181,8 @@ fn discard(ino: Int) -> Unit = {
   forget(ino)
 }
 
+fn layer_bytes() -> Int = list.fold(LAYERS, 0, (acc, b) => acc + bytes.len(b))
+
 fn layer_of(n: Node) -> Bytes = list.get(LAYERS, n.layer) ?? bytes.new()
 
 fn fill(mut out: Bytes, ino: Int, at: Int, to: Int, count: Int) -> Int = {

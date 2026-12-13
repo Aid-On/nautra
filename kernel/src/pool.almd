@@ -1,16 +1,42 @@
-import self.user
+type Block = { at: Int, size: Int }
 
 var SPARE: List[Bytes] = []
 
-var LIVE: Int = 0
+var BLOCKS: List[Block] = []
 
-fn most() -> Int = 3489660928
+var FRONT: Int = 0
 
-fn fits(size: Int) -> Bool = list.any(SPARE, (b) => bytes.len(b) >= size) or LIVE + size <= most()
+var MOST: Int = 3489660928
 
-fn can(size: Int) -> Bool = fits(size) or LIVE - idle() + size <= most()
+fn whole() -> Int = 4294967296
 
-fn idle() -> Int = list.fold(SPARE, 0, (acc, b) => acc + bytes.len(b))
+fn kept_back() -> Int = 268435456
+
+fn label() -> Int = 4000
+
+fn start(elsewhere: Int) -> Unit = {
+  SPARE = []
+  BLOCKS = []
+  FRONT = 0
+  MOST = whole() - kept_back() - elsewhere
+}
+
+fn at_of(b: Bytes) -> Int = bytes.get_i64_le(b, label()) ?? -1
+
+fn hole(blocks: List[Block], size: Int) -> Int = {
+  var from = 0
+  var found = -1
+  for b in blocks |> list.sort_by((x) => x.at) {
+    if found < 0 and b.at - from >= size then found = from
+    from = int.max(from, b.at + b.size)
+  }
+  if found >= 0 then found else if FRONT - from >= size then from else if FRONT + size <= MOST then FRONT else -1
+}
+
+fn unspared() -> List[Block] = {
+  let ats = SPARE |> list.map(at_of)
+  BLOCKS |> list.filter((b) => not list.contains(ats, b.at))
+}
 
 fn smallest(size: Int) -> Int = {
   var found = -1
@@ -25,6 +51,8 @@ fn smallest(size: Int) -> Int = {
   found
 }
 
+fn can(size: Int) -> Bool = smallest(size) >= 0 or hole(BLOCKS, size) >= 0 or hole(unspared(), size) >= 0
+
 fn blank(size: Int) -> Bytes = {
   let k = smallest(size)
   if k >= 0 then {
@@ -32,12 +60,16 @@ fn blank(size: Int) -> Bytes = {
     SPARE = list.take(SPARE, k) + list.drop(SPARE, k + 1)
     b
   } else {
-    if LIVE + size > most() then {
-      LIVE = LIVE - idle()
+    if hole(BLOCKS, size) < 0 then {
+      BLOCKS = unspared()
       SPARE = []
     }
-    LIVE = LIVE + size
-    bytes.zeros(size)
+    let at = int.max(hole(BLOCKS, size), 0)
+    BLOCKS = BLOCKS + [{ at: at, size: size }]
+    FRONT = int.max(FRONT, at + size)
+    var b = bytes.zeros(size)
+    bytes.put_i64_le(b, label(), at)
+    b
   }
 }
 
@@ -54,14 +86,30 @@ fn enough(have: Int, need: Int, cap: Int) -> Int = {
 }
 
 test "a spare block is used again, the smallest that is large enough" {
-  let a = blank(300)
-  let b = blank(100)
+  start(0)
+  let a = blank(30000)
+  let b = blank(10000)
   spare(a)
   spare(b)
-  assert_eq(bytes.len(blank(90)), 100)
-  assert_eq(bytes.len(blank(90)), 300)
-  assert_eq(LIVE, 400)
-  let c = blank(90)
-  assert_eq(LIVE, 490)
-  assert_eq(bytes.len(c), 90)
+  assert_eq(bytes.len(blank(9000)), 10000)
+  assert_eq(bytes.len(blank(9000)), 30000)
+  assert_eq(FRONT, 40000)
+  assert_eq(bytes.len(blank(9000)), 9000)
+  assert_eq(FRONT, 49000)
+}
+
+test "spare blocks are given up for a larger one, and what cannot be placed is said first" {
+  start(whole() - kept_back() - 100000)
+  let a = blank(30000)
+  let b = blank(30000)
+  let c = blank(30000)
+  assert(not can(40000))
+  assert(can(10000))
+  spare(a)
+  assert(not can(40000))
+  spare(b)
+  assert(can(60000))
+  assert_eq(at_of(blank(60000)), 0)
+  assert_eq(FRONT, 90000)
+  assert_eq(bytes.len(c), 30000)
 }
