@@ -115,7 +115,7 @@ fn close(id: Int) -> Int = host_close(id)
 
 fn listen(port: Int) -> Int = host_listen(port)
 
-fn asked() -> Bool = ASKED
+fn asked_at(turn: Int) -> Bool = turn >= 0 and ASKED
 
 fn input(m: Bytes, at: Int, count: Int) -> Int = {
   let n = host_input(m, at, count)

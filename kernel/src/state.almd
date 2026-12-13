@@ -228,6 +228,8 @@ fn stir() -> Unit = {
 
 fn tid() -> Int = TID
 
+fn tid_at(turn: Int) -> Int = if turn < 0 then 0 else TID
+
 fn pid() -> Int = PID
 
 fn become(t: Int) -> Unit = {

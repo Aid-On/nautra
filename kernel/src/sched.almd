@@ -787,10 +787,10 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
     timers_due()
     files.noticed()
     turns = turns + 1
-    if turns % 64 == 0 and (socks.busy() or net.asked()) then {
+    if turns % 64 == 0 and (socks.busy() or net.asked_at(turns)) then {
       if net.wait(0) > 0 then state.stir()
     }
-    let cur = state.tid()
+    let cur = state.tid_at(turns)
     let t0 = state.thread(cur)
     let stays = t0.tid != 0 and left > 0 and t0.state == state.running() and state.proc(t0.pid).state == state.running()
     let next = if stays then cur else next_after(cur)
