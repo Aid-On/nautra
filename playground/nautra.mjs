@@ -1,3 +1,5 @@
+import { run as sealed } from "./sealed.mjs";
+
 const SUCCESS = 0, BADF = 8, NOENT = 44, INVAL = 28;
 const PAYLOAD = 12;
 const AT_PC = 256, AT_STOP = 280, AT_CACHE = 400, CACHE_SLOTS = 65536;
@@ -231,7 +233,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       let count = 0;
       for (let k = 1; k < pairs.length; k += 2) count = Math.max(count, Number(pairs[k]) + 1);
       try {
-        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find } });
+        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: (op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m) } });
         const first = jit.table.grow(count);
         for (let k = 0; k < count; k++) {
           const run = instance.exports[String(k)];

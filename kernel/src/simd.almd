@@ -1,4 +1,5 @@
 import self.bits
+import self.crypto
 import self.neon
 
 fn vat(n: Int) -> Int = 512 + n * 16
@@ -196,7 +197,11 @@ fn round_plain(v: Float, mode: Int) -> Float = match mode {
 
 fn execute(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let first = known(regs, i, flags)
-  if first >= 0 then first else neon.execute(regs, i, flags)
+  if first >= 0 then first
+  else {
+    let sealed = crypto.execute(regs, i, flags)
+    if sealed >= 0 then sealed else neon.execute(regs, i, flags)
+  }
 }
 
 fn known(mut regs: Bytes, i: Int, flags: Int) -> Int =

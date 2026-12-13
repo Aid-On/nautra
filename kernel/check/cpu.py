@@ -8,6 +8,13 @@ binaries = sys.argv[2:] if only_lines else sys.argv[3:]
 skip_names = re.compile(r"^(b|bl|br|blr|ret|cbz|cbnz|tbz|tbnz|b\..*|ld.*|st.*|prfm.*|cas.*|swp.*|mrs|msr|svc|hint|nop|dmb|dsb|isb|dc|ic|brk|hlt|udf|yield|bti|pac.*|aut.*|xpac.*|adr|adrp|sys|sysl|tlbi|at|clrex|sev.*|wf.*|esb|csdb|ssbb|pssbb|sb|retaa|retab|eret.*)$")
 skip_operands = re.compile(r"\b(sp|wsp|x18|w18)\b")
 
+sealed_forms = [(0xFFFFCC00, 0x4E284800), (0xBFE0FC00, 0x0EE0E000), (0xFFE0CC00, 0x5E004000), (0xFFE0FC00, 0x5E006000), (0xFFFFFC00, 0x5E282800)]
+
+
+def sealed(word):
+    return any(word & mask == value for mask, value in sealed_forms)
+
+
 words = {}
 for b in binaries:
     out = subprocess.run(["objdump", "-d", b], capture_output=True, text=True).stdout
@@ -16,7 +23,7 @@ for b in binaries:
         if not m:
             continue
         word, name, operands = int(m.group(1), 16), m.group(2), m.group(3)
-        if skip_names.match(name) or skip_operands.search(operands) or name.startswith("."):
+        if (skip_names.match(name) or skip_operands.search(operands) or name.startswith(".")) and not sealed(word):
             continue
         words.setdefault(word, f"{name} {operands}".strip())
 

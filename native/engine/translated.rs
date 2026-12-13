@@ -393,13 +393,24 @@ fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
     out.extend_from_slice(body);
 }
 
-fn combine(model: &[u8], parts: &[Vec<u8>]) -> Option<Vec<u8>> {
-    let found = sections(model)?;
-    let types = found.iter().find(|(id, _)| *id == 1)?.1;
-    let imports = found.iter().find(|(id, _)| *id == 2)?.1;
+const TYPES: [u8; 23] = [3, 96, 5, 127, 126, 127, 126, 126, 1, 126, 96, 1, 126, 1, 127, 96, 5, 127, 127, 127, 127, 127, 0];
+const IMPORTED_FUNCTIONS: usize = 2;
+
+fn imports() -> Vec<u8> {
+    let mut out = vec![4];
+    for (name, kind) in [("memory", &[2u8, 0, 0][..]), ("code", &[1, 112, 0, 0][..]), ("find", &[0, 1][..]), ("crypto", &[0, 2][..])] {
+        out.extend_from_slice(&[3, b'e', b'n', b'v']);
+        put_leb(&mut out, name.len());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(kind);
+    }
+    out
+}
+
+fn combine(parts: &[Vec<u8>]) -> Vec<u8> {
     let mut out = vec![0, 97, 115, 109, 1, 0, 0, 0];
-    section(&mut out, 1, types);
-    section(&mut out, 2, imports);
+    section(&mut out, 1, &TYPES);
+    section(&mut out, 2, &imports());
     let mut funcs = Vec::new();
     put_leb(&mut funcs, parts.len());
     funcs.extend(std::iter::repeat_n(0u8, parts.len()));
@@ -411,7 +422,7 @@ fn combine(model: &[u8], parts: &[Vec<u8>]) -> Option<Vec<u8>> {
         put_leb(&mut exports, name.len());
         exports.extend_from_slice(name.as_bytes());
         exports.push(0);
-        put_leb(&mut exports, k + 1);
+        put_leb(&mut exports, k + IMPORTED_FUNCTIONS);
     }
     section(&mut out, 7, &exports);
     let mut code = Vec::new();
@@ -421,7 +432,7 @@ fn combine(model: &[u8], parts: &[Vec<u8>]) -> Option<Vec<u8>> {
         code.extend_from_slice(part);
     }
     section(&mut out, 10, &code);
-    Some(out)
+    out
 }
 
 fn bundle_file(dir: &Path, shard: i64, kind: &str) -> PathBuf {
@@ -441,19 +452,17 @@ fn read_bundle(dir: &Path, shard: i64, kind: &str) -> Option<(String, usize, usi
 fn build_bundle(dir: PathBuf, engine: wasmtime::Engine, shard: i64, known: Vec<Known>, considered: usize, base: usize, kind: &'static str) {
     let mut parts = Vec::new();
     let mut listed = Vec::new();
-    let mut model = None;
     for region in known {
         let Ok(wasm) = std::fs::read(wasm_file(&dir, &region.wasm)) else { continue };
         let Some(found) = bodies(&wasm) else { continue };
         let Some(body) = usize::try_from(region.k).ok().and_then(|k| found.get(k)) else { continue };
-        if model.is_none() {
-            model = Some(wasm.clone());
-        }
         listed.push(Known { wasm: String::new(), k: parts.len() as i64, ..region });
         parts.push(body.clone());
     }
-    let Some(model) = model else { return };
-    let Some(combined) = combine(&model, &parts) else { return };
+    if parts.is_empty() {
+        return;
+    }
+    let combined = combine(&parts);
     let digest = compiled::digest_hex(&combined);
     if compiled::code::<compiled::Small>(Some(&dir), &engine, &combined).is_err() {
         return;
@@ -596,6 +605,14 @@ async fn link(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, module: &Modul
     linker.define(&mut *caller, "env", "memory", memory)?;
     linker.define(&mut *caller, "env", "code", table)?;
     linker.define(&mut *caller, "env", "find", find)?;
+    let sealed = Func::wrap(&mut *caller, move |mut caller: Caller<'_, ModuleCtx>, op: i32, rb: i32, d: i32, n: i32, m: i32| {
+        let data = memory.data_mut(&mut caller);
+        let Ok(base) = usize::try_from(rb) else { return };
+        if let Some(v) = base.checked_add(512).and_then(|at| data.get_mut(at..at + 512)) {
+            super::sealed::run(op, v, d, n, m);
+        }
+    });
+    linker.define(&mut *caller, "env", "crypto", sealed)?;
     let instance = linker.instantiate_async(&mut *caller, module).await?;
     let count = module.exports().count() as u64;
     for k in 0..count {

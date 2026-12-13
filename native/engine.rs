@@ -62,6 +62,8 @@ mod only;
 mod outbound;
 #[path = "engine/resolve.rs"]
 mod resolve;
+#[path = "engine/sealed.rs"]
+mod sealed;
 #[path = "engine/serve.rs"]
 mod serve;
 #[path = "engine/window.rs"]

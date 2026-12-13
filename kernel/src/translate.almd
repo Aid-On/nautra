@@ -1,4 +1,5 @@
 import self.bits
+import self.crypto
 import self.simd
 import self.wasm
 
@@ -1751,6 +1752,109 @@ fn swar_zero(mut out: Bytes, w: Int, nonzero: Bool) -> Unit = {
 fn half(mut out: Bytes, n: Int, hi: Bool) -> Unit = if hi then vhi(out, n) else vlo(out, n)
 
 fn vector(mut out: Bytes, i: Int) -> Int = {
+  let sealed = if int.band(i, 3219164160) == 234881024 then 16 + bits.field(i, 13, 2) * 4 + bits.bit(i, 12) * 2 + bits.bit(i, 30) else crypto.op_of(i)
+  if sealed < 0 then {
+    let turned = reversed(out, i)
+    if turned > 0 then turned
+    else {
+      let joined = extracted(out, i)
+      if joined > 0 then joined else lanes(out, i)
+    }
+  }
+  else {
+    wasm.i32c(out, sealed)
+    g(out, l_rb())
+    wasm.i32c(out, bits.field(i, 0, 5))
+    wasm.i32c(out, bits.field(i, 5, 5))
+    wasm.i32c(out, bits.field(i, 16, 5))
+    o(out, 16)
+    wasm.uleb(out, 1)
+    1
+  }
+}
+
+fn reversal(i: Int) -> List[Int] =
+  if bits.bit(i, 31) != 0 or bits.field(i, 24, 5) != 14 or bits.field(i, 17, 5) != 16 or bits.field(i, 10, 2) != 2 then []
+  else match (bits.field(i, 12, 5), bits.bit(i, 29), bits.field(i, 22, 2)) {
+    (0, 1, 0) => [8, 16],
+    (0, 1, 1) => [16],
+    (0, 0, 0) => [8, 16, 32],
+    (0, 0, 1) => [16, 32],
+    (0, 0, 2) => [32],
+    (1, 0, 0) => [8],
+    _ => [],
+  }
+
+fn reversed(mut out: Bytes, i: Int) -> Int = {
+  let steps = reversal(i)
+  if steps == [] then 0
+  else {
+    let q = bits.bit(i, 30)
+    let d = bits.field(i, 0, 5)
+    let n = bits.field(i, 5, 5)
+    for hi in [false, true] {
+      if hi and q == 0 then {
+        k(out, 0)
+        wvhi(out, d)
+      } else {
+        half(out, n, hi)
+        s(out, l_u())
+        for step in steps {
+          if step == 8 then swap_step(out, 71777214294589695, 8)
+          else if step == 16 then swap_step(out, 281470681808895, 16)
+          else {
+            g(out, l_u())
+            k(out, 32)
+            o(out, 137)
+            s(out, l_u())
+          }
+        }
+        g(out, l_u())
+        if hi then wvhi(out, d) else wvlo(out, d)
+      }
+    }
+    1
+  }
+}
+
+fn joined_word(mut out: Bytes, ws: List[(Int, Bool)], j: Int, sh: Int) -> Unit = {
+  let (r, hi) = list.get(ws, j) ?? (0, false)
+  half(out, r, hi)
+  if sh > 0 then {
+    k(out, sh)
+    o(out, 136)
+    let (r2, hi2) = list.get(ws, j + 1) ?? (0, false)
+    half(out, r2, hi2)
+    k(out, 64 - sh)
+    o(out, 134)
+    o(out, 132)
+  }
+}
+
+fn extracted(mut out: Bytes, i: Int) -> Int =
+  if int.band(i, 3219162112) != 771751936 then 0
+  else {
+    let q = bits.bit(i, 30)
+    let imm = bits.field(i, 11, 4)
+    let n = bits.field(i, 5, 5)
+    let mm = bits.field(i, 16, 5)
+    let d = bits.field(i, 0, 5)
+    if q == 0 and imm >= 8 then 0
+    else {
+      let ws = if q == 1 then [(n, false), (n, true), (mm, false), (mm, true)] else [(n, false), (mm, false)]
+      let a = imm / 8
+      let sh = (imm % 8) * 8
+      joined_word(out, ws, a, sh)
+      s(out, l_u())
+      if q == 1 then joined_word(out, ws, a + 1, sh) else k(out, 0)
+      wvhi(out, d)
+      g(out, l_u())
+      wvlo(out, d)
+      1
+    }
+  }
+
+fn lanes(mut out: Bytes, i: Int) -> Int = {
   let q = bits.bit(i, 30)
   let d = bits.field(i, 0, 5)
   let n = bits.field(i, 5, 5)
