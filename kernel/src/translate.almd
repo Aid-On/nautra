@@ -1939,7 +1939,6 @@ fn floating(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
   else if scalar_fp and bits.bit(i, 31) == 0 and bits.field(i, 10, 2) == 2 and list.contains([0, 1, 2, 3, 8], bits.field(i, 12, 4)) then {
     let op = bits.field(i, 12, 4)
     mark(out, here, j)
-    if op == 8 then float_zero(out, double)
     fload(out, n, double)
     fload(out, mm, double)
     o(out, match op {
@@ -1949,7 +1948,7 @@ fn floating(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
       3 => if double then 161 else 147,
       _ => if double then 162 else 148,
     })
-    if op == 8 then o(out, if double then 161 else 147)
+    if op == 8 then o(out, if double then 154 else 140)
     as_bits(out, double)
     unless_nan(out, double)
     put_low(out, d)
@@ -1999,6 +1998,61 @@ fn floating(mut out: Bytes, i: Int, here: Int, j: Int) -> Int = {
   else 0
 }
 
+fn spread(v: Int, every: Int) -> Int = list.range(0, 64 / every) |> list.fold(0, (acc, k) => int.bor(acc, int.bshl(v, k * every)))
+
+fn narrow_half(mut out: Bytes, n: Int, hi: Bool, w: Int, by: Int) -> Unit = {
+  half(out, n, hi)
+  k(out, spread(int.band(bits.ones(2 * w), int.bnot(bits.ones(by))), 2 * w))
+  o(out, 131)
+  k(out, by)
+  o(out, 136)
+  k(out, spread(bits.ones(w), 2 * w))
+  o(out, 131)
+  if w <= 16 then {
+    s(out, l_v())
+    g(out, l_v())
+    g(out, l_v())
+    k(out, w)
+    o(out, 136)
+    o(out, 132)
+    if w == 8 then {
+      k(out, spread(65535, 32))
+      o(out, 131)
+      s(out, l_v())
+      g(out, l_v())
+      g(out, l_v())
+      k(out, 16)
+      o(out, 136)
+      o(out, 132)
+    }
+  }
+  k(out, low32())
+  o(out, 131)
+}
+
+fn narrow_shifted(mut out: Bytes, i: Int) -> Int = {
+  let immh = bits.field(i, 19, 4)
+  if bits.bit(i, 31) != 0 or bits.bit(i, 29) != 0 or bits.field(i, 23, 6) != 30 or bits.bit(i, 10) != 1 or bits.field(i, 11, 5) != 16 or immh == 0 or immh >= 8 then 0
+  else {
+    let w = if immh >= 4 then 32 else if immh >= 2 then 16 else 8
+    let by = 2 * w - bits.field(i, 16, 7)
+    let n = bits.field(i, 5, 5)
+    let d = bits.field(i, 0, 5)
+    narrow_half(out, n, false, w, by)
+    narrow_half(out, n, true, w, by)
+    k(out, 32)
+    o(out, 134)
+    o(out, 132)
+    if bits.bit(i, 30) == 1 then wvhi(out, d)
+    else {
+      wvlo(out, d)
+      k(out, 0)
+      wvhi(out, d)
+    }
+    1
+  }
+}
+
 fn vector(mut out: Bytes, i: Int) -> Int = {
   let sealed = if int.band(i, 3219164160) == 234881024 then 16 + bits.field(i, 13, 2) * 4 + bits.bit(i, 12) * 2 + bits.bit(i, 30) else crypto.op_of(i)
   if sealed < 0 then {
@@ -2009,7 +2063,11 @@ fn vector(mut out: Bytes, i: Int) -> Int = {
       if joined > 0 then joined
       else {
         let zeroed = zero_compared(out, i)
-        if zeroed > 0 then zeroed else lanes(out, i)
+        if zeroed > 0 then zeroed
+        else {
+          let narrowed = narrow_shifted(out, i)
+          if narrowed > 0 then narrowed else lanes(out, i)
+        }
       }
     }
   }
