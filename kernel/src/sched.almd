@@ -932,6 +932,12 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
           cpu.resume(regs)
           state.put_thread({ ...state.me(), regs: regs })
         }
+        else if why == cpu.code_written() then {
+          let line = cpu.detail(regs)
+          cpu.resume(regs)
+          state.put_thread({ ...state.me(), regs: regs })
+          maps.touched(line, line + 64)
+        }
         else if why == cpu.slice_over() then {
           cpu.resume(regs)
           state.put_thread({ ...state.me(), regs: regs })
