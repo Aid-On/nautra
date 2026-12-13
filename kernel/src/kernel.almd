@@ -38,6 +38,9 @@ type Proc = {
   uid: Int,
   gid: Int,
   caps: Int,
+  tgid: Int,
+  clear_tid: Int,
+  futex: Int,
   outbox: List[HostOp],
 }
 
@@ -69,7 +72,11 @@ fn cloexec() -> Int = 524288
 
 fn blocked() -> Int = -512
 
-fn handled_by_scheduler(nr: Int) -> Bool = list.contains([93, 94, 129, 130, 131, 139, 220, 221, 260], nr)
+fn handled_by_scheduler(nr: Int) -> Bool = list.contains([93, 94, 98, 129, 130, 131, 139, 220, 221, 260], nr)
+
+fn tgid_of(p: Proc) -> Int = if p.tgid == 0 then p.pid else p.tgid
+
+fn thread_of(shared: Proc, q: Proc) -> Proc = { ...shared, pid: q.pid, tgid: q.tgid, pending: q.pending, mask: q.mask, restore_mask: q.restore_mask, wants: q.wants, waiting_in: q.waiting_in, status: q.status, clear_tid: q.clear_tid, futex: q.futex }
 
 fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   tree: tree,
@@ -99,6 +106,9 @@ fn fresh_proc(tree: vfs.Tree, exe: String, start: Int, top: Int) -> Proc = {
   uid: 0,
   gid: 0,
   caps: 1,
+  tgid: 0,
+  clear_tid: 0,
+  futex: 0,
   outbox: [],
 }
 
@@ -534,7 +544,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     ok((path, n)) => if give(m, a1, stat_bytes(n, links(p.tree, path, n))) then (0, p) else (errno(14), p),
     err(e) => (errno(e), p),
   },
-  96 => (1, p),
+  96 => (p.pid, { ...p, clear_tid: a0 }),
   98 => (0, p),
   99 => (0, p),
   113 => {
@@ -582,7 +592,7 @@ effect fn answer(mut m: Bytes, mut regs: Bytes, p: Proc, nr: Int, a0: Int, a1: I
     bytes.put_i64_le(b, 8, ms % 1000 * 1000)
     if a0 != 0 and not give(m, a0, b) then (errno(14), p) else (0, p)
   },
-  172 => (p.pid, p),
+  172 => (tgid_of(p), p),
   173 => (p.ppid, p),
   174 => (p.uid, p),
   175 => (p.uid, p),

@@ -165,9 +165,24 @@ fn with_proc(tasks: Map[Int, Task], k: Int, proc: kernel.Proc) -> Map[Int, Task]
 }
 
 fn woken(tasks: Map[Int, Task], k: Int) -> Map[Int, Task] = match map.get(tasks, k) {
-  some(t) => map.set(tasks, k, { ...t, state: ready() }),
+  some(t) => map.set(tasks, k, { ...t, state: ready(), proc: { ...t.proc, futex: 0 } }),
   none => tasks,
 }
+
+fn task_of(tasks: Map[Int, Task], k: Int) -> Task = map.get(tasks, k) ?? nobody()
+
+fn in_group(tasks: Map[Int, Task], group: Int) -> List[Int] =
+  map.keys(tasks) |> list.filter((k) => kernel.tgid_of(proc_of(tasks, k)) == group and state_of(tasks, k) != zombie())
+
+fn holder_of(tasks: Map[Int, Task], group: Int, k: Int) -> Int =
+  if bytes.len(mem_of(tasks, k)) > 0 then k
+  else in_group(tasks, group) |> list.find((h) => bytes.len(mem_of(tasks, h)) > 0) ?? k
+
+fn futex_woken(tasks: Map[Int, Task], group: Int, addr: Int, most: Int) -> (Map[Int, Task], Int) =
+  in_group(tasks, group) |> list.fold((tasks, 0), ((acc, woke), k) => {
+    let t = task_of(acc, k)
+    if woke < most and t.proc.futex == addr then (map.set(acc, k, { ...t, state: ready(), proc: { ...t.proc, futex: 0 } }), woke + 1) else (acc, woke)
+  })
 
 fn nobody() -> Task = { proc: kernel.fresh_proc(vfs.empty(), "", 0, 0), mem: bytes.new(), regs: bytes.new(), state: zombie(), code: 0, lender: 0 }
 
@@ -261,6 +276,7 @@ effect fn run_from(fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: Strin
       var next_space = s.next_space
       var result: Option[Int] = none
       var quiet = 0
+      var gone = false
       let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
       while result == none {
         let sig = deliverable(p)
@@ -338,7 +354,62 @@ effect fn run_from(fresh: Fresh, kept: Bytes, tree_now: vfs.Tree, keep_to: Strin
               quiet = quiet + 1
               cpu.halt(regs, cpu.slice_over(), 1)
             }
-            else if wants == 93 or wants == 94 then p = { ...p, status: some(int.bshl(int.band(cpu.x(regs, 0), 255), 8)) }
+            else if wants == 93 and p.pid != kernel.tgid_of(p) then {
+              let group = kernel.tgid_of(p)
+              if p.clear_tid != 0 then {
+                let _ = kernel.give(m, p.clear_tid, bytes.zeros(4))
+                let (after, _) = futex_woken(tasks, group, p.clear_tid, 2147483647)
+                tasks = after
+              }
+              match in_group(tasks, group) |> list.find((k) => k != cur) {
+                some(h) => {
+                  tasks = map.set(tasks, h, { ...task_of(tasks, h), mem: m, proc: kernel.thread_of(p, proc_of(tasks, h)) })
+                },
+                none => (),
+              }
+              tasks = map.remove(tasks, cur)
+              m = bytes.new()
+              gone = true
+              quiet = 0
+              cpu.halt(regs, cpu.slice_over(), 0)
+            }
+            else if wants == 93 or wants == 94 then {
+              let group = kernel.tgid_of(p)
+              for k in in_group(tasks, group) {
+                if k != cur and k != group then tasks = map.remove(tasks, k)
+              }
+              if cur != group then {
+                tasks = map.remove(tasks, group)
+                cur = group
+              }
+              p = { ...p, pid: group, tgid: 0, status: some(int.bshl(int.band(cpu.x(regs, 0), 255), 8)) }
+            }
+            else if wants == 98 then {
+              let addr = cpu.x(regs, 0)
+              let op = int.band(cpu.x(regs, 1), 127)
+              let val = int.band(cpu.x(regs, 2), 4294967295)
+              let group = kernel.tgid_of(p)
+              if op == 0 or op == 9 then {
+                let now = match kernel.take(m, addr, 4) {
+                  some(b) => bytes.get_u32_le(b, 0) ?? 0,
+                  none => -1,
+                }
+                if now == -1 then cpu.set_x(regs, 0, kernel.errno(14))
+                else if now != val then cpu.set_x(regs, 0, kernel.errno(11))
+                else {
+                  cpu.set_x(regs, 0, 0)
+                  p = { ...p, futex: addr }
+                  quiet = quiet + 1
+                  cpu.halt(regs, cpu.slice_over(), 1)
+                }
+              }
+              else if op == 1 or op == 10 or op == 3 or op == 4 then {
+                let (after, woke) = futex_woken(tasks, group, addr, if op == 3 or op == 4 then 2147483647 else val)
+                tasks = after
+                cpu.set_x(regs, 0, woke)
+              }
+              else cpu.set_x(regs, 0, kernel.errno(38))
+            }
             else if wants == 139 then {
               let frame = cpu.xs(regs, 31)
               match kernel.take(m, frame, 1032) {
@@ -383,7 +454,7 @@ p = { ...p, status: some(11) }
               var dead: Option[Int] = none
               for k in map.keys(tasks) {
                 let q = proc_of(tasks, k)
-                if q.ppid == cur and (want == -1 or (want > 0 and k == want) or (want == 0 and q.pgid == p.pgid) or (want < -1 and q.pgid == 0 - want)) then {
+                if q.ppid == kernel.tgid_of(p) and (want == -1 or (want > 0 and k == want) or (want == 0 and q.pgid == p.pgid) or (want < -1 and q.pgid == 0 - want)) then {
                   mine = mine + [k]
                   if dead == none and state_of(tasks, k) == zombie() then dead = some(k)
                 }
@@ -415,7 +486,28 @@ p = { ...p, status: some(11) }
               let stack = cpu.x(regs, 1)
               let shares_memory = int.band(flags, 256) != 0
               let vfork = int.band(flags, 16384) != 0
-              if shares_memory and not vfork then cpu.set_x(regs, 0, kernel.errno(38))
+              let thread = int.band(flags, 65536) != 0
+              if shares_memory and not vfork and not thread then cpu.set_x(regs, 0, kernel.errno(38))
+              else if thread then {
+                let tid = next_pid
+                next_pid = next_pid + 1
+                var child_regs = bytes.slice(regs, 0, cpu.size())
+                cpu.set_x(child_regs, 0, 0)
+                if stack != 0 then cpu.set_xs(child_regs, 31, stack)
+                if int.band(flags, 524288) != 0 then bytes.put_i64_le(child_regs, cpu.at_tls(), cpu.x(regs, 3))
+                var id = bytes.zeros(4)
+                bytes.put_u32_le(id, 0, tid)
+                if int.band(flags, 1048576) != 0 then {
+                  let _ = kernel.give(m, cpu.x(regs, 2), id)
+                }
+                if int.band(flags, 16777216) != 0 then {
+                  let _ = kernel.give(m, cpu.x(regs, 4), id)
+                }
+                let child = { ...p, pid: tid, tgid: kernel.tgid_of(p), pending: 0, wants: 0, waiting_in: 0, status: none, restore_mask: -1, futex: 0, clear_tid: if int.band(flags, 2097152) != 0 then cpu.x(regs, 4) else 0 }
+                tasks = map.set(tasks, tid, { proc: child, mem: bytes.new(), regs: child_regs, state: ready(), code: 0, lender: 0 })
+                cpu.set_x(regs, 0, tid)
+                quiet = 0
+              }
               else {
                 let pid = next_pid
                 next_pid = next_pid + 1
@@ -424,7 +516,7 @@ p = { ...p, status: some(11) }
                 if stack != 0 then cpu.set_xs(child_regs, 31, stack)
                 if int.band(flags, 524288) != 0 then bytes.put_i64_le(child_regs, cpu.at_tls(), cpu.x(regs, 3))
                 cpu.set_x(regs, 0, pid)
-                let child_proc = kernel.count_all({ ...p, pid: pid, ppid: cur, pending: 0, wants: 0, status: none })
+                let child_proc = kernel.count_all({ ...p, pid: pid, ppid: kernel.tgid_of(p), tgid: 0, clear_tid: 0, futex: 0, pending: 0, wants: 0, status: none })
                 if vfork then {
                   let parent = { proc: kernel.share(child_proc, p), mem: bytes.new(), regs: regs, state: lent(), code: 0, lender: lender }
                   tasks = map.set(tasks, cur, parent)
@@ -520,12 +612,12 @@ p = { ...p, status: some(11) }
         for k in map.keys(tasks) {
           if k != cur and can_run(tasks, k) then others_ready = true
         }
-        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none and not others_ready
+        let alone = result == none and cpu.stop(regs) == cpu.slice_over() and cpu.detail(regs) != 1 and p.status == none and not others_ready and not gone
         if alone then cpu.resume(regs)
         if result == none and cpu.stop(regs) == cpu.slice_over() then {
           let blocked_now = cpu.detail(regs) == 1
           let exited = map.contains(tasks, cur) and state_of(tasks, cur) == zombie()
-          if not exited then {
+          if not exited and not gone then {
             cpu.resume(regs)
             tasks = map.set(tasks, cur, { proc: p, mem: m, regs: regs, state: if blocked_now then waiting() else ready(), code: 0, lender: lender })
           }
@@ -561,14 +653,28 @@ p = { ...p, status: some(11) }
               result = some(124)
             },
             some(k) => {
-              let shared = proc_of(tasks, cur)
-              p = kernel.share(shared, proc_of(tasks, k))
-              m = mem_of(tasks, k)
+              let here = map.contains(tasks, cur)
+              let shared = if here then proc_of(tasks, cur) else p
+              let target = proc_of(tasks, k)
+              let group = kernel.tgid_of(target)
+              if here and state_of(tasks, cur) != zombie() and kernel.tgid_of(shared) == group then {
+                m = mem_of(tasks, cur)
+                tasks = map.set(tasks, cur, { ...task_of(tasks, cur), mem: bytes.new() })
+                p = kernel.thread_of(shared, target)
+              } else {
+                let holder = holder_of(tasks, group, k)
+                m = mem_of(tasks, holder)
+                if holder != k then {
+                  tasks = map.set(tasks, holder, { ...task_of(tasks, holder), mem: bytes.new() })
+                }
+                p = kernel.share(shared, if holder == k then target else kernel.thread_of(proc_of(tasks, holder), target))
+              }
               regs = regs_of(tasks, k)
               lender = lender_of(tasks, k)
               tasks = map.remove(tasks, k)
-              tasks = with_proc(tasks, cur, shared)
+              if here then tasks = with_proc(tasks, cur, shared)
               cur = k
+              gone = false
               cpu.resume(regs)
             },
           }
