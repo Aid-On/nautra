@@ -44,7 +44,7 @@ def run(label, extra, program, home):
 first = tempfile.mkdtemp()
 run("pull", {}, "pass", first)
 import shutil
-for label, extra in [("as it is", {}), ("1 thread", {"NAUTRA_COMPILE_THREADS": "1"}), ("2 threads", {"NAUTRA_COMPILE_THREADS": "2"}), ("1 arena", {"MALLOC_ARENA_MAX": "1"}), ("2 arenas", {"MALLOC_ARENA_MAX": "2"}), ("no huge pages", {"NAUTRA_NO_HUGE_PAGES": "1"}), ("small mmap", {"MALLOC_MMAP_THRESHOLD_": "131072", "MALLOC_TRIM_THRESHOLD_": "131072"}), ("1 arena, no huge", {"MALLOC_ARENA_MAX": "1", "NAUTRA_NO_HUGE_PAGES": "1"}), ("all", {"MALLOC_ARENA_MAX": "1", "NAUTRA_NO_HUGE_PAGES": "1", "NAUTRA_COMPILE_THREADS": "1"})]:
+for label, extra in [("as it is", {}), ("2 arenas", {"MALLOC_ARENA_MAX": "2"})]:
     for program, name in (("pass", "pass"), (use, "use")):
         home = tempfile.mkdtemp(); shutil.copytree(first + "/store", home + "/store", dirs_exist_ok=True)
         run(f"{label}, {name}, first", extra, program, home)

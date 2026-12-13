@@ -299,6 +299,40 @@ def mapped_files():
 
 
 @check
+def memory_given_back_and_moved():
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype = libc.mremap.restype = ctypes.c_void_p
+    libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]
+    libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    libc.mremap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_int, ctypes.c_void_p]
+    mib, private, fixed = 1 << 20, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, 16
+    at = libc.mmap(None, 12 * mib, 3, private, -1, 0)
+    for k in range(12):
+        ctypes.memset(at + k * mib, 65 + k, mib)
+    seen = [libc.munmap(at + 4 * mib, 4 * mib)]
+    seen.append((ctypes.string_at(at + 4 * mib - 2, 2), ctypes.string_at(at + 8 * mib, 2)))
+    again = libc.mmap(at + 4 * mib, 4 * mib, 3, private | fixed, -1, 0)
+    seen.append((again == at + 4 * mib, ctypes.string_at(at + 4 * mib, 4 * mib).count(0) == 4 * mib))
+    ctypes.memset(at + 5 * mib, 90, 4096)
+    libc.madvise(ctypes.c_void_p(at + 8 * mib), ctypes.c_size_t(2 * mib), 4)
+    seen.append((ctypes.string_at(at + 9 * mib, 3), ctypes.string_at(at + 10 * mib, 3)))
+    held = libc.mmap(None, 4096, 3, private, -1, 0)
+    moved = libc.mremap(at, 12 * mib, 40 * mib, 1, None)
+    seen.append([ctypes.string_at(moved + k * mib, 1) for k in range(14)] + [ctypes.string_at(moved + 5 * mib + 4095, 2)])
+    seen.append(ctypes.string_at(moved + 12 * mib, 28 * mib).count(0) == 28 * mib)
+    over = libc.mremap(moved, 8 * mib, 8 * mib, 3, moved + 4 * mib)
+    seen.append((over == 2**64 - 1, errno.errorcode.get(ctypes.get_errno())))
+    other = libc.mmap(None, 8 * mib, 3, private, -1, 0)
+    placed = libc.mremap(moved, 8 * mib, 8 * mib, 3, other)
+    seen.append((placed == other, ctypes.string_at(other + 3 * mib, 1), ctypes.string_at(moved + 10 * mib, 1)))
+    ctypes.memset(moved + 20 * mib, 1, 12 * mib)
+    seen.append((libc.munmap(moved + 8 * mib, 32 * mib), libc.munmap(other, 8 * mib), libc.munmap(held, 4096)))
+    fresh = libc.mmap(None, 44 * mib, 3, private, -1, 0)
+    seen.append(ctypes.string_at(fresh, 44 * mib).count(0) == 44 * mib)
+    return seen
+
+
+@check
 def memory_shared_with_a_child():
     m = mmap.mmap(-1, 8192)
     pid = os.fork()

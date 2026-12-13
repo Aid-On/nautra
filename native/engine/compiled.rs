@@ -63,6 +63,9 @@ impl Code for Small {
         self.0.serialize()
     }
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
+        if cfg!(target_arch = "aarch64") {
+            return unsafe { Module::deserialize_file(engine, file) }.map(Small);
+        }
         let bytes = fs::read(file)?;
         unsafe { Module::deserialize(engine, bytes) }.map(Small)
     }

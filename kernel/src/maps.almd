@@ -218,9 +218,31 @@ fn unmap(m: Bytes, at: Int, len: Int) -> Int =
     cut(m, s, at, to)
     let now = state.space(s)
     state.put_room(s, room.give_back(state.room_of(now), int.max(at, base_of(now)), to))
+    given_up(m, s, at, to)
     touched(at, to)
     0
   }
+
+fn given_up(m: Bytes, space: Int, at: Int, to: Int) -> Unit = {
+  let s = state.space(space)
+  var clean = s.clean
+  for (lo, hi) in room.rest(s.clean, int.max(at, base_of(s)), int.min(to, int.min(s.high, bytes.len(m)))) {
+    if user.vacated(m, lo, hi) then {
+      clean = room.with(clean, lo, hi)
+    }
+  }
+  if clean != s.clean then state.put_space(space, { ...state.space(space), clean: clean })
+}
+
+fn carried(mut m: Bytes, from: Int, to: Int, size: Int) -> Unit = {
+  var at = 0
+  while at < size {
+    let n = int.min(65536, size - at)
+    let some_of_it = bytes.slice(m, from + at, from + at + n)
+    bytes.copy_from(m, some_of_it, to + at, 0, n)
+    at = at + n
+  }
+}
 
 fn placed(s: state.Space, want: Int, size: Int, fixed: Bool) -> Option[(Int, room.Room)] =
   if not fixed then room.take(state.room_of(s), size, reach())
@@ -291,14 +313,14 @@ fn remap(mut m: Bytes, old: Int, old_size: Int, new_size: Int, flags: Int, to: I
     old
   }
   else if int.band(flags, 1) == 0 then -12
+  else if int.band(flags, 2) != 0 and to < old + had and old < to + want then -22
   else match (if int.band(flags, 2) != 0 then placed(s, to, want, true) else room.take(r, want, reach())) {
     none => -12,
     some((addr, left)) => if not widened(m, s, addr + want) then -12 else {
       if int.band(flags, 2) != 0 then cut(m, at, addr, addr + want)
       state.put_room(at, left)
-      let kept = bytes.slice(m, old, old + int.min(had, want))
       emptied_at(m, at, addr, want, false)
-      bytes.copy_from(m, kept, addr, 0, bytes.len(kept))
+      carried(m, old, addr, int.min(had, want))
       match region {
         some(x) => {
           let _ = state.use_shared(x.object, 1)
