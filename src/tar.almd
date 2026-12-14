@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+
+type Entry = { name: String, data: Bytes, dir: Bool }
+
+let BLOCK = 512
+
+let FILE_MODE = 420
+
+let DIR_MODE = 493
+
+fn octal(n: Int, width: Int) -> Bytes =
+  bytes.from_string(string.pad_start(int.to_string_radix(n, 8), width - 1, "0")) + bytes.from_list([0])
+
+fn field(text: String, width: Int) -> Bytes = bytes.pad_end(bytes.from_string(text), width, 0)
+
+fn padded(data: Bytes) -> Bytes = {
+  let over = bytes.len(data) % BLOCK
+  if over == 0 then data else data + bytes.zeros(BLOCK - over)
+}
+
+fn header(e: Entry, mtime: Int) -> Bytes! = {
+  let name = if e.dir and not string.ends_with(e.name, "/") then e.name + "/" else e.name
+  guard string.byte_len(name) <= 100 else err("'${name}' is longer than a tar header's 100 bytes")
+  guard not string.starts_with(name, "/") and not list.contains(string.split(name, "/"), "..") else err("'${name}' is not a path inside the layer")
+  let size = if e.dir then 0 else bytes.len(e.data)
+  let front = field(name, 100) + octal(if e.dir then DIR_MODE else FILE_MODE, 8) + octal(0, 8) + octal(0, 8) + octal(size, 12) + octal(mtime, 12)
+  let back = bytes.from_string(if e.dir then "5" else "0") + bytes.zeros(100) + bytes.from_string("ustar") + bytes.from_list([0]) + bytes.from_string("00") + field("root", 32) + field("root", 32) + octal(0, 8) + octal(0, 8) + bytes.zeros(155)
+  let blank = bytes.pad_end(front + bytes.repeat(bytes.from_string(" "), 8) + back, BLOCK, 0)
+  let sum = bytes.sum(blank)
+  ok(bytes.pad_end(front + bytes.from_string(string.pad_start(int.to_string_radix(sum, 8), 6, "0")) + bytes.from_list([0, 32]) + back, BLOCK, 0))
+}
+
+fn archive(entries: List[Entry], mtime: Int) -> Bytes! = {
+  let blocks = entries |> list.map((e) => header(e, mtime)! + (if e.dir then bytes.new() else padded(e.data)))!
+  ok(list.fold(blocks, bytes.new(), (all, b) => all + b) + bytes.zeros(2 * BLOCK))
+}
+
+test "a file's header is ustar, owned by root and readable by all" {
+  let tarred = archive([Entry { name: "app", data: bytes.new(), dir: true }, Entry { name: "app/a.txt", data: bytes.from_string("hi"), dir: false }], 0)!
+  assert_eq(bytes.len(tarred), 5 * BLOCK)
+  assert_eq(bytes.to_string_lossy(bytes.slice(tarred, 0, 4)), "app/")
+  assert_eq(bytes.get_u8(tarred, 156), some(53))
+  let file = bytes.slice(tarred, BLOCK, 2 * BLOCK)
+  assert_eq(bytes.to_string_lossy(bytes.slice(file, 0, 9)), "app/a.txt")
+  assert_eq(bytes.to_string_lossy(bytes.slice(file, 100, 107)), "0000644")
+  assert_eq(bytes.to_string_lossy(bytes.slice(file, 124, 135)), "00000000002")
+  assert_eq(bytes.to_string_lossy(bytes.slice(file, 257, 262)), "ustar")
+  assert_eq(bytes.to_string_lossy(bytes.slice(file, 265, 269)), "root")
+  assert_eq(bytes.to_string_lossy(bytes.slice(tarred, 2 * BLOCK, 2 * BLOCK + 2)), "hi")
+}
+
+test "the checksum is the sum of the header with its own field as spaces" {
+  let tarred = archive([Entry { name: "x", data: bytes.from_string("abc"), dir: false }], 1700000000)!
+  let head = bytes.slice(tarred, 0, BLOCK)
+  let written = int.parse_radix(bytes.to_string_lossy(bytes.slice(head, 148, 154)), 8)!
+  let blanked = bytes.slice(head, 0, 148) + bytes.repeat(bytes.from_string(" "), 8) + bytes.slice(head, 156, BLOCK)
+  assert_eq(written, bytes.sum(blanked))
+  assert_eq(int.parse_radix(bytes.to_string_lossy(bytes.slice(head, 136, 147)), 8)!, 1700000000)
+}
+
+test "the same entries make the same bytes" {
+  let entries = [Entry { name: "app/n.toml", data: bytes.from_string("[agent]\n"), dir: false }]
+  assert_eq(archive(entries, 5)!, archive(entries, 5)!)
+}
+
+test "a name that leaves the layer or does not fit is refused" {
+  assert(result.is_err(archive([Entry { name: "/etc/passwd", data: bytes.new(), dir: false }], 0)))
+  assert(result.is_err(archive([Entry { name: "app/../../x", data: bytes.new(), dir: false }], 0)))
+  assert(result.is_err(archive([Entry { name: string.repeat("a", 101), data: bytes.new(), dir: false }], 0)))
+}
