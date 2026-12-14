@@ -113,15 +113,12 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 static NO_HUGE_PAGES: extern "C" fn() = {
     extern "C" fn small_pages_only() {
         const PR_SET_THP_DISABLE: std::ffi::c_int = 41;
-        const PR_THP_DISABLE_EXCEPT_ADVISED: std::ffi::c_ulong = 1 << 1;
         unsafe extern "C" {
             fn prctl(option: std::ffi::c_int, ...) -> std::ffi::c_int;
             fn getenv(name: *const std::ffi::c_char) -> *mut std::ffi::c_char;
         }
         unsafe {
-            if getenv(c"MIMALLOC_ALLOW_THP".as_ptr()).is_null()
-                && prctl(PR_SET_THP_DISABLE, 1 as std::ffi::c_ulong, PR_THP_DISABLE_EXCEPT_ADVISED, 0 as std::ffi::c_ulong, 0 as std::ffi::c_ulong) != 0
-            {
+            if getenv(c"MIMALLOC_ALLOW_THP".as_ptr()).is_null() {
                 prctl(PR_SET_THP_DISABLE, 1 as std::ffi::c_ulong, 0 as std::ffi::c_ulong, 0 as std::ffi::c_ulong, 0 as std::ffi::c_ulong);
             }
         }
