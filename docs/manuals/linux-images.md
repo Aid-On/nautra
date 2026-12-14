@@ -159,10 +159,12 @@ held at its most:
 
 | | x86-64 | arm64 |
 | --- | --- | --- |
-| redis | 23,898,851 answers, 233 MiB | 12,883,413 answers, 225 MiB |
-| a Python web server that starts a process every hundredth request | 700,392 answers, 397 MiB | 544,679 answers, 395 MiB |
+| redis | 18,897,640 answers, 227 MiB | 23,389,028 answers, 219 MiB |
+| a Python web server that starts a process every hundredth request | 702,720 answers, 385 MiB | 531,035 answers, 389 MiB |
 
-None was wrong, and in the last half hour none grew by more than 0.3 MiB.
+None was wrong. In the last half hour the most one of them grew was 5.2 MiB:
+redis on x86-64, which was mostly between 162 and 167 MiB through the
+hour.
 
 ## What it does not do
 
