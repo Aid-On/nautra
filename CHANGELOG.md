@@ -5,6 +5,21 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## 0.6.2 — 2026-12-14
+
+### Fixed
+
+- An empty request a Linux image sends out, such as a `POST` that starts an
+  upload, keeps its `Content-Length: 0`. Without it, Google's servers refused
+  the request with 411: `crane` could not push to Artifact Registry from
+  `nautra run --linux`.
+- A run of a Linux image reads a layer's files when the program reads them,
+  instead of reading every layer whole before it starts.
+  On one x86-64 machine, `/bin/echo` in `python:3.13-alpine` ends in 0.20 s
+  instead of 0.27 s and holds 287 MB instead of 338 MB.
+- A layer's file is opened through its read-only mount, so that no link
+  swapped in on the way can lead out of the mount.
+
 ## 0.6.1 — 2026-12-14
 
 ### Fixed
