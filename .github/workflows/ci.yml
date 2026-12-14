@@ -119,8 +119,14 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
       - name: What a request may be, decided
         run: cargo test --manifest-path scripts/engine-tests/Cargo.toml --target-dir target/engine-tests
+      - name: The musl target and its C compiler
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - run: bash scripts/install-almide.sh
-      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Built as a release is
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
       - run: python3 scripts/linux_guest.py target/nautra
       - name: The same with the key put in the guest has to fail
         run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
@@ -160,8 +166,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
         run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: The musl target and its C compiler
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - run: bash scripts/install-almide.sh
-      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Built as a release is
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
       - name: Common images answer as recorded, on nautra's kernel
         env:
           COMPAT_TIMEOUT: "180"
@@ -174,8 +186,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
         run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: The musl target and its C compiler
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - run: bash scripts/install-almide.sh
-      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Built as a release is
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
       - name: The recorded answers are those of arm64 Linux
         run: |
           python3 scripts/compat.py target/nautra --record target/compat-expected.json; a=$?

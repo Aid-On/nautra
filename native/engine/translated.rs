@@ -142,6 +142,7 @@ impl Pool {
 
 fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
     let (lock, ready) = shared;
+    let mut used = false;
     loop {
         let job = {
             let Ok(mut queue) = lock.lock() else { return };
@@ -152,6 +153,16 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
                 if queue.closed {
                     return;
                 }
+                if used {
+                    used = false;
+                    drop(queue);
+                    give_back();
+                    queue = match lock.lock() {
+                        Ok(queue) => queue,
+                        Err(_) => return,
+                    };
+                    continue;
+                }
                 queue = match ready.wait(queue) {
                     Ok(queue) => queue,
                     Err(_) => return,
@@ -159,6 +170,7 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             }
         };
         job();
+        used = true;
     }
 }
 
@@ -169,7 +181,15 @@ pub(super) fn give_back() {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+#[cfg(target_env = "musl")]
+pub(super) fn give_back() {
+    unsafe extern "C" {
+        fn mi_collect(force: bool);
+    }
+    unsafe { mi_collect(true) };
+}
+
+#[cfg(not(any(target_env = "musl", all(target_os = "linux", target_env = "gnu"))))]
 pub(super) fn give_back() {}
 
 #[derive(Default)]

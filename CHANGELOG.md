@@ -5,6 +5,14 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## Unreleased
+
+### Fixed
+
+- A released nautra on Linux holds less memory while a Linux image's code is
+  translated: what the translation used is given back once no more of it is
+  waiting. The same runs that held up to 485 MiB hold up to 437 MiB.
+
 ## 0.6.0 — 2026-12-14
 
 ### Added

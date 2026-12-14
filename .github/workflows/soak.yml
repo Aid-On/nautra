@@ -35,8 +35,16 @@ jobs:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
         run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: The musl target and its C compiler
+        run: |
+          rustup target add "$(uname -m)-unknown-linux-musl"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
       - run: bash scripts/install-almide.sh
-      - run: .tools/almide/almide build src/main.almd -o target/nautra
+      - name: Built as a release is
+        run: .tools/almide/almide build src/main.almd --release --target-cpu portable --target linux-musl -o target/nautra
+      - name: The kernel this runs on
+        run: uname -r; cat /sys/kernel/mm/transparent_hugepage/enabled
       - name: Every answer right, and no more memory in the last half
         run: python3 scripts/soak.py target/nautra ${{ matrix.what }} --minutes "$MINUTES" --report target/soak.json
       - name: A server that leaks has to fail

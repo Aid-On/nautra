@@ -18,7 +18,7 @@ held_by = ""
 
 
 def expect(name, condition, detail=""):
-    print(("ok   " if condition else "FAIL ") + name + ("" if condition else f": {str(detail)[-900:]}"), flush=True)
+    print(("ok   " if condition else "FAIL ") + name + ("" if condition else f": {str(detail) if len(str(detail)) < 1800 else str(detail)[:900] + ' ... ' + str(detail)[-900:]}"), flush=True)
     if not condition:
         failed.append(name)
 
