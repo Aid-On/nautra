@@ -88,7 +88,11 @@ async fn answer(gate: Arc<Gate>, name: Arc<String>, port: u16, secure: bool, req
         parts.headers.remove(header);
     }
     parts.headers.insert(http::header::HOST, host);
+    let empty = parts.headers.get(http::header::CONTENT_LENGTH).is_some_and(|length| length.as_bytes() == b"0");
     parts.headers.remove(http::header::CONTENT_LENGTH);
+    if empty {
+        parts.headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    }
     let head_only = parts.method == http::Method::HEAD;
     let body = body.map_err(Error::from).boxed_unsync();
     let sending = match gate.outbound.lock() {

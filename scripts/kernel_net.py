@@ -29,6 +29,20 @@ class Echo(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        length = self.headers.get("Content-Length")
+        seen.append((self.headers.get("Host", ""), self.path, length))
+        if length is None:
+            self.send_response(411)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = f"POST {self.path} {len(self.rfile.read(int(length)))}\n".encode()
+        self.send_response(202)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *_):
         pass
 
@@ -85,5 +99,9 @@ expect("the placeholder sent to another host is refused", code != 0 and not any(
 seen.clear()
 code, out, err = run("--secret", f"API_KEY@api.test:{api}", "--allow-net", f"127.0.0.1:{api}", python, "python3", "-c", f"import os, urllib.request; print(urllib.request.urlopen(urllib.request.Request('https://api.test:{api}/py', headers={{'Authorization': 'Bearer ' + os.environ['API_KEY']}})).read().decode().split()[0])")
 expect("Python reaches the host over HTTPS with the key put on", code == 0 and out.strip() == "GET" and seen == [(f"api.test:{api}", "/py", f"Bearer {real}")], (code, out, err[-400:], seen))
+
+seen.clear()
+code, out, err = run("--allow-net", f"api.test:{api}", "--allow-net", f"127.0.0.1:{api}", python, "python3", "-c", f"import urllib.request; print(urllib.request.urlopen(urllib.request.Request('https://api.test:{api}/uploads/', data=b'', method='POST')).read().decode().strip())")
+expect("an empty POST goes out with its Content-Length: 0", code == 0 and out.strip() == "POST /uploads/ 0" and seen == [(f"api.test:{api}", "/uploads/", "0")], (code, out, err[-400:], seen))
 
 sys.exit(1 if failed else 0)
