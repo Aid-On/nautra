@@ -159,7 +159,6 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             }
         };
         job();
-        give_back();
     }
 }
 
