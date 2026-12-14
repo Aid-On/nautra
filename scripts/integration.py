@@ -2655,7 +2655,8 @@ def docker_line_checks(n, wasm, work):
     check("docker: info says what there is", n("info"), 0, out="Containers: ")
     check("docker: system df says what it takes", n("system", "df"), 0, out="TYPE           TOTAL  ACTIVE  SIZE")
     check("docker: build takes Docker's options that change nothing", n("build", "-q", "--no-cache", "--pull", "--platform", "wasi/wasm", hello), 0, out="sha256:")
-    check("docker: and refuses another platform", n("build", "--platform", "linux/amd64", hello), 125, err="nautra runs WebAssembly")
+    check("docker: and refuses another platform", n("build", "--platform", "windows/amd64", hello), 125, err="nautra runs WebAssembly")
+    check("docker: a Linux platform builds from a nautra.toml, not a .wasm", n("build", "--platform", "linux/amd64", hello), 125, err="takes a nautra.toml")
     check("docker: a log has no times to show yet", n("logs", "-t", "x"), 125, err="a run's log has no times in it yet")
 
 
@@ -3031,7 +3032,8 @@ def platform_image_checks(n, registry, work):
             if answer[0] == 200:
                 break
             time.sleep(0.5)
-        expect("the image runs the nautra.toml it carries", answer == (200, "hello, platform\n") or answer[1].strip() == "hello, platform", answer)
+        logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True, timeout=60)
+        expect("the image runs the nautra.toml it carries", answer[0] == 200 and answer[1].strip() == "hello, platform", (answer, logs.stdout[-800:], logs.stderr[-800:]))
     finally:
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
 

@@ -81,6 +81,22 @@ fn config_for(base: Value, diff_id: String, command: List[String], created: Stri
 
 fn epoch(seconds: Int) -> String = datetime.to_iso(seconds)
 
+fn is_header(line: String) -> Bool = string.starts_with(string.trim(line), "[")
+
+fn opens_build(line: String) -> Bool = {
+  let t = string.trim(line)
+  t == "[build]" or (string.starts_with(t, "[build]") and string.starts_with(string.trim(string.drop(t, 7)), "#"))
+}
+
+fn without_build(text: String) -> String = {
+  let (_, kept) = string.split(text, "\n") |> list.fold((false, []), ((inside, kept), line) => {
+    let header = is_header(line)
+    let now_inside = if header then opens_build(line) else inside
+    if now_inside then (true, kept) else (false, kept + [line])
+  })
+  list.join(kept, "\n")
+}
+
 effect fn build(store_dir: String, toml_file: String, base: oci.Descriptor, platform: String, seconds: Int) -> oci.Descriptor = {
   let text = fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!
   let doc = engine.toml(text) |> result.map_err((e) => "${toml_file}: ${e}")!
@@ -92,14 +108,18 @@ effect fn build(store_dir: String, toml_file: String, base: oci.Descriptor, plat
   }
   let named = images_named(doc) |> list.map((i) => carried(i) |> result.map_err((e) => "${toml_file}: ${e}")!)! |> list.unique
   let file_name = path.basename(toml_file)
-  let files = [(toml_file, file_name)] + (named |> list.map((rel) => (path.join(dir, rel), rel)))
-  let inside = files |> list.map(((_, rel)) => "${IN_IMAGE}/${rel}")
+  let carried_toml = without_build(text)
+  let check_doc = engine.toml(carried_toml) |> result.map_err((e) => "${toml_file}: ${e}")!
+  guard option.is_none(value.get(check_doc, "build")) else err("${toml_file}: write [build] as a table of its own, so that it can be left out of the image")!
+  let files = named |> list.map((rel) => (path.join(dir, rel), rel))
+  let inside = ["${IN_IMAGE}/${file_name}"] + (files |> list.map(((_, rel)) => "${IN_IMAGE}/${rel}"))
   let dir_entries = ([IN_IMAGE] + directories(inside)) |> list.unique |> list.sort |> list.map((d) => tar.Entry { name: d, data: bytes.new(), dir: true })
-  let file_entries = files |> list.map(((host, rel)) => tar.Entry {
+  let toml_entry = tar.Entry { name: "${IN_IMAGE}/${file_name}", data: bytes.from_string(carried_toml), dir: false }
+  let file_entries = [toml_entry] + (files |> list.map(((host, rel)) => tar.Entry {
     name: "${IN_IMAGE}/${rel}",
     data: fs.read_bytes(host) |> result.map_err((e) => "cannot read ${host}: ${e}")!,
     dir: false,
-  })!
+  })!)
   let tarred = tar.archive(dir_entries + file_entries, seconds)!
   let packed = zlib.gzip(tarred)!
   let created = epoch(seconds)
@@ -154,4 +174,11 @@ test "the config keeps the base's and adds the layer and the command" {
   let rootfs = value.get(made, "rootfs") ?? value.object([])
   assert_eq(value.get_array(rootfs, "diff_ids"), some([value.string("sha256:aa"), value.string("sha256:bb")]))
   assert_eq(list.len(value.get_array(made, "history") ?? []), 2)
+}
+
+test "the [build] table is left out of the file the image carries" {
+  let text = "[agent]\nimage = \"a.wasm\"\n\n[build]\nfrom = \"x\"\n\n[invoke]\nlisten = \"8080\"\n"
+  assert_eq(without_build(text), "[agent]\nimage = \"a.wasm\"\n\n[invoke]\nlisten = \"8080\"\n")
+  assert_eq(without_build("[build] # base\nfrom = \"x\"\n[agent]\nimage = \"a.wasm\""), "[agent]\nimage = \"a.wasm\"")
+  assert_eq(without_build("[agent]\nimage = \"a.wasm\""), "[agent]\nimage = \"a.wasm\"")
 }
