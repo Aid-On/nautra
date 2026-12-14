@@ -48,8 +48,8 @@ api = serve("api.test", True)
 evil = serve("evil.test", True)
 env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NAUTRA_HOME": str(work / "home"), "NAUTRA_TEST_RESOLVE": "api.test=127.0.0.1;evil.test=127.0.0.1", "NAUTRA_TEST_ROOT": str(work / "ca.pem"), "API_KEY": real}
 failed = 0
-alpine = "docker.io/library/alpine:3.22"
-python = "docker.io/library/python:3.13-alpine"
+alpine = "mirror.gcr.io/library/alpine:3.22"
+python = "mirror.gcr.io/library/python:3.13-alpine"
 
 
 def run(*args):

@@ -4,7 +4,7 @@
 
     python3 scripts/linux_guest.py target/nautra
 
-Needs openssl and Docker Hub, for python:3.13-alpine. The servers are local and the key is
+Needs openssl and mirror.gcr.io, for python:3.13-alpine. The servers are local and the key is
 random."""
 import base64, gzip, hashlib, http.server, io, json, os, pathlib, re, secrets, ssl, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 

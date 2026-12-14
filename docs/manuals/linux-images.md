@@ -138,30 +138,31 @@ without growing (`scripts/soak.py`).
 
 ## Measured
 
-From start to end on GitHub's four-core arm64 machine, 2026-12-14, the first
-time each was run there; the Linux column is the same command on the machine
-itself.
+From start to end on GitHub's four-core arm64 machine, 2026-12-14, with nautra
+built as a release is, the first time each was run there; the Linux column is
+the same command on the machine itself. These machines are not all alike: on
+another one the same commands took up to twice as long on nautra.
 
 | | Linux | nautra |
 | --- | --- | --- |
-| `apt-get install` in `debian`, and the command used | 2.8 s | 65 s |
-| `pip install` with a C extension, and the package used | 1.7 s | 37 s |
-| `pip install numpy`, and linear algebra with it | 3.5 s | 57 s |
-| `npm install`, and the package used | 1.4 s | 68 s |
-| a loop of JavaScript | 0.8 s | 1.9 s |
-| Python threads and child processes at once | 0.4 s | 4.8 s |
-| redis with its port published, written and read | 1.5 s | 6.1 s |
-| a web server in Go with its port published | 0.9 s | 2.4 s |
+| `apt-get install` in `debian`, and the command used | 2.8 s | 54 s |
+| `pip install` with a C extension, and the package used | 1.6 s | 33 s |
+| `pip install numpy`, and linear algebra with it | 3.7 s | 51 s |
+| `npm install`, and the package used | 1.1 s | 61 s |
+| a loop of JavaScript | 0.4 s | 2.2 s |
+| Python threads and child processes at once | 0.5 s | 4.8 s |
+| redis with its port published, written and read | 1.8 s | 6.4 s |
+| a web server in Go with its port published | 0.8 s | 1.9 s |
 
 An hour of load from six clients, every answer checked, and the memory nautra
 held at its most:
 
 | | x86-64 | arm64 |
 | --- | --- | --- |
-| redis | 15,601,508 answers, 259 MiB | 11,674,720 answers, 251 MiB |
-| a Python web server that starts a process every hundredth request | 729,924 answers, 469 MiB | 834,338 answers, 459 MiB |
+| redis | 23,898,851 answers, 233 MiB | 12,883,413 answers, 225 MiB |
+| a Python web server that starts a process every hundredth request | 700,392 answers, 397 MiB | 544,679 answers, 395 MiB |
 
-None was wrong, and in the last half hour none grew by more than 2.1 MiB.
+None was wrong, and in the last half hour none grew by more than 0.3 MiB.
 
 ## What it does not do
 
