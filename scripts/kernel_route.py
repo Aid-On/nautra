@@ -23,14 +23,14 @@ def check(name, ok, seen):
         failed.append(name)
 
 
-code, out, err = run("--linux", "-q", "docker.io/nginxinc/nginx-unprivileged:alpine", "sh", "-c",
+code, out, err = run("--linux", "-q", "mirror.gcr.io/nginxinc/nginx-unprivileged:alpine", "sh", "-c",
                      "id; echo $HOME; touch /etc/x 2>&1; cat /etc/shadow 2>&1; cd /tmp && touch y && ls -ln y")
 check("the image's user runs the program and is held to the file modes",
       code == 0 and out.startswith("uid=101(nginx) gid=101(nginx) groups=101(nginx),101(nginx)\n/var/cache/nginx\n")
       and "touch: /etc/x: Permission denied" in out and "can't open '/etc/shadow': Permission denied" in out
       and "-rw-r--r--" in out and "101      101" in out, (code, out, err))
 
-code, out, err = run("--linux", "-q", "docker.io/library/redis:7-alpine", "pwd")
+code, out, err = run("--linux", "-q", "mirror.gcr.io/library/redis:7-alpine", "pwd")
 check("the image's working directory is where the program starts", (code, out) == (0, "/data\n"), (code, out, err))
 
 (work / "rw" / "sub").mkdir(parents=True)
@@ -40,7 +40,7 @@ check("the image's working directory is where the program starts", (code, out) =
 (work / "rw" / "s.sh").write_text("#!/bin/sh\necho script ran\n")
 (work / "rw" / "s.sh").chmod(0o755)
 (work / "ro" / "k").write_text("keep\n")
-code, out, err = run("-v", "./rw:/work", "-v", "./ro:/etc/conf:ro", "--linux", "-q", "docker.io/library/alpine:3.22", "sh", "-c",
+code, out, err = run("-v", "./rw:/work", "-v", "./ro:/etc/conf:ro", "--linux", "-q", "mirror.gcr.io/library/alpine:3.22", "sh", "-c",
                      "cat /work/a.txt /work/sub/b; /work/s.sh; echo new > /work/n.txt; mkdir /work/d; echo x > /work/d/y; "
                      "rm /work/sub/b; mv /work/a.txt /work/c.txt; cat /etc/conf/k; echo z > /etc/conf/k; echo $?")
 check("a mounted directory is read, and written back", code == 0 and out.startswith("hello\ninner\nscript ran\nkeep\n")
@@ -52,12 +52,12 @@ check("the changes are on this machine, and the read-only one is not changed",
       and (work / "ro" / "k").read_text() == "keep\n", files)
 
 program = "import json, sys; print(json.load(sys.stdin)['a'] * 2)"
-answers = [run("--linux", "-q", "--warm", "-i", "docker.io/library/python:3.13-alpine", "python3", "-c", program, stdin=f'{{"a": {k}}}') for k in [1, 2, 3]]
+answers = [run("--linux", "-q", "--warm", "-i", "mirror.gcr.io/library/python:3.13-alpine", "python3", "-c", program, stdin=f'{{"a": {k}}}') for k in [1, 2, 3]]
 check("a --warm program is started once and each run goes on from it",
       [(c, o) for c, o, _ in answers] == [(0, "2\n"), (0, "4\n"), (0, "6\n")]
       and len(list(home.rglob("*.kept"))) == 1, (answers, list(home.rglob("*.kept"))))
 
-code, out, err = run("--linux", "-q", "docker.io/library/python:3.13-alpine", "python3", "-c",
+code, out, err = run("--linux", "-q", "mirror.gcr.io/library/python:3.13-alpine", "python3", "-c",
                      (pathlib.Path(__file__).resolve().parent.parent / "kernel/check/room.py").read_text())
 check("memory a program gives back is used again, and what it holds is kept",
       (code, out) == (0, "maps given back 1000 times\nblocks 1280\nthreads 150\nmixed 0 wrong\nchildren 0 1 2 3 4 5 6 7\n"), (code, out, err))

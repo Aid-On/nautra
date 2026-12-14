@@ -13,6 +13,6 @@ say() {
 }
 say "on the processor" "$("$work/threads" 2>&1 || true)"
 for jit in on off; do
-  say "on nautra's kernel, translation $jit" "$(NAUTRA_KERNEL_JIT=$jit "$nautra" run --linux -q -v "$work:/t:ro" docker.io/library/alpine:3.22 /t/threads 2>&1 || true)"
+  say "on nautra's kernel, translation $jit" "$(NAUTRA_KERNEL_JIT=$jit "$nautra" run --linux -q -v "$work:/t:ro" mirror.gcr.io/library/alpine:3.22 /t/threads 2>&1 || true)"
 done
 exit $status
