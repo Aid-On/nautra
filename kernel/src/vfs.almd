@@ -409,8 +409,11 @@ fn put_in(dir: Int, name: String, n: nodes.Node) -> Int = {
   }
 }
 
-fn add_layer(data: Bytes) -> Unit = {
-  let layer = nodes.add_layer_bytes(data)
+fn add_layer(data: Bytes) -> Unit = parse_layer(nodes.add_layer_bytes(data), bytes.len(data))
+
+fn add_layer_file(id: Int) -> Unit = parse_layer(nodes.add_layer_file(id), nodes.layer_size(id))
+
+fn parse_layer(layer: Int, total: Int) -> Unit = {
   let first = nodes.next()
   var kept: Map[Int, Bool] = map.new()
   var at = 0
@@ -419,71 +422,74 @@ fn add_layer(data: Bytes) -> Unit = {
   var size_said = -1
   var last = "/"
   var last_dir = nodes.root()
-  let total = bytes.len(data)
-  while at + 512 <= total and bits.byte(data, at) != 0 {
-    let flag = bits.byte(data, at + 156)
-    let size = if size_said >= 0 and flag != 120 and flag != 103 then size_said else octal(data, at + 124, 12)
-    let body = at + 512
-    if flag == 76 then long_name = text(data, body, size)
-    else if flag == 75 then long_link = text(data, body, size)
-    else if flag == 120 then {
-      let fields = pax(bytes.to_string_lossy(bytes.slice(data, body, body + size)))
-      long_name = map.get(fields, "path") ?? long_name
-      long_link = map.get(fields, "linkpath") ?? long_link
-      size_said = int.parse(map.get(fields, "size") ?? "") ?? -1
-    }
-    else if flag == 103 then ()
-    else {
-      let prefix = if bits.byte(data, at + 257) == 117 and bits.byte(data, at + 263) == 48 and bits.byte(data, at + 345) != 0 then text(data, at + 345, 155) + "/" else ""
-      let full = if long_name == "" then prefix + text(data, at, 100) else long_name
-      let link = if long_link == "" then text(data, at + 157, 100) else long_link
-      long_name = ""
-      long_link = ""
-      size_said = -1
-      let parts = climbed(string.split(full, "/"))
-      let name = list.last(parts) ?? ""
-      let above = list.take(parts, int.max(list.len(parts) - 1, 0))
-      let key = list.join(above, "/")
-      if key != last then {
-        last = key
-        last_dir = directory_at(above)
+  var going = true
+  while going and at + 512 <= total {
+    let h = nodes.piece(layer, at, 512)
+    if bits.byte(h, 0) == 0 then going = false else {
+      let flag = bits.byte(h, 156)
+      let size = if size_said >= 0 and flag != 120 and flag != 103 then size_said else octal(h, 124, 12)
+      let body = at + 512
+      if flag == 76 then long_name = text(nodes.piece(layer, body, size), 0, size)
+      else if flag == 75 then long_link = text(nodes.piece(layer, body, size), 0, size)
+      else if flag == 120 then {
+        let fields = pax(bytes.to_string_lossy(nodes.piece(layer, body, size)))
+        long_name = map.get(fields, "path") ?? long_name
+        long_link = map.get(fields, "linkpath") ?? long_link
+        size_said = int.parse(map.get(fields, "size") ?? "") ?? -1
       }
-      let dir = last_dir
-      if string.starts_with(name, ".wh.") then {
-        if name == ".wh..wh..opq" then {
-          for kid in nodes.names(dir) {
-            let ino = nodes.child(dir, kid)
-            if ino < first and not map.contains(kept, ino) then nodes.discard(nodes.detach(dir, kid))
+      else if flag == 103 then ()
+      else {
+        let prefix = if bits.byte(h, 257) == 117 and bits.byte(h, 263) == 48 and bits.byte(h, 345) != 0 then text(h, 345, 155) + "/" else ""
+        let full = if long_name == "" then prefix + text(h, 0, 100) else long_name
+        let link = if long_link == "" then text(h, 157, 100) else long_link
+        long_name = ""
+        long_link = ""
+        size_said = -1
+        let parts = climbed(string.split(full, "/"))
+        let name = list.last(parts) ?? ""
+        let above = list.take(parts, int.max(list.len(parts) - 1, 0))
+        let key = list.join(above, "/")
+        if key != last then {
+          last = key
+          last_dir = directory_at(above)
+        }
+        let dir = last_dir
+        if string.starts_with(name, ".wh.") then {
+          if name == ".wh..wh..opq" then {
+            for kid in nodes.names(dir) {
+              let ino = nodes.child(dir, kid)
+              if ino < first and not map.contains(kept, ino) then nodes.discard(nodes.detach(dir, kid))
+            }
+          } else {
+            let gone = string.slice(name, 4, string.len(name))
+            if nodes.child(dir, gone) != 0 then nodes.discard(nodes.detach(dir, gone))
+          }
+          last = "/"
+        } else if flag == 49 then {
+          let target = climbed(string.split(link, "/"))
+          let ino = nodes.child(directory_at(list.take(target, int.max(list.len(target) - 1, 0))), list.last(target) ?? "")
+          if ino != 0 and nodes.child(dir, name) != ino then {
+            if nodes.child(dir, name) != 0 then nodes.discard(nodes.detach(dir, name))
+            nodes.attach(dir, name, ino)
+            kept = map.set(kept, ino, true)
           }
         } else {
-          let gone = string.slice(name, 4, string.len(name))
-          if nodes.child(dir, gone) != 0 then nodes.discard(nodes.detach(dir, gone))
-        }
-        last = "/"
-      } else if flag == 49 then {
-        let target = climbed(string.split(link, "/"))
-        let ino = nodes.child(directory_at(list.take(target, int.max(list.len(target) - 1, 0))), list.last(target) ?? "")
-        if ino != 0 and nodes.child(dir, name) != ino then {
-          if nodes.child(dir, name) != 0 then nodes.discard(nodes.detach(dir, name))
-          nodes.attach(dir, name, ino)
-          kept = map.set(kept, ino, true)
-        }
-      } else {
-        let kind = kind_of(flag)
-        let long = if kind == nodes.regular() then size else 0
-        let when = octal(data, at + 136, 12) * 1000000000
-        let n = { ...nodes.blank(kind, int.band(octal(data, at + 100, 8), 4095)), uid: octal(data, at + 108, 8), gid: octal(data, at + 116, 8), size: long, atime: when, mtime: when, ctime: when, link: if kind == nodes.symlink() then link else "", layer: if kind == nodes.regular() then layer else -1, at: body, base: long, rdev: if kind == nodes.character() or kind == nodes.block() then octal(data, at + 329, 8) * 256 + octal(data, at + 337, 8) else 0 }
-        if name == "" then {
-          let old = nodes.get(nodes.root())
-          nodes.put(nodes.root(), { ...n, nlink: old.nlink, up: nodes.root() })
-        } else {
-          let ino = put_in(dir, name, n)
-          kept = map.set(kept, ino, true)
-          if kind == nodes.symlink() then last = "/"
+          let kind = kind_of(flag)
+          let long = if kind == nodes.regular() then size else 0
+          let when = octal(h, 136, 12) * 1000000000
+          let n = { ...nodes.blank(kind, int.band(octal(h, 100, 8), 4095)), uid: octal(h, 108, 8), gid: octal(h, 116, 8), size: long, atime: when, mtime: when, ctime: when, link: if kind == nodes.symlink() then link else "", layer: if kind == nodes.regular() then layer else -1, at: body, base: long, rdev: if kind == nodes.character() or kind == nodes.block() then octal(h, 329, 8) * 256 + octal(h, 337, 8) else 0 }
+          if name == "" then {
+            let old = nodes.get(nodes.root())
+            nodes.put(nodes.root(), { ...n, nlink: old.nlink, up: nodes.root() })
+          } else {
+            let ino = put_in(dir, name, n)
+            kept = map.set(kept, ino, true)
+            if kind == nodes.symlink() then last = "/"
+          }
         }
       }
+      at = body + (size + 511) / 512 * 512
     }
-    at = body + (size + 511) / 512 * 512
   }
 }
 
