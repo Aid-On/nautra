@@ -1343,9 +1343,10 @@ local effect fn build_for_platform(line: BuildLine, context: String) -> oci.Desc
   guard not string.ends_with(toml_file, ".wasm") else err("build --platform ${line.platform} takes a nautra.toml, not a .wasm: the image runs a composition (write [agent] image = \"${path.basename(toml_file)}\" in one)")!
   let doc = engine.toml(fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!) |> result.map_err((e) => "${toml_file}: ${e}")!
   let base = reference.parse(compose.build_from(doc) |> result.map_err((e) => "${toml_file}: ${e}")! ?? container.default_base(help.VERSION))!
+  let planned = container.plan(toml_file)!
   let store_dir = store.open()!
   let pulled = pull_into(store_dir, base, string.drop(line.platform, 6), line.quiet)!
-  container.build(store_dir, toml_file, pulled, line.platform, epoch_seconds()!)!
+  container.build(store_dir, planned, pulled, line.platform, epoch_seconds()!)!
 }
 
 local effect fn build_wasm(line: BuildLine, context: String) -> oci.Descriptor = {
