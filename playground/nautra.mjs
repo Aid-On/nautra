@@ -379,6 +379,9 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     },
     signalled: () => 0n,
     input_ready: () => (stdin.waiting || stdin.done ? 1n : 0n),
+    layer_open: () => -1n,
+    layer_size: () => -1n,
+    layer_read: () => -1n,
     net_close: (id) => {
       const c = conns.get(Number(id));
       if (c) c.fromGuest.end();

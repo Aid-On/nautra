@@ -25,9 +25,16 @@ effect fn layer_data(path: String) -> Result[Bytes, String] = {
 
 effect fn layered(paths: List[String], parse: Bool) -> Result[Unit, String] = {
   for path in paths {
-    let data = layer_data(path)!
-    if parse then vfs.add_layer(data) else {
-      let _ = nodes.add_layer_bytes(data)
+    let id = nodes.open_layer(path)
+    if id >= 0 then {
+      if parse then vfs.add_layer_file(id) else {
+        let _ = nodes.add_layer_file(id)
+      }
+    } else {
+      let data = layer_data(path)!
+      if parse then vfs.add_layer(data) else {
+        let _ = nodes.add_layer_bytes(data)
+      }
     }
   }
   ok(())

@@ -20,7 +20,21 @@ var KIDS: Map[Int, Map[String, Int]] = map.new()
 
 var CHUNKS: Map[Int, Bytes] = map.new()
 
+@extern(rs, "host", "nk_layer_open")
+@extern(wasm, "nautra_kernel", "layer_open")
+fn host_layer_open(path: Bytes) -> Int
+
+@extern(rs, "host", "nk_layer_size")
+@extern(wasm, "nautra_kernel", "layer_size")
+fn host_layer_size(id: Int) -> Int
+
+@extern(rs, "host", "nk_layer_read")
+@extern(wasm, "nautra_kernel", "layer_read")
+fn host_layer_read(id: Int, out: Bytes, to: Int, from: Int, count: Int) -> Int
+
 var LAYERS: List[Bytes] = []
+
+var HELD: List[Int] = []
 
 var MAPPED: List[Int] = []
 
@@ -41,6 +55,7 @@ fn start() -> Unit = {
   KIDS = map.new()
   CHUNKS = map.new()
   LAYERS = []
+  HELD = []
   NEXT = 2
   WATCHED = 0
   CHANGES = []
@@ -183,7 +198,26 @@ fn discard(ino: Int) -> Unit = {
 
 fn layer_bytes() -> Int = list.fold(LAYERS, 0, (acc, b) => acc + bytes.len(b))
 
-fn layer_of(n: Node) -> Bytes = list.get(LAYERS, n.layer) ?? bytes.new()
+fn held(layer: Int) -> Int = list.get(HELD, layer) ?? -1
+
+fn take(mut out: Bytes, layer: Int, to: Int, from: Int, count: Int) -> Unit = {
+  let h = held(layer)
+  if count <= 0 then ()
+  else if h < 0 then bytes.copy_from(out, list.get(LAYERS, layer) ?? bytes.new(), to, from, count)
+  else {
+    bytes.put_u8(out, to, 0)
+    let got = int.max(host_layer_read(h, out, to, from, count), 0)
+    if got < count then bytes.copy_from(out, bytes.zeros(count - got), to + got, 0, count - got)
+  }
+}
+
+fn piece(layer: Int, from: Int, count: Int) -> Bytes =
+  if held(layer) < 0 then bytes.slice(list.get(LAYERS, layer) ?? bytes.new(), from, from + count)
+  else {
+    var out = bytes.zeros(int.max(count, 0))
+    take(out, layer, 0, from, count)
+    out
+  }
 
 fn fill(mut out: Bytes, ino: Int, at: Int, to: Int, count: Int) -> Int = {
   let n = get(ino)
@@ -198,7 +232,7 @@ fn fill(mut out: Bytes, ino: Int, at: Int, to: Int, count: Int) -> Int = {
       some(c) => bytes.copy_from(out, c, to + done, off, run),
       none => {
         let known = int.min(run, int.max(n.base - here, 0))
-        if known > 0 then bytes.copy_from(out, list.get(LAYERS, n.layer) ?? bytes.new(), to + done, n.at + here, known)
+        if known > 0 then take(out, n.layer, to + done, n.at + here, known)
         if known < run then bytes.copy_from(out, bytes.zeros(run - known), to + done + known, 0, run - known)
       },
     }
@@ -210,7 +244,7 @@ fn fill(mut out: Bytes, ino: Int, at: Int, to: Int, count: Int) -> Int = {
 fn read(ino: Int, at: Int, count: Int) -> Bytes = {
   let n = get(ino)
   let left = if at >= n.size or count <= 0 then 0 else int.min(count, n.size - at)
-  if left > 0 and n.layer >= 0 and n.base >= at + left and untouched(ino, at, left) then bytes.slice(layer_of(n), n.at + at, n.at + at + left)
+  if left > 0 and n.layer >= 0 and n.base >= at + left and untouched(ino, at, left) then piece(n.layer, n.at + at, left)
   else {
     var out = bytes.zeros(left)
     let _ = fill(out, ino, at, 0, left)
@@ -228,7 +262,7 @@ fn owned(ino: Int, n: Node, k: Int) -> Bytes = match map.get(CHUNKS, ino * 16777
   none => {
     var c = bytes.zeros(chunk())
     let known = int.min(chunk(), int.max(n.base - k * chunk(), 0))
-    if known > 0 then bytes.copy_from(c, layer_of(n), 0, n.at + k * chunk(), known)
+    take(c, n.layer, 0, n.at + k * chunk(), known)
     c
   },
 }
@@ -309,8 +343,19 @@ fn next() -> Int = NEXT
 
 fn add_layer_bytes(data: Bytes) -> Int = {
   LAYERS = LAYERS + [data]
+  HELD = HELD + [-1]
   list.len(LAYERS) - 1
 }
+
+fn add_layer_file(id: Int) -> Int = {
+  LAYERS = LAYERS + [bytes.new()]
+  HELD = HELD + [id]
+  list.len(LAYERS) - 1
+}
+
+fn open_layer(path: String) -> Int = host_layer_open(bytes.from_string(path))
+
+fn layer_size(id: Int) -> Int = host_layer_size(id)
 
 test "a file keeps what its layer says until it is written" {
   start()
