@@ -80,8 +80,9 @@ mod translated;
 mod kernel_input;
 #[path = "engine/kernel_signals.rs"]
 mod kernel_signals;
-#[path = "engine/kernel_memory.rs"]
+#[path = "engine/kernel_layers.rs"]
 mod kernel_layers;
+#[path = "engine/kernel_memory.rs"]
 mod kernel_memory;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
