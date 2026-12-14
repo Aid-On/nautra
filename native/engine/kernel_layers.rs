@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::fs::File;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 use wasmtime::{Caller, Error, Linker};
@@ -27,23 +27,15 @@ impl Layers {
         Layers { mounts, open: Vec::new() }
     }
 
-    fn found(&self, path: &str) -> Option<PathBuf> {
-        for (guest, host) in &self.mounts {
-            let Some(rest) = path.strip_prefix(guest.as_str()).and_then(|rest| rest.strip_prefix('/')) else { continue };
-            let rest = Path::new(rest);
-            if rest.as_os_str().is_empty() || !rest.components().all(|part| matches!(part, Component::Normal(_))) {
-                continue;
-            }
-            let (Ok(inside), Ok(root)) = (std::fs::canonicalize(host.join(rest)), std::fs::canonicalize(host)) else { continue };
-            if inside.starts_with(&root) {
-                return Some(inside);
-            }
-        }
-        None
+    fn found(&self, path: &str) -> Option<File> {
+        self.mounts.iter().find_map(|(guest, host)| {
+            let rest = path.strip_prefix(guest.as_str())?.strip_prefix('/')?;
+            super::beneath::open_beneath(host, rest)
+        })
     }
 
     fn opened(&mut self, path: &str) -> i64 {
-        let Some(file) = self.found(path).and_then(|path| File::open(path).ok()) else { return -1 };
+        let Some(file) = self.found(path) else { return -1 };
         let Ok(meta) = file.metadata() else { return -1 };
         if !meta.is_file() {
             return -1;
