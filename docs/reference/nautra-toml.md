@@ -186,6 +186,15 @@ The file needs at least one tool. A check in it is set `before` a tool;
 there is no run to finish. Such a file is the whole `run` line: it takes no
 other option and no argument.
 
+## `[build]`
+
+Read by `nautra build --platform linux/ARCH`, which makes the Linux image
+that runs this file ([`build`](cli/build.md)); `run` ignores it.
+
+| Key | | |
+|---|---|---|
+| `from` | string, an image | the base, in place of `ghcr.io/aid-on/nautra` of the version that builds |
+
 ## See also
 
 - [Agents and tools](../manuals/agents.md)

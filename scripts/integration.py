@@ -2989,6 +2989,53 @@ def registry_checks(n, registry, work):
     binary_push_pull_checks(n, registry, work)
 
 
+NAUTRA_0_6_2 = "ghcr.io/aid-on/nautra:0.6.2@sha256:987de745922429012ca94ad0aba5f0d5b51d64346075a836fc1096030a8aa63c"
+
+
+def platform_image_checks(n, registry, work):
+    """build --platform linux/ARCH: the image that runs a nautra.toml where only containers are taken (ADR-0014)."""
+    project = work / "for-a-platform"
+    (project / "guests").mkdir(parents=True)
+    (project / "data").mkdir()
+    shutil.copy(WASM / "hello.wasm", project / "guests" / "hello.wasm")
+    (project / "nautra.toml").write_text(
+        '[agent]\nimage = "./guests/hello.wasm"\nargs = ["platform"]\n\n'
+        '[invoke]\nlisten = "0.0.0.0:8080"\nopen = true\n\n'
+        f'[build]\nfrom = "{NAUTRA_0_6_2}"\n')
+    arch = "arm64" if os.uname().machine in ("aarch64", "arm64") else "amd64"
+    name = f"{registry}/nautra-test/for-a-platform:v1"
+    epoch = {"SOURCE_DATE_EPOCH": "1700000000"}
+    first = n("build", "--platform", f"linux/{arch}", "-t", name, project / "nautra.toml", env=epoch)
+    check("build --platform linux makes an image from a nautra.toml", first, 0, out=name)
+    again = n("build", "--platform", f"linux/{arch}", "-q", project / "nautra.toml", env=epoch, home=work / "for-a-platform-home")
+    expect("the same inputs build the same digest", first[1].split()[-1:] == again[1].split()[-1:], (first[1], again[1], again[2]))
+    check("the image is pushed with nautra push", n("push", name), 0, out="v1: digest: sha256:")
+    for label, extra in [("a mount", '\nmounts = ["./data:/data"]'), ("an image named by its registry", "")]:
+        refused = project / f"refused-{len(extra)}.toml"
+        image = '"./guests/hello.wasm"' if extra else '"ghcr.io/acme/app:v1"'
+        refused.write_text(f"[agent]\nimage = {image}{extra}\n")
+        check(f"build --platform refuses {label}", n("build", "--platform", f"linux/{arch}", refused), 125, err="carries")
+    if not shutil.which("docker"):
+        print("skip  the image runs under Docker (no docker here)")
+        return
+    port = free_port()
+    started = subprocess.run(["docker", "run", "-d", "--rm", "-p", f"127.0.0.1:{port}:8080", name], capture_output=True, text=True, timeout=300)
+    expect("Docker starts the image", started.returncode == 0, started.stderr)
+    if started.returncode != 0:
+        return
+    container = started.stdout.strip()
+    try:
+        answer = (0, "")
+        for _ in range(60):
+            answer = fetch(f"http://127.0.0.1:{port}/invocations", data=b"")
+            if answer[0] == 200:
+                break
+            time.sleep(0.5)
+        expect("the image runs the nautra.toml it carries", answer == (200, "hello, platform\n") or answer[1].strip() == "hello, platform", answer)
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -3005,6 +3052,7 @@ def main():
         registry = os.environ.get("NAUTRA_TEST_REGISTRY")
         if registry:
             registry_checks(n, registry, work)
+            platform_image_checks(n, registry, work)
         else:
             print("skip  push and pull (NAUTRA_TEST_REGISTRY is not set)")
     if failures:

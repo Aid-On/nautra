@@ -287,10 +287,19 @@ fn parse_published(doc: Value, base: String) -> Published! = {
   }
 }
 
+fn build_from(doc: Value) -> String?! = match value.get(doc, "build") {
+  none => none,
+  some(table) => {
+    only_keys(table, ["from"], "[build]")!
+    text(table, "from", "[build]")!
+  },
+}
+
 // Reads a parsed composition file. `base` is the directory the file is in.
 fn parse(doc: Value, base: String) -> Composition! = {
   guard not publishes(doc) else err("this file publishes its tools ([mcp]) and has no agent to run; give it to `nautra run -f` on its own")
-  only_keys(doc, ["agent", "tools", "checks", "invoke"], "nautra.toml")!
+  only_keys(doc, ["agent", "tools", "checks", "invoke", "build"], "nautra.toml")!
+  let _ = build_from(doc)!
   let agent = value.get(doc, "agent") |> option.to_result("nautra.toml needs an [agent] table")!
   only_keys(agent, ["image", "args", "publish", "audit", "max_tool_calls"] + GRANT_KEYS, "[agent]")!
   let image = text(agent, "image", "[agent]")! |> option.to_result("[agent] needs an image")!

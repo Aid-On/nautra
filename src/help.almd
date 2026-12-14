@@ -163,6 +163,7 @@ fn of(command: String) -> String? = match command {
   """),
   "build" => some("""
   Usage: nautra build [-q] [-t NAME]… [-f Nautrafile] [PATH]
+         nautra build --platform linux/ARCH [-q] [-t NAME]… [nautra.toml]
 
   Packages one .wasm file as an image in the local store, and prints each
   name with the image's digest.
@@ -171,6 +172,11 @@ fn of(command: String) -> String? = match command {
     -t, --tag NAME      a name for the image, [REGISTRY/]NAME[:TAG]; may be given again
     -f, --file FILE     the Nautrafile, when it is not PATH/Nautrafile
     -q, --quiet         print the image's digest and nothing else
+    --platform linux/ARCH
+                        build the Linux image that runs a nautra.toml where only
+                        containers are taken: the nautra image of this version
+                        (or [build] from) with the file and the .wasm files
+                        beside it under /app, started as `run -f`
 
   --no-cache, --pull, --rm and --platform wasi/wasm are accepted and change
   nothing: there is no cache, no base image, and one platform.

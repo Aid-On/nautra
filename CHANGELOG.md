@@ -5,6 +5,17 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## Unreleased
+
+### Added
+
+- `nautra build --platform linux/amd64 nautra.toml` makes the Linux image
+  that runs the file on a platform that takes containers (Cloud Run,
+  Cloudflare Containers, ECS), with no Dockerfile and no Docker: the nautra
+  image with the file and the `.wasm` files beside it under `/app`, started
+  as `run -f`. `nautra push` sends it with the stored login. `[build] from`
+  in the file names another base. See ADR-0014.
+
 ## 0.6.2 — 2026-12-14
 
 ### Fixed
