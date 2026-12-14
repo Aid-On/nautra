@@ -144,24 +144,24 @@ itself.
 
 | | Linux | nautra |
 | --- | --- | --- |
-| `apt-get install` in `debian`, and the command used | 3.8 s | 97 s |
-| `pip install` with a C extension, and the package used | 2.0 s | 74 s |
-| `pip install numpy`, and linear algebra with it | 4.5 s | 121 s |
-| `npm install`, and the package used | 1.9 s | 95 s |
-| a loop of JavaScript | 0.4 s | 3.1 s |
-| Python threads and child processes at once | 0.6 s | 9.9 s |
-| redis with its port published, written and read | 1.9 s | 8.0 s |
-| a web server in Go with its port published | 1.0 s | 3.2 s |
+| `apt-get install` in `debian`, and the command used | 2.8 s | 65 s |
+| `pip install` with a C extension, and the package used | 1.7 s | 37 s |
+| `pip install numpy`, and linear algebra with it | 3.5 s | 57 s |
+| `npm install`, and the package used | 1.4 s | 68 s |
+| a loop of JavaScript | 0.8 s | 1.9 s |
+| Python threads and child processes at once | 0.4 s | 4.8 s |
+| redis with its port published, written and read | 1.5 s | 6.1 s |
+| a web server in Go with its port published | 0.9 s | 2.4 s |
 
 An hour of load from six clients, every answer checked, and the memory nautra
 held at its most:
 
 | | x86-64 | arm64 |
 | --- | --- | --- |
-| redis | 21,721,642 answers, 264 MiB | 11,942,031 answers, 292 MiB |
-| a Python web server that starts a process every hundredth request | 684,164 answers, 476 MiB | 546,651 answers, 558 MiB |
+| redis | 15,601,508 answers, 259 MiB | 11,674,720 answers, 251 MiB |
+| a Python web server that starts a process every hundredth request | 729,924 answers, 469 MiB | 834,338 answers, 459 MiB |
 
-None was wrong, and in the last half hour none grew by more than 2 MiB.
+None was wrong, and in the last half hour none grew by more than 2.1 MiB.
 
 ## What it does not do
 
