@@ -105,7 +105,8 @@ effect fn build(store_dir: String, toml_file: String, base: oci.Descriptor, plat
   let created = epoch(seconds)
   let base_manifest = store.read_manifest(store_dir, base.digest)!
   let docker = base_manifest.mediaType == some(oci.DOCKER_MANIFEST)
-  let base_config = json.parse(bytes.to_string_lossy(store.read_blob(store_dir, base_manifest.config.digest)!)) |> result.map_err((e) => "the base image's config is not JSON: ${e}")!
+  let base_config_bytes = store.read_blob(store_dir, base_manifest.config.digest)!
+  let base_config = json.parse(bytes.to_string_lossy(base_config_bytes)) |> result.map_err((e) => "the base image's config is not JSON: ${e}")!
   let layer = store.put(store_dir, if docker then DOCKER_LAYER else OCI_LAYER, packed)!
   let config_doc = config_for(base_config, store.digest_of(tarred), ["run", "-f", "/${IN_IMAGE}/${file_name}"], created, platform)
   let config = store.put(store_dir, if docker then DOCKER_CONFIG else OCI_CONFIG, bytes.from_string(json.stringify(config_doc)))!
