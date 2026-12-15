@@ -1494,30 +1494,36 @@ fn near(h: Int, places: List[Int]) -> Bool = list.any(places, (a) => int.abs(h -
 
 fn placed(heads: List[Int]) -> List[Int] = list.fold(heads, [], (acc, h) => if near(h, acc) then acc else acc + [h])
 
-fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
-  if h == start then true
-  else if int.abs(h - start) >= reach() then map.contains(heat, h)
-  else not map.contains(done, h)
+fn most_far() -> Int = 16
 
-fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
-  if list.len(found) >= most_blocks() then found
-  else match queue {
-    [] => found,
-    [h, ..rest] => {
-      let fits = near(h, places) or list.len(places) < most_places()
-      if list.contains(seen, h) or not readable(m, h) or not fits or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, places, found)
-      else match block(m, h, bytes.zeros(48)) {
-        none => gather(m, start, heat, done, rest, seen + [h], places, found),
-        some(p) => {
-          let (warm, cold) = list.partition(p.next, (t) => map.contains(heat, t))
-          gather(m, start, heat, done, warm + rest + cold, seen + [h], placed(places + [h]), found + [p])
-        },
-      }
+fn far(h: Int, start: Int) -> Bool = int.abs(h - start) >= reach()
+
+fn admits(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, seen: List[Int], places: List[Int], found: List[Piece]) -> Bool =
+  if list.contains(seen, h) or not readable(m, h) then false
+  else if far(h, start) then map.contains(heat, h) and (near(h, places) or list.len(places) < most_places()) and list.len(list.filter(found, (p) => far(p.head, start))) < most_far()
+  else (h == start or not map.contains(done, h)) and list.len(list.filter(found, (p) => not far(p.head, start))) < most_blocks()
+
+fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], later: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
+  match queue {
+    [h, ..rest] => step(m, start, heat, done, h, rest, later, seen, places, found),
+    [] => match later {
+      [] => found,
+      [h, ..rest] => step(m, start, heat, done, h, [], rest, seen, places, found),
+    },
+  }
+
+fn step(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, queue: List[Int], later: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
+  if not admits(m, start, heat, done, h, seen, places, found) then gather(m, start, heat, done, queue, later, seen, places, found)
+  else match block(m, h, bytes.zeros(48)) {
+    none => gather(m, start, heat, done, queue, later, seen + [h], places, found),
+    some(p) => {
+      let (out, inside) = list.partition(p.next, (t) => far(t, start))
+      gather(m, start, heat, done, queue + inside, later + out, seen + [h], placed(places + [h]), found + [p])
     },
   }
 
 fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Option[Built] = {
-  let pieces = gather(m, start, heat, done, [start], [], [], [])
+  let pieces = gather(m, start, heat, done, [start], [], [], [], [])
   if pieces == [] then none
   else {
     let heads = list.map(pieces, (p) => p.head)
