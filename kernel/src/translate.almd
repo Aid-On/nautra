@@ -1519,7 +1519,7 @@ fn step(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, 
     some(p) => {
       let (out, inside) = list.partition(p.next, (t) => far(t, start))
       let (first, rest) = list.partition(out, (t) => t == p.end or list.len(p.next) == 1)
-      let (warm, cold) = list.partition(out, (t) => map.contains(heat, t))
+      let (warm, cold) = list.partition(out, (t) => (map.get(heat, t) ?? 0) * 2 >= (map.get(heat, start) ?? 1))
       let next = if far(h, start) then first + later + rest else warm + later + cold
       gather(m, start, heat, done, queue + inside, next, seen + [h], placed(places + [h]), found + [p])
     },
