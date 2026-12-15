@@ -1628,10 +1628,12 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
             g(code, l_pc())
             k(code, t)
             o(code, 81)
-            g(code, l_done())
-            g(code, l_budget())
-            o(code, 83)
-            o(code, 113)
+            if far(t, start) then {
+              g(code, l_done())
+              g(code, l_budget())
+              o(code, 83)
+              o(code, 113)
+            }
             wasm.br_if(code, jdx - idx)
           }
         }
