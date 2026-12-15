@@ -1494,7 +1494,7 @@ fn near(h: Int, places: List[Int]) -> Bool = list.any(places, (a) => int.abs(h -
 
 fn placed(heads: List[Int]) -> List[Int] = list.fold(heads, [], (acc, h) => if near(h, acc) then acc else acc + [h])
 
-fn most_far() -> Int = 16
+fn most_far() -> Int = 4
 
 fn far(h: Int, start: Int) -> Bool = int.abs(h - start) >= reach()
 
