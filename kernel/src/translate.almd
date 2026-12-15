@@ -1494,7 +1494,10 @@ fn near(h: Int, places: List[Int]) -> Bool = list.any(places, (a) => int.abs(h -
 
 fn placed(heads: List[Int]) -> List[Int] = list.fold(heads, [], (acc, h) => if near(h, acc) then acc else acc + [h])
 
-fn wanted(h: Int, start: Int, done: Map[Int, Int]) -> Bool = h == start or int.abs(h - start) >= reach() or not map.contains(done, h)
+fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool =
+  if h == start then true
+  else if int.abs(h - start) >= reach() then map.contains(heat, h)
+  else not map.contains(done, h)
 
 fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
   if list.len(found) >= most_blocks() then found
@@ -1502,7 +1505,7 @@ fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue:
     [] => found,
     [h, ..rest] => {
       let fits = near(h, places) or list.len(places) < most_places()
-      if list.contains(seen, h) or not readable(m, h) or not fits or not wanted(h, start, done) then gather(m, start, heat, done, rest, seen, places, found)
+      if list.contains(seen, h) or not readable(m, h) or not fits or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, places, found)
       else match block(m, h, bytes.zeros(48)) {
         none => gather(m, start, heat, done, rest, seen + [h], places, found),
         some(p) => {
