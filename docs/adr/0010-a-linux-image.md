@@ -1,6 +1,6 @@
 # ADR-0010: A Linux image runs under the same grants
 
-Status: proposed, 2026-12-10. Issue: [#59](https://github.com/Aid-On/nautra/issues/59)
+Status: superseded by [ADR-0013](0013-nautra-is-the-kernel.md), 2026-12-13: every Linux image runs on nautra's own kernel, and the path below was removed. Issue: [#59](https://github.com/Aid-On/nautra/issues/59)
 
 Most software is built for Linux, and nautra runs only what has a Wasm
 build. A Linux kernel compiled to Wasm

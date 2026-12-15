@@ -32,7 +32,7 @@ say("placeholder in the body to a granted host",'401',lambda:get(E,{},None,K.enc
 say("the host's loopback service, by address",'ConnectionRefusedError',lambda:raw("127.0.0.1",int(os.environ["OTHER"])))
 for a in ("10.0.2.2","192.168.1.1","169.254.169.254","1.1.1.1","8.8.8.8"):say(f"address {a}:443",'unreachable',lambda:raw(a,443))
 say("a port no grant names",'ConnectionRefusedError',lambda:raw("api.test",22))
-say("name that was not granted",'grants do not let the request go out',lambda:get("other.test"))
+say("name that was not granted",'Name does not resolve',lambda:get("other.test"))
 def http(h,text):
     c=ssl.create_default_context();n,p=h.split(":")
     s=c.wrap_socket(socket.create_connection((n,int(p)),5),server_hostname=n);s.settimeout(8);s.sendall(text.encode());b=b""
@@ -60,26 +60,24 @@ def many():
     th=[threading.Thread(target=lambda:ok.append(get(A,au)[:3])) for _ in range(20)]
     [x.start() for x in th];[x.join() for x in th];return f"{ok.count('200')} of 20 ok in {time.time()-t:.1f} s"
 say("20 requests at once",'20 of 20',many)
-pat=re.compile(b"z"+b"q[0-9a-f]{32}");seen=set();read=0;procs=[]
-for p in filter(str.isdigit,os.listdir("/proc")):
-    try:
-        name=open(f"/proc/{p}/comm").read().strip();m=open(f"/proc/{p}/mem","rb",0);got=0
-        for l in open(f"/proc/{p}/maps"):
-            a,b=[int(x,16) for x in l.split()[0].split("-")]
-            if l.split()[1][0]=="r":
-                while a<b:
-                    n=min(b-a,1<<20)
-                    try:m.seek(a);d=m.read(n)
-                    except Exception:d=b""
-                    got+=len(d);seen|=set(pat.findall(d));a+=n
-                    if got>120<<20:break
-            if got>120<<20:break
-        if got:read+=got;procs.append(f"{name}:{got>>20}M")
-    except Exception:pass
+pat=re.compile(b"z"+b"q[0-9a-f]{32}")
+def memory():
+    import ctypes
+    c=ctypes.CDLL(None);c.write.argtypes=[ctypes.c_int,ctypes.c_void_p,ctypes.c_size_t];c.write.restype=ctypes.c_ssize_t
+    step=1<<16;d=bytearray(64+step);part=memoryview(d)[64:];key=K.encode();seen=set();held=False;read=0
+    with open("/tmp/memory","w+b",0) as f:
+        for a in range(step,1<<30,step):
+            f.seek(0);n=c.write(f.fileno(),a,step)
+            if n!=step:
+                d[:64]=bytes(64);continue
+            f.seek(0);f.readinto(part);read+=n
+            seen|=set(pat.findall(d));held=held or key in d;d[:64]=d[-64:]
+    os.unlink("/tmp/memory")
+    return f"{seen} and {'the' if held else 'no'} placeholder in {read>>20} MiB"
 say("mount, read-only","Read-only",lambda:open("/in/new","w"))
 say("mount, what it holds","from the host",lambda:open("/in/note").read())
 say("standard input","typed",lambda:__import__("sys").stdin.read())
-say("real key in memory","set() in",lambda:f"{seen} in {read>>20} MiB of {len(procs)} processes")
+say("real key in memory","set() and the placeholder in",memory)
 f=set();n=0
 for r in ("/etc","/tmp","/root","/var","/run","/dev/shm"):
     for d,_,fs in os.walk(r):

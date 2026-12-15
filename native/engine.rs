@@ -44,8 +44,8 @@ mod scrub;
 mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
-#[path = "engine/linux.rs"]
-mod linux;
+#[path = "engine/gate.rs"]
+mod gate;
 #[path = "engine/lookup.rs"]
 mod lookup;
 #[path = "engine/native.rs"]
@@ -60,6 +60,8 @@ mod only;
 mod outbound;
 #[path = "engine/resolve.rs"]
 mod resolve;
+#[path = "engine/sealed.rs"]
+mod sealed;
 #[path = "engine/serve.rs"]
 mod serve;
 #[path = "engine/window.rs"]
@@ -70,6 +72,20 @@ mod spawn;
 mod tools;
 #[path = "engine/trees.rs"]
 mod trees;
+#[path = "engine/translated.rs"]
+mod translated;
+#[path = "engine/kernel_input.rs"]
+mod kernel_input;
+#[path = "engine/kernel_signals.rs"]
+mod kernel_signals;
+#[path = "engine/beneath.rs"]
+mod beneath;
+#[path = "engine/kernel_layers.rs"]
+mod kernel_layers;
+#[path = "engine/kernel_memory.rs"]
+mod kernel_memory;
+#[path = "engine/kernel_net.rs"]
+mod kernel_net;
 
 pub use init::nt_init;
 pub use serve::nt_serve;
@@ -158,8 +174,79 @@ pub fn nt_tree(request_json: &str) -> String {
     trees::answer(&request).to_string()
 }
 
-pub fn nt_linux_id(_: &str) -> String {
-    linux::linux_id()
+pub fn nt_bundle(request: &str) -> String {
+    let words: Vec<&str> = request.split('\n').collect();
+    let (Some(dir), Some(fuel), Some(epoch)) = (words.first(), words.get(1), words.get(2)) else { return "usage".into() };
+    unsafe {
+        libc::nice(10);
+    }
+    match Engine::new(&config_for(*fuel == "1", *epoch == "1", true)) {
+        Ok(engine) => {
+            translated::build_bundles(std::path::Path::new(dir), &engine);
+            String::new()
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
+static KERNEL_CODE: &[u8] = include_bytes!("engine/kernel.cwasm");
+
+fn kernel_code(engine: &Engine, bytes: &[u8]) -> Option<Module> {
+    let (digest, code) = (KERNEL_CODE.get(..32)?, KERNEL_CODE.get(32..)?);
+    if code.is_empty() || bytes != KERNEL || digest != ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref() {
+        return None;
+    }
+    unsafe { Module::deserialize(engine, code) }.ok()
+}
+
+pub fn nt_kernel_code(out: &str) -> String {
+    let mut config = config_for(false, false, true);
+    if !cfg!(target_os = "macos") {
+        let abi = if cfg!(target_env = "musl") { "musl" } else { "gnu" };
+        if let Err(error) = config.target(&format!("{}-unknown-linux-{abi}", std::env::consts::ARCH)) {
+            return error.to_string();
+        }
+        let features: &[&str] = if cfg!(target_arch = "x86_64") {
+            &["has_sse3", "has_ssse3", "has_sse41", "has_sse42", "has_popcnt", "has_avx", "has_avx2", "has_fma", "has_bmi1", "has_bmi2", "has_lzcnt"]
+        } else {
+            &["has_lse"]
+        };
+        for feature in features {
+            unsafe {
+                config.cranelift_flag_enable(feature);
+            }
+        }
+    }
+    let made = Engine::new(&config).and_then(|engine| engine.precompile_module(KERNEL));
+    match made {
+        Ok(code) => {
+            let mut data = ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref().to_vec();
+            data.extend_from_slice(&code);
+            match std::fs::write(out, data) {
+                Ok(()) => String::new(),
+                Err(error) => error.to_string(),
+            }
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+pub fn nt_kernel(dir: &str) -> String {
+    let digest: String = ring::digest::digest(&ring::digest::SHA256, KERNEL).as_ref()[..8].iter().map(|byte| format!("{byte:02x}")).collect();
+    let made = std::path::Path::new(dir).join(format!("kernel-{digest}.wasm"));
+    if made.is_file() {
+        return made.to_string_lossy().into_owned();
+    }
+    let scratch = std::path::Path::new(dir).join(format!("kernel-{digest}.wasm.tmp-{}", std::process::id()));
+    let written = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&scratch, KERNEL)).and_then(|_| std::fs::rename(&scratch, &made));
+    match written {
+        Ok(()) => made.to_string_lossy().into_owned(),
+        Err(_) => {
+            let _ = std::fs::remove_file(&scratch);
+            String::new()
+        }
+    }
 }
 
 pub fn nt_machine(_: &str) -> String {
@@ -186,7 +273,7 @@ pub fn nt_file_sha256(path: &str) -> String {
 /// apart. After the magic come a 16-bit version (0x000d for components) and a
 /// 16-bit layer (1 = component).
 fn is_component(bytes: &[u8]) -> bool {
-    bytes.len() >= 8 && bytes[..4] == *b"\0asm" && bytes[4..8] == [0x0d, 0x00, 0x01, 0x00]
+    bytes.len() >= 8 && bytes[..4] == *b" asm" && bytes[4..8] == [0x0d, 0x00, 0x01, 0x00]
 }
 
 fn refused(reason: String) -> Value {
@@ -313,6 +400,9 @@ impl WasiHttpView for ComponentCtx {
 struct ModuleCtx {
     wasi: WasiP1Ctx,
     limits: StoreLimits,
+    translated: translated::Translated,
+    net: Option<kernel_net::KernelNet>,
+    layers: kernel_layers::Layers,
 }
 
 /// A run whose standard streams are memory instead of this process's: what
@@ -342,12 +432,6 @@ fn run_captured(request: &Value, stdin: Vec<u8>) -> Captured {
     if native::is_native(request) {
         return native::run_native(request, stdin);
     }
-    if request["linux"].is_object() {
-        let streams = linux::Streams::of(stdin);
-        let report = run_linux(request, Some(&streams));
-        let (stdout, stderr) = streams.written();
-        return Captured { exit_code: report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED), error: report["error"].as_str().unwrap_or("").to_owned(), stdout, stderr };
-    }
     let capture = Capture { stdin, out: MemoryOutputPipe::new(tools::MAX_BYTES), err: MemoryOutputPipe::new(tools::MAX_BYTES) };
     let report = run_with(request, Some(&capture));
     captured(&report, &capture)
@@ -365,15 +449,14 @@ fn captured(report: &Value, capture: &Capture) -> Captured {
 
 fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let Some(path) = request["path"].as_str() else { return refused("run request has no path".into()) };
-    if request["linux"].is_object() {
-        return run_linux(request, None);
-    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) => return refused(format!("cannot read {path}: {error}")),
     };
     let limits = Limits::of(request);
-    let engine = match shared_engine(&limits) {
+    // Set by src/linux.almd on every request it makes for the kernel.
+    let kernel = request["kernel"] == json!(true);
+    let engine = match shared_engine(&limits, kernel) {
         Ok(engine) => engine,
         Err(reason) => return refused(reason),
     };
@@ -388,7 +471,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Err(reason) => return refused(reason),
     };
     let component = is_component(&bytes);
-    if tools.is_some() && !component {
+    if tools.is_some() && !component && !(kernel && request["kernel_net"] == json!(true)) {
         return refused("tools are reached over wasi:http, which a core module does not have: build the workload as a component".into());
     }
     let deadline = Deadline::arm(limits.timeout_ms);
@@ -396,7 +479,27 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        run_module(&engine, &bytes, kept, wasi, &limits, &deadline)
+        let net = if kernel {
+            let gate = if request["kernel_net"] == json!(true) {
+                let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
+                let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
+                match gate::Kept::of(outbound, scrubs) {
+                    Ok(kept) => Some(kept),
+                    Err(reason) => return refused(reason),
+                }
+            } else {
+                None
+            };
+            let input = kernel_input::Input::of(request, capture.map(|capture| capture.stdin.as_slice()));
+            match kernel_net::KernelNet::of(gate, input, request) {
+                Ok(net) => Some(net),
+                Err(reason) => return refused(reason),
+            }
+        } else {
+            None
+        };
+        let layers = if kernel { kernel_layers::Layers::of(request) } else { Default::default() };
+        run_module(&engine, &bytes, kept, wasi, &limits, &deadline, net, layers)
     };
     let mut report = match ended {
         Ok(result) => exit_report(result, &limits),
@@ -422,30 +525,41 @@ fn accepted(report: Value, tools: Option<Arc<Tools>>) -> Value {
     report
 }
 
-fn run_linux(request: &Value, streams: Option<&linux::Streams>) -> Value {
-    if request["linux"]["unpack"].is_array() {
-        return linux::unpack(request).unwrap_or_else(refused);
-    }
-    if request["linux"]["make_ready"].is_string() {
-        return linux::make_ready(request, &Limits::of(request)).unwrap_or_else(refused);
-    }
-    let prepared = Audit::of(request).and_then(|audit| Ok((audit.clone(), Tools::of(request, audit, None)?)));
-    let (audit, tools) = match prepared {
-        Ok(prepared) => prepared,
-        Err(reason) => return refused(reason),
-    };
-    let report = linux::run(request, &Limits::of(request), Outbound::of(request, audit, tools.clone(), None), streams).unwrap_or_else(refused);
-    accepted(report, tools)
-}
-
 /// Fuel and epoch checks cost time in every loop, so each is compiled in only
 /// when the run asked for that ceiling. The component model's async ABI is
 /// always on: a core module or a WASI 0.2 component ignores it, and a WASI 0.3
 /// component cannot load without it.
 fn engine_config(limits: &Limits) -> Config {
+    config_for(limits.fuel > 0, limits.timeout_ms > 0, false)
+}
+
+fn config_for(fuel: bool, epoch: bool, inline: bool) -> Config {
     let mut config = Config::new();
-    config.consume_fuel(limits.fuel > 0);
-    config.epoch_interruption(limits.timeout_ms > 0);
+    config.consume_fuel(fuel);
+    config.epoch_interruption(epoch);
+    config.wasm_tail_call(true);
+    if std::env::var("NAUTRA_REGALLOC").as_deref() == Ok("single") {
+        config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::SinglePass);
+    }
+    if inline && std::env::var_os("NAUTRA_WINCH").is_some() {
+        config.strategy(wasmtime::Strategy::Winch);
+    }
+    if std::env::var("NAUTRA_OPT").as_deref() == Ok("none") {
+        config.cranelift_opt_level(wasmtime::OptLevel::None);
+    }
+    if inline {
+        config.generate_address_map(false);
+        config.native_unwind_info(false);
+    }
+    if inline && std::env::var_os("NAUTRA_NO_INLINE").is_none() {
+        config.compiler_inlining(wasmtime::Inlining::Yes);
+    }
+    if std::env::var_os("NAUTRA_SERIAL_COMPILE").is_some() {
+        config.parallel_compilation(false);
+    }
+    if std::env::var_os("NAUTRA_PERFMAP").is_some() {
+        config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+    }
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
     config.wasm_component_model_more_async_builtins(true);
@@ -465,14 +579,14 @@ const TICK: Duration = Duration::from_millis(10);
 /// are its own. An engine whose runs have deadlines gets one thread that
 /// advances its epoch every `TICK`; each run decides for itself, in its
 /// store, whether its own time is up (`prepare`).
-fn shared_engine(limits: &Limits) -> Result<Engine, String> {
-    static ENGINES: LazyLock<Mutex<HashMap<(bool, bool), Engine>>> = LazyLock::new(Default::default);
-    let key = (limits.fuel > 0, limits.timeout_ms > 0);
+fn shared_engine(limits: &Limits, kernel: bool) -> Result<Engine, String> {
+    static ENGINES: LazyLock<Mutex<HashMap<(bool, bool, bool), Engine>>> = LazyLock::new(Default::default);
+    let key = (limits.fuel > 0, limits.timeout_ms > 0, kernel);
     let mut engines = ENGINES.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(engine) = engines.get(&key) {
         return Ok(engine.clone());
     }
-    let engine = Engine::new(&engine_config(limits)).map_err(|error| format!("engine setup failed: {error}"))?;
+    let engine = Engine::new(&config_for(key.0, key.1, kernel)).map_err(|error| format!("engine setup failed: {error}"))?;
     if key.1 {
         tick(&engine);
     }
@@ -763,7 +877,7 @@ fn range_rule(entry: &Value) -> Result<NetRule, String> {
 }
 
 fn store_limits(limits: &Limits) -> StoreLimits {
-    let builder = StoreLimitsBuilder::new();
+    let builder = StoreLimitsBuilder::new().instances(1 << 20);
     if limits.memory_bytes > 0 { builder.memory_size(limits.memory_bytes).build() } else { builder.build() }
 }
 
@@ -791,15 +905,19 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 }
 
 /// A core module: WASI preview 1, entered at `_start`.
-fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline) -> Ended {
+fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline, net: Option<kernel_net::KernelNet>, layers: kernel_layers::Layers) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits) });
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)), net, layers });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;
     wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
+        if module.imports().any(|import| import.module() == "nautra_kernel") {
+            huge_pages(&instance, &mut store);
+            translated::give_back();
+        }
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
@@ -807,10 +925,28 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
     })
 }
 
+#[cfg(target_os = "linux")]
+fn huge_pages(instance: &wasmtime::Instance, store: &mut Store<ModuleCtx>) {
+    if std::env::var_os("NAUTRA_NO_HUGE_PAGES").is_some() {
+        return;
+    }
+    if let Some(memory) = instance.get_memory(&mut *store, "memory") {
+        let base = memory.data_ptr(&*store);
+        unsafe { libc::madvise(base.cast(), 4 << 30, libc::MADV_HUGEPAGE) };
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn huge_pages(_instance: &wasmtime::Instance, _store: &mut Store<ModuleCtx>) {}
+
 /// WASI preview 1, for a core module.
 fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
+    translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_memory::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_net::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
+    kernel_layers::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }
 

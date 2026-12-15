@@ -42,9 +42,9 @@ with nothing, and each grant opens one thing:
                                  a port of this machine (this machine only unless an
                                  address is named), then the workload's own: 80 for an
                                  HTTP service, the port it binds for one that listens itself
-      --linux                    IMAGE is a Linux image (linux/arm64), run on a Linux
+      --linux                    IMAGE is a Linux image (linux/arm64), run on nautra's
                                  kernel in Wasm under the same grants; slower, and
-                                 without -p, --record and --fuel
+                                 without --record and --fuel
   -i, --interactive              this terminal's stdin
   -m, --memory SIZE              a memory ceiling (64m, 1g)
       --timeout DURATION         a deadline (500ms, 30s, 2m)

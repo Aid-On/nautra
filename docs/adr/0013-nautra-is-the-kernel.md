@@ -1,6 +1,6 @@
 # ADR-0013: Nautra is the guest's kernel
 
-Status: accepted, 2026-12-12; steps 1 and 2 are done. Follows ADR-0010.
+Status: accepted, 2026-12-12; steps 1 to 4 are done, and 6 but for Java. Follows ADR-0010.
 
 ADR-0010 runs a Linux image on a Linux kernel compiled to Wasm, unkernel's.
 Every program of the guest then asks that kernel for what it does, and the
@@ -135,3 +135,54 @@ pass, ADR-0010's kernel, `nautra __linux` and `nautra-guest` are removed.
 - A language whose runtime writes code is translated twice, by its own JIT
   and by nautra's. Until step 5 such a program runs on the interpreter, far
   slower than it should.
+
+## 8. Where it stands (2026-12-14)
+
+Steps 1 to 4 are done, and step 6 for glibc, threads, Node.js and Go; a Java
+virtual machine has not been tried to the end. The address space is still the
+flat one of §3, below 4 GiB, and `--linux` runs every image on nautra's kernel,
+network and secrets included. ADR-0010's path, its helper and the
+`nautra_linux` dependency are removed, so a nautra binary carries no code of
+another kernel. What that path answered for the compared commands is kept in
+`kernel/check/*-expected.json`, and the comparisons now read it. The kernel takes the image's user and working directory and holds a
+user other than root to the file modes. A directory given with `-v` is read
+into the kernel's files when the run starts, and each change the program makes
+under it is written back through the engine's own mount, so `:ro` and
+`:staged` mean what they mean for any workload; a change made on this machine
+while the program runs is not seen by it. With `--warm` the kernel keeps its
+whole state, the guest's memory, its processes and its files, the first time
+the program reads its standard input, and each run goes on from that state
+with the run's own directories, names and certificates placed on top. The kernel is built to
+Wasm from `kernel/` and carried in the binary; CI refuses a binary whose
+kernel is not the one its source builds. An image's layers are unpacked once
+and kept by their digests.
+
+What is compared is arm64 Linux itself, no longer the kernel that was
+replaced: CI runs the same commands on an arm64 machine's own Linux, as root
+in the image's files, and takes its answers as the right ones. The same runs
+are repeated for what people do with an image (`scripts/real_use.py`), and
+each instruction of the base instruction set is compared with the processor,
+bit for bit, floating point included (`kernel/check/cpu.py`).
+
+Measured on a GCE n2-standard-8 (x86-64), `nautra run --linux
+python:3.13-alpine …` from start to end against go-linux v0.1.1 called as a
+library, the faster of its JIT on and off, in ms: the median of 5 later runs,
+and of 3 first runs, each after the kept code and the compiled kernel were
+removed.
+
+| Work | nautra, later runs | nautra, first run | go-linux |
+| --- | --- | --- | --- |
+| `echo x` | 156 | 744 | 171 |
+| `python3 -c pass` | 729 | 4960 | 1105 |
+| JSON round trips | 4025 | 11398 | 8077 |
+| a loop of 1,000,000 | 5540 | 10006 | 19701 |
+| SHA-256 of 64 MB | 10387 | 11504 | 40495 |
+
+A later run finds the translated code kept from the runs before it. The
+first run has none, and loses three of the five: its interpreter takes about
+270 ns an instruction, and building, loading and compiling the translation
+of the code it finds hot costs more than the work itself. Two pieces of work
+close that gap, and neither is done: an interpreter several times faster,
+which needs Almide's Wasm to pass a `mut` buffer without reference counting
+and to inline small functions (almide/almide#5292), and a first tier of
+translation that is cheap to build and to compile.

@@ -31,6 +31,9 @@ pub(super) trait Code: Sized {
     /// # Safety
     /// The file is native code for `engine`; see the module's note.
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self>;
+    fn built_in(_: &Engine, _: &[u8]) -> Option<Self> {
+        None
+    }
 }
 
 impl Code for Module {
@@ -43,6 +46,50 @@ impl Code for Module {
     }
     unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
         unsafe { Module::deserialize_file(engine, file) }
+    }
+    fn built_in(engine: &Engine, bytes: &[u8]) -> Option<Self> {
+        super::kernel_code(engine, bytes)
+    }
+}
+
+pub(super) struct Small(pub(super) Module);
+
+#[cfg(target_os = "linux")]
+fn thinned(module: Module) -> Small {
+    let range = module.image_range();
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(65536);
+    let (first, last) = ((range.start as usize).next_multiple_of(page), range.end as usize / page * page);
+    let empty = |at: usize| unsafe { std::slice::from_raw_parts(at as *const u64, page / 8) }.iter().all(|&word| word == 0);
+    let mut at = first;
+    while at < last {
+        let from = at;
+        while at < last && empty(at) {
+            at += page;
+        }
+        if at > from {
+            unsafe { libc::madvise(from as *mut libc::c_void, at - from, libc::MADV_DONTNEED) };
+        }
+        at += page;
+    }
+    Small(module)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thinned(module: Module) -> Small {
+    Small(module)
+}
+
+impl Code for Small {
+    const KIND: &'static str = "module";
+    fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+        Module::from_binary(engine, bytes).map(thinned)
+    }
+    fn serialize(&self) -> wasmtime::Result<Vec<u8>> {
+        self.0.serialize()
+    }
+    unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
+        let bytes = fs::read(file)?;
+        unsafe { Module::deserialize(engine, bytes) }.map(thinned)
     }
 }
 
@@ -69,10 +116,56 @@ fn file_for<C: Code>(dir: &Path, engine: &Engine, bytes: &[u8]) -> PathBuf {
     dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&Sha256::digest(bytes))))
 }
 
+pub(super) fn kept_mapped(dir: &Path, engine: &Engine, digest: &str) -> Option<Module> {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    if !(trusted(dir) && trusted(&file)) {
+        return None;
+    }
+    unsafe { Module::deserialize_file(engine, &file) }.ok()
+}
+
+pub(super) fn kept_small(dir: &Path, engine: &Engine, digest: &str) -> Option<Small> {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    if !(trusted(dir) && trusted(&file)) {
+        return None;
+    }
+    unsafe { Small::load(engine, &file) }.ok()
+}
+
+pub(super) type Mark = [u8; 32];
+
+pub(super) fn mark(bytes: &[u8]) -> Mark {
+    Sha256::digest(bytes).into()
+}
+
+pub(super) fn written(mark: &Mark) -> String {
+    hex(mark)
+}
+
+pub(super) fn read(text: &str) -> Option<Mark> {
+    let mut out = [0; 32];
+    if text.len() != 64 || !text.is_ascii() {
+        return None;
+    }
+    for (k, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[k * 2..k * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 /// The guest compiled for `engine`: loaded from `dir` when it was kept
 /// there, else compiled and kept for the next run. With no directory, it is
 /// compiled and nothing is kept.
 pub(super) fn code<C: Code>(dir: Option<&Path>, engine: &Engine, bytes: &[u8]) -> wasmtime::Result<C> {
+    if let Some(made) = C::built_in(engine, bytes) {
+        return Ok(made);
+    }
     let Some(dir) = dir else { return C::compile(engine, bytes) };
     let file = file_for::<C>(dir, engine, bytes);
     if trusted(dir) && trusted(&file) {

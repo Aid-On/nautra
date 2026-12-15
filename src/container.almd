@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import fs
+import json
+import path
+import zlib
+import self.compose
+import self.oci
+import self.store
+import self.tar
+
+let OCI_CONFIG = "application/vnd.oci.image.config.v1+json"
+
+let OCI_LAYER = "application/vnd.oci.image.layer.v1.tar+gzip"
+
+let DOCKER_CONFIG = "application/vnd.docker.container.image.v1+json"
+
+let DOCKER_LAYER = "application/vnd.docker.image.rootfs.diff.tar.gzip"
+
+let IN_IMAGE = "app"
+
+fn default_base(version: String) -> String = "ghcr.io/aid-on/nautra:${version}"
+
+fn is_path(image: String) -> Bool =
+  string.ends_with(image, ".wasm") or string.starts_with(image, "./") or string.starts_with(image, "../") or string.starts_with(image, "/")
+
+fn carried(image: String) -> String! = {
+  guard is_path(image) else err("'${image}' names an image in a registry; an image for a platform carries files beside the nautra.toml, and nothing pulled yet")
+  guard not string.starts_with(image, "/") else err("'${image}' is an absolute path; write it beside the nautra.toml, relative to it")
+  let inside = string.strip_prefix(image, "./") ?? image
+  guard not list.contains(string.split(inside, "/"), "..") else err("'${image}' is outside the nautra.toml's directory; only what is beside it or under it is carried")
+  ok(inside)
+}
+
+fn images_named(doc: Value) -> List[String] = {
+  let agent = value.get(doc, "agent") |> option.flat_map((a) => value.get_string(a, "image")) |> option.to_list
+  let of = (key: String) => (value.get_object(doc, key) ?? []) |> list.filter_map(((_, table)) => value.get_string(table, "image"))
+  agent + of("tools") + of("checks")
+}
+
+fn host_only(options: List[String]) -> String? =
+  if list.contains(options, "-v") then some("a mount, which is a directory of the machine that runs it")
+  else if list.contains(options, "--audit") then some("an audit record, which is a file of the machine that runs it")
+  else none
+
+fn refusal(c: compose.Composition) -> String? = {
+  let entries = [("[agent]", c.options)] + (c.tools |> list.map((t) => ("[tools.${t.name}]", t.options))) + (c.checks |> list.map((k) => ("[checks.${k.name}]", k.options)))
+  let reasons = entries |> list.filter_map(((where, options)) => host_only(options) |> option.map((why) => "${where} names ${why}"))
+  let agents = c.tools |> list.filter((t) => t.agent != "") |> list.map((t) => "[tools.${t.name}] is another composition, which is not carried yet")
+  let natives = (c.tools |> list.filter((t) => not list.is_empty(t.native)) |> list.map((t) => "[tools.${t.name}] is a command of the machine that runs it")) + (c.checks |> list.filter((k) => not list.is_empty(k.native)) |> list.map((k) => "[checks.${k.name}] is a command of the machine that runs it"))
+  list.first(reasons + agents + natives)
+}
+
+fn directories(files: List[String]) -> List[String] =
+  files
+    |> list.flat_map((f) => {
+      let parts = string.split(f, "/")
+      list.range(1, list.len(parts)) |> list.map((n) => list.join(list.take(parts, n), "/"))
+    })
+    |> list.unique
+    |> list.sort
+
+fn with(object: Value, key: String, v: Value) -> Value = {
+  let fields = value.as_object(object) ?? []
+  value.object((fields |> list.filter(((k, _)) => k != key)) + [(key, v)])
+}
+
+fn config_for(base: Value, diff_id: String, command: List[String], created: String, platform: String) -> Value = {
+  let inner = value.get(base, "config") ?? value.object([])
+  let rootfs = value.get(base, "rootfs") ?? value.object([("type", value.string("layers"))])
+  let diff_ids = value.get_array(rootfs, "diff_ids") ?? []
+  let history = value.get_array(base, "history") ?? []
+  let step = value.object([("created", value.string(created)), ("created_by", value.string("nautra build --platform ${platform}"))])
+  base
+    |> with("created", value.string(created))
+    |> with("config", with(inner, "Cmd", value.array(command |> list.map(value.string))))
+    |> with("rootfs", with(rootfs, "diff_ids", value.array(diff_ids + [value.string(diff_id)])))
+    |> with("history", value.array(history + [step]))
+}
+
+fn epoch(seconds: Int) -> String = datetime.to_iso(seconds)
+
+fn is_header(line: String) -> Bool = string.starts_with(string.trim(line), "[")
+
+fn opens_build(line: String) -> Bool = {
+  let t = string.trim(line)
+  t == "[build]" or (string.starts_with(t, "[build]") and string.starts_with(string.trim(string.drop(t, 7)), "#"))
+}
+
+fn without_build(text: String) -> String = {
+  let (_, kept) = string.split(text, "\n") |> list.fold((false, []), ((inside, kept), line) => {
+    let header = is_header(line)
+    let now_inside = if header then opens_build(line) else inside
+    if now_inside then (true, kept) else (false, kept + [line])
+  })
+  list.join(kept, "\n")
+}
+
+type Plan = { file_name: String, carried_toml: String, files: List[(String, String)] }
+
+effect fn plan(toml_file: String) -> Plan = {
+  let text = fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!
+  let doc = compose.read_toml(text) |> result.map_err((e) => "${toml_file}: ${e}")!
+  let dir = path.dirname(toml_file)
+  let c = compose.parse(doc, dir) |> result.map_err((e) => "${toml_file}: ${e}")!
+  match refusal(c) {
+    some(why) => err("${toml_file}: ${why}; an image for a platform carries the nautra.toml and the files beside it, nothing of this machine")!,
+    none => (),
+  }
+  let named = images_named(doc) |> list.map((i) => carried(i) |> result.map_err((e) => "${toml_file}: ${e}")!)! |> list.unique
+  let file_name = path.basename(toml_file)
+  let carried_toml = without_build(text)
+  let check_doc = compose.read_toml(carried_toml) |> result.map_err((e) => "${toml_file}: ${e}")!
+  guard option.is_none(value.get(check_doc, "build")) else err("${toml_file}: write [build] as a table of its own, so that it can be left out of the image")!
+  let files = named |> list.map((rel) => (path.join(dir, rel), rel))
+  Plan { file_name: file_name, carried_toml: carried_toml, files: files }
+}
+
+effect fn build(store_dir: String, p: Plan, base: oci.Descriptor, platform: String, seconds: Int) -> oci.Descriptor = {
+  let file_name = p.file_name
+  let carried_toml = p.carried_toml
+  let files = p.files
+  let inside = ["${IN_IMAGE}/${file_name}"] + (files |> list.map(((_, rel)) => "${IN_IMAGE}/${rel}"))
+  let dir_entries = ([IN_IMAGE] + directories(inside)) |> list.unique |> list.sort |> list.map((d) => tar.Entry { name: d, data: bytes.new(), dir: true })
+  let toml_entry = tar.Entry { name: "${IN_IMAGE}/${file_name}", data: bytes.from_string(carried_toml), dir: false }
+  let file_entries = [toml_entry] + (files |> list.map(((host, rel)) => tar.Entry {
+    name: "${IN_IMAGE}/${rel}",
+    data: fs.read_bytes(host) |> result.map_err((e) => "cannot read ${host}: ${e}")!,
+    dir: false,
+  })!)
+  let tarred = tar.archive(dir_entries + file_entries, seconds)!
+  let packed = zlib.gzip(tarred)!
+  let created = epoch(seconds)
+  let base_manifest = store.read_manifest(store_dir, base.digest)!
+  let docker = base_manifest.mediaType == some(oci.DOCKER_MANIFEST)
+  let base_config_bytes = store.read_blob(store_dir, base_manifest.config.digest)!
+  let base_config = json.parse(bytes.to_string_lossy(base_config_bytes)) |> result.map_err((e) => "the base image's config is not JSON: ${e}")!
+  let layer = store.put(store_dir, if docker then DOCKER_LAYER else OCI_LAYER, packed)!
+  let config_doc = config_for(base_config, store.digest_of(tarred), ["run", "-f", "/${IN_IMAGE}/${file_name}"], created, platform)
+  let config = store.put(store_dir, if docker then DOCKER_CONFIG else OCI_CONFIG, bytes.from_string(json.stringify(config_doc)))!
+  let manifest = { ...base_manifest, config: config, layers: base_manifest.layers + [layer], annotations: none }
+  store.put(store_dir, base_manifest.mediaType ?? oci.MANIFEST, bytes.from_string(json.stringify(oci.Manifest.encode(manifest))))!
+}
+
+test "a file beside the nautra.toml is carried, and anything else is not" {
+  assert_eq(carried("app.wasm"), ok("app.wasm"))
+  assert_eq(carried("./guests/app.wasm"), ok("guests/app.wasm"))
+  assert(result.is_err(carried("../app.wasm")))
+  assert(result.is_err(carried("./a/../../app.wasm")))
+  assert(result.is_err(carried("/srv/app.wasm")))
+  assert(result.is_err(carried("ghcr.io/acme/app:v1")))
+}
+
+test "every image a composition names is found" {
+  let doc = value.object([
+    ("agent", value.object([("image", value.string("agent.wasm"))])),
+    ("tools", value.object([("upper", value.object([("image", value.string("./tools/upper.wasm"))])), ("helper", value.object([("agent", value.string("helper.toml"))]))])),
+    ("checks", value.object([("notes", value.object([("image", value.string("checks/notes.wasm"))]))])),
+  ])
+  assert_eq(images_named(doc), ["agent.wasm", "./tools/upper.wasm", "checks/notes.wasm"])
+}
+
+test "the directories of the files come first, each once" {
+  assert_eq(directories(["app/n.toml", "app/tools/a/x.wasm", "app/tools/b.wasm"]), ["app", "app/tools", "app/tools/a"])
+}
+
+test "the config keeps the base's and adds the layer and the command" {
+  let base = value.object([
+    ("architecture", value.string("amd64")),
+    ("os", value.string("linux")),
+    ("config", value.object([("Entrypoint", value.array([value.string("nautra")])), ("User", value.string("nautra")), ("Cmd", value.array([value.string("help")]))])),
+    ("rootfs", value.object([("type", value.string("layers")), ("diff_ids", value.array([value.string("sha256:aa")]))])),
+    ("history", value.array([value.object([("created_by", value.string("COPY nautra"))])])),
+  ])
+  let made = config_for(base, "sha256:bb", ["run", "-f", "/app/nautra.toml"], "1970-01-01T00:00:00Z", "linux/amd64")
+  assert_eq(value.get_string(made, "architecture"), some("amd64"))
+  assert_eq(value.get_string(made, "created"), some("1970-01-01T00:00:00Z"))
+  let inner = value.get(made, "config") ?? value.object([])
+  assert_eq(value.get_string(inner, "User"), some("nautra"))
+  assert_eq(value.get(inner, "Entrypoint"), some(value.array([value.string("nautra")])))
+  assert_eq(value.get(inner, "Cmd"), some(value.array([value.string("run"), value.string("-f"), value.string("/app/nautra.toml")])))
+  let rootfs = value.get(made, "rootfs") ?? value.object([])
+  assert_eq(value.get_array(rootfs, "diff_ids"), some([value.string("sha256:aa"), value.string("sha256:bb")]))
+  assert_eq(list.len(value.get_array(made, "history") ?? []), 2)
+}
+
+test "the [build] table is left out of the file the image carries" {
+  let text = "[agent]\nimage = \"a.wasm\"\n\n[build]\nfrom = \"x\"\n\n[invoke]\nlisten = \"8080\"\n"
+  assert_eq(without_build(text), "[agent]\nimage = \"a.wasm\"\n\n[invoke]\nlisten = \"8080\"\n")
+  assert_eq(without_build("[build] # base\nfrom = \"x\"\n[agent]\nimage = \"a.wasm\""), "[agent]\nimage = \"a.wasm\"")
+  assert_eq(without_build("[agent]\nimage = \"a.wasm\""), "[agent]\nimage = \"a.wasm\"")
+}

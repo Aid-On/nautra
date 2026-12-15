@@ -5,6 +5,139 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## 0.7.2 — 2026-12-15
+
+### Fixed
+
+- `nautra push` to Google Artifact Registry, all the way. Built with Almide
+  0.71.3, whose HTTP client reads the registry's answer to `HEAD` whole and
+  sends `Content-Length: 0` on the empty `POST` that starts an upload; Google
+  refused that `POST` with 411. The 0.7.1 workaround, uploading a blob
+  whenever the `HEAD` could not be read, is gone: a `HEAD` that fails stops
+  the push again, with its reason.
+- Answers from registries and other servers are framed as Go frames them: a
+  `Transfer-Encoding` other than `chunked`, or `Content-Length` values that
+  disagree, are refused instead of read as a body, and an answer ends when it
+  is whole without waiting for the server to close.
+
+## 0.7.1 — 2026-12-15
+
+### Fixed
+
+- `nautra push` to Google Artifact Registry. A registry answers the check for
+  a blob that is already there (`HEAD`) with the size of the blob and no body,
+  and Google's servers then end the connection without the TLS closing
+  message; nautra took that answer for a broken one and stopped. A check that
+  cannot be read now counts as "not there", and the blob is uploaded.
+
+## 0.7.0 — 2026-12-15
+
+### Added
+
+- `nautra build --platform linux/amd64 nautra.toml` makes the Linux image
+  that runs the file on a platform that takes containers (Cloud Run,
+  Cloudflare Containers, ECS), with no Dockerfile and no Docker: the nautra
+  image with the file and the `.wasm` files beside it under `/app`, started
+  as `run -f`. `nautra push` sends it with the stored login. `[build] from`
+  in the file names another base. See ADR-0014.
+
+## 0.6.2 — 2026-12-14
+
+### Fixed
+
+- An empty request a Linux image sends out, such as a `POST` that starts an
+  upload, keeps its `Content-Length: 0`. Without it, Google's servers refused
+  the request with 411: `crane` could not push to Artifact Registry from
+  `nautra run --linux`.
+- A run of a Linux image reads a layer's files when the program reads them,
+  instead of reading every layer whole before it starts.
+  On one x86-64 machine, `/bin/echo` in `python:3.13-alpine` ends in 0.20 s
+  instead of 0.27 s and holds 287 MB instead of 338 MB.
+- A layer's file is opened through its read-only mount, so that no link
+  swapped in on the way can lead out of the mount.
+
+## 0.6.1 — 2026-12-14
+
+### Fixed
+
+- A released nautra on Linux holds less memory while a Linux image's code is
+  translated: what the translation used is given back once no more of it is
+  waiting. The same runs that held up to 485 MiB hold up to 437 MiB.
+
+## 0.6.0 — 2026-12-14
+
+### Added
+
+- `nautra run --linux IMAGE` runs an ordinary `linux/arm64` image under the
+  same grants as a Wasm workload, with no hypervisor, no root and no daemon,
+  on Linux (x86-64 or arm64) and on a Mac with Apple silicon. It runs on
+  nautra's own kernel, a WebAssembly module carried in the nautra binary,
+  which answers the program's system calls and translates its arm64 code to
+  WebAssembly as it runs; the code it translates is kept for the runs after
+  ([ADR-0013](docs/adr/0013-nautra-is-the-kernel.md),
+  [Linux images](docs/manuals/linux-images.md)). The image's entry point,
+  command, user, working directory and environment are used, and layers in
+  gzip or zstd are read. A tool, a check or the agent in a `nautra.toml` may
+  be a Linux image too, and `warm = true` starts its program once, before
+  there is a run.
+- `-p` and `-d` work with `--linux`: a server in the guest is reached from a
+  port on this machine, and is left running in the background.
+- A guest's memory starts small and grows as the program asks, up to 1 GiB
+  or what `-m` says, and what it gives back is returned to the system.
+- Control-C and `nautra stop` reach a Linux guest's first process.
+- `--only 'METHOD HOST/PATH [max=N]'` narrows the HTTP requests to a host
+  that `--secret`, `--auth` or `--allow-net` names, for Wasm and Linux
+  workloads alike. A path that servers read in more than one way is refused
+  ([ADR-0011](docs/adr/0011-what-a-key-may-be-used-for.md)).
+- `-v DIR:/work:staged` gives a workload a copy of a directory. `nautra
+  diff` shows what it changed, `nautra apply` writes that to the directory
+  and `nautra discard` drops it
+  ([ADR-0012](docs/adr/0012-changes-that-wait.md)).
+- A secret can be used inside `Authorization: Basic`, and an answer that
+  quotes the encoded header back has the key taken out.
+
+### Changed
+
+- A Linux guest has no network device. Only HTTP and HTTPS leave it, as
+  requests the grants let out, and a name no grant opens is not found. For
+  HTTPS nautra answers with a certificate made for the run, and sets
+  `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and `REQUESTS_CA_BUNDLE` to the
+  image's trust store unless the line or the image sets them.
+  `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are written by
+  nautra.
+- `--linux` no longer uses the helper and the separate guest of the
+  builds between releases: `nautra __linux` and the `linux-guest-N`
+  downloads are gone, and nothing is fetched besides the image.
+
+### Checked
+
+- Each change runs `apt-get install`, `pip install` of packages with C
+  extensions and numpy, `npm install`, redis and a Go web server with their
+  ports published, and Python threads with child processes, once under
+  nautra and once on an arm64 machine's own Linux, and the exit codes and
+  output have to be the same. The compatibility check gives the same answer
+  as that Linux for all 99 of its commands on busybox, Alpine, Debian,
+  Ubuntu, Python, Ruby, Node.js, redis, Go and Caddy images.
+- An hour of load from six clients on redis (21,721,642 answers on x86-64,
+  11,942,031 on arm64) and on a Python web server (684,164 and 546,651)
+  had no wrong answer.
+
+### Known limits
+
+- One processor: threads take turns, so work spread over threads is right
+  but no faster. A first run is much slower than the runs after it, and
+  heavy work is slower than on the machine's own Linux
+  ([the measurements](docs/manuals/linux-images.md#measured)).
+- Work that starts many large programs at once, such as `go run`, can need
+  `-m 3g`.
+- No x86-64 images, no Java virtual machine yet, and `--record` and
+  `--fuel` are refused with `--linux`.
+
+### Fixed
+
+- An image that takes over 30 seconds to unpack can be run.
+- A write to a process that has ended fails instead of waiting.
+
 ## 0.5.0 — 2026-12-10
 
 ### Added
