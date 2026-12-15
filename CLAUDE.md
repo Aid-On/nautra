@@ -49,7 +49,6 @@ word for it.
 | `native/engine/serve.rs` | an HTTP component served on a published address (`-p`); a composition's tools served as MCP (`[mcp]`); a workload run once per request (`[invoke]`) |
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
-| `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
 | `examples/` | guest programs in Almide, built to `target/wasm`: what the integration suite runs |
 | `examples/go/`, `examples/rust/` | examples in those languages, one directory each with a README and a Nautrafile, built by `scripts/build-examples.sh go rust` to `target/wasm/<language>`; `scripts/integration.py` holds each to what its README shows. `examples/rust/sqlite` and `examples/rust/duckdb` compile C and C++ (`wasi-sdk = true` in their `Cargo.toml`): they are built only when `WASI_SDK_PATH` names a wasi-sdk, and their checks are skipped when they were not built |
 | `docs/` | the documentation: `get-started/`, `guides/`, `manuals/`, `reference/` (one page per command in `reference/cli/`), and the ADRs |

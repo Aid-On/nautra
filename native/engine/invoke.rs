@@ -32,12 +32,11 @@ use wasmtime::component::Component;
 use wasmtime::{Enabled, Engine, Error, InstanceAllocationStrategy, InstancePre, Module, PoolConcurrencyLimitError, PoolingAllocationConfig, Store};
 use wasmtime_wasi::I32Exit;
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
-use wasmparser::{Parser, Payload};
 
 use super::outbound::Audit;
 use super::tools::Tools;
 use super::{
-    captured, component_linker, exit_report, imports_p3, inspect, module_linker, native, not_a_command, prepare, refused, store_limits, tick, tools,
+    captured, component_linker, exit_report, imports_p3, is_component, module_linker, native, not_a_command, prepare, refused, store_limits, tick, tools,
     wasi_builder, Capture, Captured, ComponentCtx, Deadline, Limits, ModuleCtx, EXIT_NOT_ACCEPTED,
 };
 
@@ -94,8 +93,12 @@ pub(super) fn prepare_invoke(request: &Value) -> Option<Prepared> {
     let path = request["path"].as_str()?.to_owned();
     let stamp = Stamp::of(&path)?;
     let bytes = std::fs::read(&path).ok()?;
-    let component = inspect::is_component(&bytes);
-    if (!component && (named("tools") || named("checks"))) || !fits_the_pool(&bytes) {
+    let component = is_component(&bytes);
+    // Whether every memory of the guest fits a slot is decided on the Almide
+    // side when the service starts (src/engine.almd), from the bytes of the
+    // same length that are read here.
+    let fits = request["fits_the_pool"].as_bool().unwrap_or(false) && request["wasm_size"].as_u64() == Some(bytes.len() as u64);
+    if (!component && (named("tools") || named("checks"))) || !fits {
         return None;
     }
     let limits = Limits::of(request);
@@ -119,27 +122,6 @@ pub(super) fn prepare_invoke(request: &Value) -> Option<Prepared> {
     // Read once more: a file written while it was being compiled is not
     // taken for the one that was.
     (Stamp::of(&path)? == stamp).then_some(Prepared { pre, engine, limits, path, stamp })
-}
-
-/// Every memory of the guest, a component's included, fits a slot: at most
-/// 4 GiB, all a 32-bit memory can be. A guest with a 64-bit or a shared
-/// memory is not held to that, and runs the ordinary way.
-fn fits_the_pool(bytes: &[u8]) -> bool {
-    for payload in Parser::new(0).parse_all(bytes) {
-        match payload {
-            Ok(Payload::MemorySection(reader)) => {
-                for memory in reader {
-                    match memory {
-                        Ok(memory) if !memory.memory64 && !memory.shared => {}
-                        _ => return false,
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(_) => return false,
-        }
-    }
-    true
 }
 
 /// How much of a slot's linear memory (and of its table) stays resident
