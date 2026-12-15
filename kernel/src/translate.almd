@@ -1518,7 +1518,9 @@ fn step(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, 
     none => gather(m, start, heat, done, queue, later, seen + [h], places, found),
     some(p) => {
       let (out, inside) = list.partition(p.next, (t) => far(t, start))
-      gather(m, start, heat, done, queue + inside, later + out, seen + [h], placed(places + [h]), found + [p])
+      let (first, rest) = list.partition(out, (t) => t == p.end or list.len(p.next) == 1)
+      let next = if far(h, start) then first + later + rest else later + out
+      gather(m, start, heat, done, queue + inside, next, seen + [h], placed(places + [h]), found + [p])
     },
   }
 
@@ -1702,7 +1704,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     g(code, l_xj())
     o(code, 124)
     o(code, 15)
-    some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
+    some({ body: code, starts: list.filter(heads, (h) => not far(h, start)), spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
   }
 }
 
