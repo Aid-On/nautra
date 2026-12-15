@@ -21,11 +21,11 @@ fn clear(space: Int, lo: Int, hi: Int) -> Int
 @extern(wasm, "nautra_kernel", "drop")
 fn forget(id: Int) -> Int
 
-type Region = { id: Int, spans: List[(Int, Int)] }
+type Region = { id: Int, lo: Int, hi: Int, spans: List[(Int, Int)] }
 
-fn overlaps(r: Region, lo: Int, hi: Int) -> Bool = list.any(r.spans, ((a, b)) => a < hi and lo < b)
+fn overlaps(r: Region, lo: Int, hi: Int) -> Bool = r.lo < hi and lo < r.hi and list.any(r.spans, ((a, b)) => a < hi and lo < b)
 
-fn holds(r: Region, pc: Int) -> Bool = list.any(r.spans, ((a, b)) => a <= pc and pc < b)
+fn holds(r: Region, pc: Int) -> Bool = r.lo <= pc and pc < r.hi and list.any(r.spans, ((a, b)) => a <= pc and pc < b)
 
 var HEATS: Map[Int, Map[Int, Int]] = map.new()
 
@@ -144,7 +144,7 @@ fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
       size = size + bytes.len(code)
       if base < 0 then on = false
       else for (k, r) in list.enumerate(pending) {
-        regions = regions + [{ id: base + k, spans: r.spans }]
+        regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi, spans: r.spans }]
         static = static + r.count
         for h2 in r.starts {
           done[h2] = base + k
