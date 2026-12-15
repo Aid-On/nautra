@@ -13,7 +13,7 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - run: bash scripts/install-almide.sh
-      - run: cd kernel && ../.tools/almide/almide build src/main.almd --target wasm --allow-incomplete-verification --debug -o ../target/kernel-debug.wasm
+      - run: mkdir -p target && cd kernel && ../.tools/almide/almide build src/main.almd --target wasm --allow-incomplete-verification --debug -o ../target/kernel-debug.wasm
       - run: .tools/almide/almide build src/main.almd --release --target-cpu portable -o target/nautra
       - run: |
           target/nautra __kernel_code native/engine/kernel.cwasm
