@@ -8,27 +8,18 @@ no hypervisor, no root and no daemon:
 nautra run --linux docker.io/library/python:3.13-alpine python3 -c 'print(6 * 7)'
 ```
 
-The image runs on a Linux kernel compiled to WebAssembly
-([unkernel](https://github.com/pithings/unkernel)), which nautra boots in a
-process of its own. It is for what
-exists only for Linux: its processor is emulated, so work that computes is
-many times slower than in a Wasm workload. Where there is a Wasm build, run
-that.
+The image runs on nautra's own kernel ([ADR-0013](../adr/0013-nautra-is-the-kernel.md)),
+a WebAssembly module carried in the nautra binary. It answers the program's
+system calls itself, and translates the program's arm64 code to WebAssembly
+as it runs. It is for what exists only for Linux: where there is a Wasm
+build, run that.
 
 ## The first run
 
-The first `--linux` run fetches what it needs, and each is used only while it
-is, byte for byte, the file nautra names:
-
-| What | From | Size |
-|---|---|---|
-| `nautra-guest`, the first program in the guest | nautra's release on GitHub | 3 MB |
-| the kernel | its npm package, through jsDelivr, checked against the digest nautra names | |
-
-The image is then pulled and unpacked into a disk, and a guest is booted with
-it and kept, once: some seconds for `python:3.13-alpine`, and minutes for an
-image of 400 MB. Later runs go on from that guest, and start in about a tenth
-of a second on an Apple M4 Pro. `nautra builder prune` removes both.
+Nothing is fetched besides the image. Its layers are unpacked once and kept
+by their digests, and the code a run translates is kept for the runs after
+it, so the first run of an image is slower than the ones after.
+`nautra builder prune` removes both.
 
 Nautra runs the `linux/arm64` image on every machine. The machine itself is
 Linux on x86-64 or arm64, or a Mac with Apple silicon.
@@ -51,11 +42,25 @@ nautra run --linux \
 - **Secrets.** The program holds a placeholder, and the key is put on the
   request outside the guest ([Secrets](secrets.md)). For HTTPS nautra answers
   with a certificate made for this run, whose authority it adds to the
-  image's trust store.
+  image's trust store. `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  `REQUESTS_CA_BUNDLE` name that store for programs that carry a list of
+  their own, unless the line or the image sets them.
+- **Ports.** `-p 8080:80` listens on this machine and hands each connection to
+  the program that listens on port 80 in the guest. `-d` leaves it running.
 - **Files.** What a run writes to the image is gone when it ends. A
-  directory given with `-v` is this machine's.
+  directory given with `-v` is read when the run starts, and each change the
+  program makes under it is written back to this machine; `:ro` and `:staged`
+  mean what they do for a Wasm workload. A change made on this machine while
+  the program runs is not seen by it.
+  `/etc/hosts`, `/etc/hostname` and `/etc/resolv.conf` are nautra's, as a
+  container engine's are.
 - **The image's own settings**: its entry point, command, user, working
   directory and environment are used.
+- **Memory.** A guest starts small and is given more as it asks, up to 1 GiB
+  in all, or what `-m` says. A program that asks for more than that is told
+  there is none, as Linux tells it.
+- **Signals.** Control-C and `nautra stop` reach the program's first process
+  as they would under any container engine.
 
 ## As an agent's tool
 
@@ -81,8 +86,7 @@ Each call is a guest of its own, started fresh and gone when it ends. It has
 the grants written under it and nothing of the agent's: this one reaches no
 host, sees no directory, and has neither the agent's key nor its
 placeholder. The image is pulled and unpacked before the agent starts. Each
-call takes the memory of a guest, 512 MiB at most unless `memory` says
-otherwise.
+call takes the memory of a guest, up to 1 GiB unless `memory` says otherwise.
 
 ## A program that is started beforehand
 
@@ -111,25 +115,77 @@ does not is run as it would be without `warm`, and nautra says so.
   `random`, and numpy's, are seeded again for each; another generator that is
   made before the input is read is not. What is drawn afterwards is new.
 
+## What is checked
+
+Each change to nautra runs these on an arm64 machine, once under nautra and
+once on that machine's own Linux, and the exit codes and the output have to be
+the same (`scripts/real_use.py`):
+
+- `apt-get install` in `debian`, and the command it installed
+- `pip install` in `python:3.13-slim` of packages with C extensions, numpy
+  among them
+- `npm install` in `node:22-slim`, and the package in use
+- `redis` with its port published, read and written from this machine
+- a web server in Go with its port published
+- Python threads and child processes at the same time
+- signals, faults and stops
+
+`scripts/compat.py` does the same for some eighty shorter commands on busybox,
+Alpine, Debian, Ubuntu, Python, Ruby, Node.js, redis, Go and Caddy images,
+with nothing but the default settings. `scripts/soak.py` keeps redis and a
+Python server under load for an hour each, and they have to answer every
+request rightly without growing. Those runs have been started by hand: a daily
+schedule is set, but GitHub has not started a run from it yet.
+
+## Measured
+
+From start to end on GitHub's four-core arm64 machine, 2026-12-14, with nautra
+built as a release is, the first time each was run there; the Linux column is
+the same command on the machine itself. These machines are not all alike: on
+another one the same commands took up to twice as long on nautra.
+
+| | Linux | nautra |
+| --- | --- | --- |
+| `apt-get install` in `debian`, and the command used | 2.8 s | 54 s |
+| `pip install` with a C extension, and the package used | 1.6 s | 33 s |
+| `pip install numpy`, and linear algebra with it | 3.7 s | 51 s |
+| `npm install`, and the package used | 1.1 s | 61 s |
+| a loop of JavaScript | 0.4 s | 2.2 s |
+| Python threads and child processes at once | 0.5 s | 4.8 s |
+| redis with its port published, written and read | 1.8 s | 6.4 s |
+| a web server in Go with its port published | 0.8 s | 1.9 s |
+
+An hour of load from six clients, every answer checked, and the memory nautra
+held at its most:
+
+| | x86-64 | arm64 |
+| --- | --- | --- |
+| redis | 18,897,640 answers, 227 MiB | 23,389,028 answers, 219 MiB |
+| a Python web server that starts a process every hundredth request | 702,720 answers, 385 MiB | 531,035 answers, 389 MiB |
+
+None was wrong. In the last half hour the most one of them grew was 5.2 MiB:
+redis on x86-64, which was mostly between 162 and 167 MiB through the
+hour.
+
 ## What it does not do
 
 - Only HTTP/1.1 and HTTPS leave the guest: no WebSocket, no other protocol,
-  no address in place of a name.
-- A program that pins a certificate, or carries its own trust store, cannot
-  connect.
-- `-p`, `--record` and `--fuel` are refused.
-- A mounted directory with more than 65,536 entries cannot be listed. Those
-  inside it are counted by themselves.
+  no address in place of a name. Between the guest's own programs, and to a
+  published port, any protocol goes.
+- A program that pins a certificate, or has a trust store built into it and
+  reads none of the variables above, cannot connect.
+- One processor. Threads take turns on it, so work spread over threads is
+  right but no faster. A guest has no more than 4 GiB.
+- Work that starts many large programs at once can need more than 1 GiB:
+  `go run`, which starts a compiler and a linker, does. Give it `-m 3g`.
+- x86-64 images, systemd, and anything that mounts, loads a module or makes a
+  namespace.
+- A Java virtual machine has not been made to work.
+- `--record` and `--fuel` are refused.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.
 
-## Without access to GitHub
-
-`NAUTRA_LINUX_PARTS` names another place to fetch `nautra-guest` from, by
-the same name; what it must be does not change. `NAUTRA_LINUX_HELPER` (a
-directory that holds `nautra-guest`) names your own, which is not checked.
-
 ## See also
 
-- [ADR-0010](../adr/0010-a-linux-image.md): how it works, and why this way
+- [ADR-0013](../adr/0013-nautra-is-the-kernel.md): how it works, and why this way
 - [Secrets](secrets.md), [Networking](networking.md)

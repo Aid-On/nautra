@@ -66,8 +66,8 @@ left out.
 
 ## A database without a server
 
-A database server as it ships is a Linux program, and is not something to
-run here. A database that is a library is: it is part of the program, and
+A database server as it ships is a Linux program, not a Wasm workload. A
+database that is a library is a Wasm workload: it is part of the program, and
 its data is a directory on the run line.
 
 - [kv](../../examples/rust/kv/README.md) uses

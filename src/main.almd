@@ -10,9 +10,9 @@ import path
 import process
 import random
 import secret
-import nautra_linux
 import self.authenticator
 import self.compose
+import self.container
 import self.credentials
 import self.declaration
 import self.docker
@@ -252,57 +252,46 @@ fn published(g: grants.Grants, service: Bool) -> grants.Grants! = {
 local effect fn with_counter(request: Value) -> Value =
   value.merge(request, value.object([("counter", value.string(hex.encode(random.bytes(16))))]))
 
-// The disk and the start of a Linux image. A path is a disk as it is; any
-// other word is an image, pulled for the architecture the guest has when it
-// is not stored. A name stored as a WebAssembly image is pulled again, as
-// Docker does for another platform.
-local effect fn locate_linux(line: grants.RunLine, runner: linux.Runner) -> (String, linux.Launch) = {
+local effect fn linux_image(line: grants.RunLine) -> (String, String, oci.Manifest, linux.Launch, String) = {
   let text = line.image
-  if is_file_word(text)! then {
-    guard not list.is_empty(line.args) else err("--linux: a disk names no command of its own: write one after it")!
-    (text, linux.Launch { args: line.args, env: [], user: "", workdir: "" })
-  } else {
-    let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
-    let store_dir = store.open()!
-    let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
-    let kept = match found {
-      some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
-      none => none,
-    }
-    let stored = match kept {
-      some(d) => d,
-      none => {
-        guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
-        guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
-        pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
-      },
-    }
-    let manifest = store.read_manifest(store_dir, stored.digest)!
-    let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
-    (linux.disk(store_dir, stored.digest, manifest, runner, reference.key(r), line.quiet)!, launch)
+  let r = reference.parse(text) |> result.map_err((e) => "no file named '${text}', and ${e}")!
+  let store_dir = store.open()!
+  let found = if line.pull == "always" and r.registry != "" then none else stored_image(store_dir, text)! |> option.map(((_, d)) => d)
+  let kept = match found {
+    some(d) => if oci.is_linux(store.read_manifest(store_dir, d.digest)!) then some(d) else none,
+    none => none,
   }
+  let stored = match kept {
+    some(d) => d,
+    none => {
+      guard r.registry != "" else err("no Linux image named ${reference.key(r)}: name a registry to pull from, for example docker.io/${reference.key(r)}")!
+      guard line.pull != "never" else err("no Linux image named ${reference.key(r)} is stored, and --pull never says not to fetch it")!
+      pull_into(store_dir, r, linux.ARCHITECTURE, line.quiet)!
+    },
+  }
+  let manifest = store.read_manifest(store_dir, stored.digest)!
+  let launch = linux.launch(config_doc(store_dir, manifest)!, line.args) |> result.map_err((e) => "${reference.key(r)}: ${e}")!
+  (store_dir, stored.digest, manifest, launch, reference.key(r))
 }
 
 // A run of a Linux image (ADR-0010). Its secrets and credentials are bound
 // as any run's, before anything is fetched for it.
-local effect fn prepare_linux(line: grants.RunLine) -> Value = {
+local effect fn linux_name(line: grants.RunLine) -> String = {
   grants.fits_linux(line)!
-  let (secrets, auths) = credentials(line, true)!
-  let runner = linux.runner(line.quiet)!
-  let (disk, launch) = locate_linux(line, runner)!
-  let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  let starts = if line.grants.warm then linux.started(launch, env_pairs) else ""
-  let (ready, why) = linux.ready(disk, runner, line.grants.memory_bytes, starts)!
-  if why != "" and not line.quiet then eprintln("nautra: --warm: ${line.image} starts anew each time: ${why}")
-  value.merge(with_counter(engine.request(disk, [path.basename(line.image)] + launch.args, env_pairs, line.grants, secrets, auths))!, value.object([("linux", value.object([
-    ("helper", value.string(runner.helper)),
-    ("ready", value.string(ready)),
-    ("warm", value.bool(line.grants.warm and why == "")),
-    ("user", value.string(launch.user)),
-    ("workdir", value.string(launch.workdir)),
-    ("ports", value.array(grants.reached_ports(line.grants) |> list.map((port) => value.int(port)))),
-  ]))]))
+  let _ = linux_image(line)!
+  path.basename((reference.parse(line.image) |> result.map_err((e) => "'${line.image}': ${e}")!).repository)
 }
+
+local effect fn prepare_linux(asked: grants.RunLine) -> Value = {
+  grants.fits_linux(asked)!
+  let line = { ...asked, grants: published(asked.grants, false)! }
+  guard not is_file_word(line.image)! else err("--linux runs an image by its name, and '${line.image}' is a file")!
+  let (secrets, auths) = credentials(line, true)!
+  let (store_dir, _, manifest, launch, _) = linux_image(line)!
+  let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
+  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+}
+
 
 // A line's secrets and the hosts it authenticates to. Each --auth is given
 // its scheme's meaning. A replay (`live` false) sends nothing anywhere, so it
@@ -444,7 +433,11 @@ local effect fn whole_request(line: grants.RunLine, composed: compose.Compositio
       for k in c.checks {
         checks = checks + [check_entry(k, line.grants, live)!]
       }
-      value.merge(base, value.object([
+      let reaching = if line.grants.linux and value.get(base, "linux") == none and not list.is_empty(tools) then value.object([
+        ("args", value.array(((value.get_array(base, "args") ?? []) |> list.take(1)) + [value.string("--name"), value.string("tools.nautra")] + ((value.get_array(base, "args") ?? []) |> list.drop(1)))),
+        ("kernel_net", value.bool(true)),
+      ]) else value.object([])
+      value.merge(value.merge(base, reaching), value.object([
         ("tools", value.array(tools)),
         ("checks", value.array(checks)),
         ("max_tool_calls", value.int(c.max_tool_calls)),
@@ -562,9 +555,12 @@ local effect fn start_detached(args: List[String], line: grants.RunLine, listens
   // As Docker has it: a file that is there already is somebody's, and is
   // not written over.
   guard line.cidfile == "" or not fs.exists(line.cidfile) else err("--cidfile ${line.cidfile} is there already: remove it, or name another file")!
-  let target = locate(line)!
+  let called = if line.grants.linux then linux_name(line)! else {
+    let target = locate(line)!
+    string.strip_suffix(target.name, ".wasm") ?? target.name
+  }
   let id = runs.new_id()!
-  let derived = "${string.strip_suffix(target.name, ".wasm") ?? target.name}-${string.take(id, 6)}"
+  let derived = "${called}-${string.take(id, 6)}"
   let name = if line.name != "" then line.name else if grants.is_run_name(derived) then derived else id
   guard not runs.is_name_taken(name)! else err("a run named '${name}' already exists: remove it with `nautra rm ${name}`, or pick another --name")!
   fs.mkdir_p(runs.dir(id)!)!
@@ -1315,16 +1311,18 @@ local effect fn cmd_discard(args: List[String]) -> Int = {
   0
 }
 
-type BuildLine = { tags: List[String], file: String, context: String, quiet: Bool }
+type BuildLine = { tags: List[String], file: String, context: String, quiet: Bool, platform: String }
 
 // The options of Docker's `build` that mean something here, and the ones
 // that hold of every build: there is no cache to pass over, no base image
 // to pull again, no container to remove afterwards, and one platform.
 local fn parse_build(args: List[String]) -> BuildLine! = {
   let w = words(args, ["-q", "--quiet", "--no-cache", "--pull", "--rm", "--force-rm", "--load"], ["-t", "--tag", "-f", "--file", "--platform", "--progress"], "build")!
-  only_wasm(w)!
+  let platform = valued(w, ["--platform"]) ?? ""
+  if not string.starts_with(platform, "linux/") then only_wasm(w)!
+  guard platform != "linux/" else err("--platform linux/ needs an architecture: linux/amd64 or linux/arm64")
   guard list.len(w.names) <= 1 else err("build takes one path, got '${list.get(w.names, 0) ?? ""}' and '${list.get(w.names, 1) ?? ""}'")
-  BuildLine { tags: each(w, ["-t", "--tag"]), file: valued(w, ["-f", "--file"]) ?? "", context: list.first(w.names) ?? "", quiet: has(w, ["-q", "--quiet"]) }
+  BuildLine { tags: each(w, ["-t", "--tag"]), file: valued(w, ["-f", "--file"]) ?? "", context: list.first(w.names) ?? "", quiet: has(w, ["-q", "--quiet"]), platform: if string.starts_with(platform, "linux/") then platform else "" }
 }
 
 // The moment recorded in an image. SOURCE_DATE_EPOCH pins it, so the same
@@ -1334,10 +1332,24 @@ local effect fn created_now() -> String = match env.get("SOURCE_DATE_EPOCH") {
   none => datetime.to_iso(datetime.now()),
 }
 
-local effect fn cmd_build(args: List[String]) -> Int = {
-  let line = parse_build(args)!
-  let context = if line.context == "" then "." else line.context
-  let names = line.tags |> list.map((t) => reference.parse(t)!)!
+local effect fn epoch_seconds() -> Int = match env.get("SOURCE_DATE_EPOCH") {
+  some(text) => int.parse(text) |> result.map_err((_) => "SOURCE_DATE_EPOCH is not a number of seconds")!,
+  none => 0,
+}
+
+local effect fn build_for_platform(line: BuildLine, context: String) -> oci.Descriptor = {
+  let toml_file = if line.file != "" then line.file else if fs.is_dir(context) then path.join(context, "nautra.toml") else context
+  guard fs.is_file(toml_file) else err("build --platform ${line.platform} takes a nautra.toml: ${toml_file} is not a file")!
+  guard not string.ends_with(toml_file, ".wasm") else err("build --platform ${line.platform} takes a nautra.toml, not a .wasm: the image runs a composition (write [agent] image = \"${path.basename(toml_file)}\" in one)")!
+  let doc = compose.read_toml(fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!) |> result.map_err((e) => "${toml_file}: ${e}")!
+  let base = reference.parse(compose.build_from(doc) |> result.map_err((e) => "${toml_file}: ${e}")! ?? container.default_base(help.VERSION))!
+  let planned = container.plan(toml_file)!
+  let store_dir = store.open()!
+  let pulled = pull_into(store_dir, base, string.drop(line.platform, 6), line.quiet)!
+  container.build(store_dir, planned, pulled, line.platform, epoch_seconds()!)!
+}
+
+local effect fn build_wasm(line: BuildLine, context: String) -> oci.Descriptor = {
   let (wasm_path, r) = if line.file == "" and fs.is_file(context) then {
     (context, image.Recipe { wasm: context, description: "", config: image.empty() })
   } else {
@@ -1347,7 +1359,15 @@ local effect fn cmd_build(args: List[String]) -> Int = {
     (if path.is_absolute(parsed.wasm) then parsed.wasm else path.join(path.dirname(file), parsed.wasm), parsed)
   }
   let store_dir = store.open()!
-  let manifest = image.build(store_dir, wasm_path, r, created_now()!)!
+  image.build(store_dir, wasm_path, r, created_now()!)!
+}
+
+local effect fn cmd_build(args: List[String]) -> Int = {
+  let line = parse_build(args)!
+  let context = if line.context == "" then "." else line.context
+  let names = line.tags |> list.map((t) => reference.parse(t)!)!
+  let manifest = if line.platform != "" then build_for_platform(line, context)! else build_wasm(line, context)!
+  let store_dir = store.open()!
   for n in names {
     store.set_ref(store_dir, reference.key(n), manifest)!
     if not line.quiet then println("${reference.key(n)}  ${manifest.digest}")
@@ -1844,8 +1864,13 @@ local effect fn dispatch(args: List[String]) -> Int = {
     // Nor this: nautra starts itself with it to authenticate requests
     // (authenticator.almd).
     "__auth" => authenticator.run()!,
-    "__linux" => {
-      nautra_linux.serve()!
+    "__kernel_code" => {
+      let said_back = engine.nt_kernel_code(list.get(said, 0) ?? "")
+      guard said_back == "" else err(said_back)!
+      0
+    },
+    "__bundle" => {
+      let _ = engine.nt_bundle(said |> list.join("\n"))
       0
     },
     "version" | "--version" | "-v" | "-V" => {

@@ -1,0 +1,320 @@
+import self.nodes
+import self.state
+import self.user
+import datetime
+import random
+
+fn floor() -> Int = 1099511627776
+
+fn top() -> Int = floor() + 1
+
+fn is(ino: Int) -> Bool = ino >= floor()
+
+fn at(pid: Int, entry: Int) -> Int = floor() + pid * 1048576 + entry
+
+fn pid_of(ino: Int) -> Int = (ino - floor()) / 1048576
+
+fn entry_of(ino: Int) -> Int = (ino - floor()) % 1048576
+
+fn first_fd() -> Int = 65536
+
+type Entry = { id: Int, up: Int, name: String, kind: Int }
+
+fn common() -> List[Entry] = [
+  { id: 2, up: 1, name: "meminfo", kind: 32768 },
+  { id: 3, up: 1, name: "cpuinfo", kind: 32768 },
+  { id: 4, up: 1, name: "stat", kind: 32768 },
+  { id: 5, up: 1, name: "uptime", kind: 32768 },
+  { id: 6, up: 1, name: "loadavg", kind: 32768 },
+  { id: 7, up: 1, name: "version", kind: 32768 },
+  { id: 8, up: 1, name: "mounts", kind: 40960 },
+  { id: 9, up: 1, name: "self", kind: 40960 },
+  { id: 10, up: 1, name: "thread-self", kind: 40960 },
+  { id: 11, up: 1, name: "filesystems", kind: 32768 },
+  { id: 12, up: 1, name: "sys", kind: 16384 },
+  { id: 13, up: 12, name: "kernel", kind: 16384 },
+  { id: 14, up: 12, name: "vm", kind: 16384 },
+  { id: 15, up: 12, name: "fs", kind: 16384 },
+  { id: 16, up: 12, name: "net", kind: 16384 },
+  { id: 17, up: 16, name: "core", kind: 16384 },
+  { id: 18, up: 16, name: "ipv4", kind: 16384 },
+  { id: 30, up: 13, name: "pid_max", kind: 32768 },
+  { id: 31, up: 13, name: "osrelease", kind: 32768 },
+  { id: 32, up: 13, name: "ostype", kind: 32768 },
+  { id: 33, up: 13, name: "hostname", kind: 32768 },
+  { id: 34, up: 13, name: "threads-max", kind: 32768 },
+  { id: 35, up: 13, name: "cap_last_cap", kind: 32768 },
+  { id: 36, up: 13, name: "ngroups_max", kind: 32768 },
+  { id: 37, up: 14, name: "overcommit_memory", kind: 32768 },
+  { id: 38, up: 14, name: "max_map_count", kind: 32768 },
+  { id: 39, up: 15, name: "file-max", kind: 32768 },
+  { id: 40, up: 15, name: "pipe-max-size", kind: 32768 },
+  { id: 41, up: 15, name: "nr_open", kind: 32768 },
+  { id: 42, up: 17, name: "somaxconn", kind: 32768 },
+  { id: 43, up: 18, name: "ip_local_port_range", kind: 32768 },
+  { id: 44, up: 14, name: "swappiness", kind: 32768 },
+  { id: 45, up: 13, name: "random", kind: 16384 },
+  { id: 46, up: 45, name: "uuid", kind: 32768 },
+  { id: 47, up: 45, name: "boot_id", kind: 32768 },
+  { id: 48, up: 45, name: "entropy_avail", kind: 32768 },
+]
+
+fn own() -> List[Entry] = [
+  { id: 2, up: 1, name: "status", kind: 32768 },
+  { id: 3, up: 1, name: "stat", kind: 32768 },
+  { id: 4, up: 1, name: "maps", kind: 32768 },
+  { id: 5, up: 1, name: "cmdline", kind: 32768 },
+  { id: 6, up: 1, name: "environ", kind: 32768 },
+  { id: 7, up: 1, name: "comm", kind: 32768 },
+  { id: 8, up: 1, name: "exe", kind: 40960 },
+  { id: 9, up: 1, name: "cwd", kind: 40960 },
+  { id: 10, up: 1, name: "root", kind: 40960 },
+  { id: 11, up: 1, name: "fd", kind: 16384 },
+  { id: 12, up: 1, name: "task", kind: 16384 },
+  { id: 13, up: 1, name: "mountinfo", kind: 32768 },
+  { id: 14, up: 1, name: "mounts", kind: 32768 },
+  { id: 15, up: 1, name: "limits", kind: 32768 },
+  { id: 16, up: 1, name: "statm", kind: 32768 },
+  { id: 17, up: 1, name: "oom_score_adj", kind: 32768 },
+  { id: 18, up: 1, name: "cgroup", kind: 32768 },
+  { id: 19, up: 1, name: "loginuid", kind: 32768 },
+  { id: 20, up: 1, name: "smaps", kind: 32768 },
+]
+
+fn table(pid: Int) -> List[Entry] = if pid == 0 then common() else own()
+
+fn kind_of(ino: Int) -> Int = {
+  let e = entry_of(ino)
+  if e == 1 then nodes.directory()
+  else if e >= first_fd() then nodes.symlink()
+  else match list.find(table(pid_of(ino)), (x) => x.id == e) {
+    some(x) => x.kind,
+    none => 0,
+  }
+}
+
+fn parent(ino: Int) -> Int = {
+  let e = entry_of(ino)
+  let p = pid_of(ino)
+  if e == 1 then (if p == 0 then nodes.root() else top())
+  else if e >= first_fd() then at(p, 11)
+  else match list.find(table(p), (x) => x.id == e) {
+    some(x) => at(p, x.up),
+    none => top(),
+  }
+}
+
+fn alive(pid: Int) -> Bool = state.proc(pid).pid != 0
+
+fn number(name: String) -> Int = if string.len(name) > 0 and string.len(name) < 8 then int.parse(name) ?? -1 else -1
+
+fn child(dir: Int, name: String) -> Int = {
+  let p = pid_of(dir)
+  let e = entry_of(dir)
+  if p == 0 and e == 1 and number(name) > 0 then {
+    let n = number(name)
+    let group = if alive(n) then n else state.thread(n).pid
+    if group > 0 then at(group, 1) else 0
+  }
+  else if p != 0 and e == 11 then (if number(name) >= 0 and state.slot_of(p, number(name)) != 0 then at(p, first_fd() + number(name)) else 0)
+  else if p != 0 and e == 12 then (if state.thread(number(name)).pid == p then at(p, 1) else 0)
+  else match list.find(table(p), (x) => x.up == e and x.name == name) {
+    some(x) => at(p, x.id),
+    none => 0,
+  }
+}
+
+fn names(dir: Int) -> List[String] = {
+  let p = pid_of(dir)
+  let e = entry_of(dir)
+  let fixed = table(p) |> list.filter((x) => x.up == e) |> list.map((x) => x.name)
+  if p == 0 and e == 1 then fixed + (state.all_procs() |> list.sort |> list.map(int.to_string))
+  else if p != 0 and e == 11 then state.fds_of(p) |> list.map(int.to_string)
+  else if p != 0 and e == 12 then state.threads_of(p) |> list.map(int.to_string)
+  else fixed
+}
+
+fn node(ino: Int) -> nodes.Node = {
+  let kind = kind_of(ino)
+  let p = state.proc(pid_of(ino))
+  { ...nodes.blank(kind, if kind == nodes.symlink() then 511 else if kind == nodes.directory() then 365 else 292), nlink: if kind == nodes.directory() then 2 else 1, uid: p.euid, gid: p.egid, link: if kind == nodes.symlink() then link(ino) else "" }
+}
+
+fn named(d: state.Desc) -> String = {
+  if d.kind == state.file_kind() or d.kind == state.dir_kind() then {
+    if d.kind == state.dir_kind() and not is(d.ino) then nodes.path_of(d.ino)
+    else if nodes.get(d.ino).nlink <= 0 then "${d.name} (deleted)"
+    else d.name
+  }
+  else if d.kind == state.pipe_kind() then "pipe:[${d.id}]"
+  else if d.kind == state.socket_kind() then "socket:[${d.id}]"
+  else d.name
+}
+
+fn link(ino: Int) -> String = {
+  let p = pid_of(ino)
+  let e = entry_of(ino)
+  if p == 0 then match e {
+    8 => "self/mounts",
+    9 => int.to_string(state.pid()),
+    10 => "${state.pid()}/task/${state.tid()}",
+    _ => "",
+  }
+  else if e >= first_fd() then named(state.desc(state.slot_of(p, e - first_fd()) / 2))
+  else match e {
+    8 => state.proc(p).exe,
+    9 => nodes.path_of(state.proc(p).cwd),
+    _ => "/",
+  }
+}
+
+fn hex(n: Int, width: Int) -> String = string.pad_start(int.to_hex(n), width, "0")
+
+fn letter(p: state.Proc) -> String =
+  if p.state == state.zombie() then "Z" else if p.state == state.stopped() then "T" else if p.pid == state.pid() then "R" else "S"
+
+fn short(p: state.Proc) -> String = state.thread(p.pid).name
+
+fn maps_total(s: state.Space) -> Int = {
+  let reserved = list.fold(s.clean, 0, (acc, (lo, hi)) => acc + hi - lo - list.fold(s.gaps, 0, (n, (a, b)) => n + int.max(int.min(b, hi) - int.max(a, lo), 0)))
+  s.top - s.stack - list.fold(s.gaps, 0, (acc, (lo, hi)) => acc + hi - lo) - reserved
+}
+
+fn resident(p: state.Proc) -> Int = {
+  let s = state.space(p.space)
+  if s.size == 0 then 0 else (s.brk - s.floor + maps_total(s)) / 1024
+}
+
+fn line(k: String, v: String) -> String = "${k}:\t${v}\n"
+
+fn status(p: state.Proc) -> String = {
+  let rss = resident(p)
+  let caps = if int.band(p.caps, 1) != 0 then "00000000a80425fb" else "0000000000000000"
+  let ignored = map.keys(p.handlers) |> list.filter((k) => (map.get(p.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }).handler == 1) |> list.fold(0, (acc, k) => int.bor(acc, state.sig_bit(k)))
+  let caught = map.keys(p.handlers) |> list.filter((k) => (map.get(p.handlers, k) ?? { handler: 0, flags: 0, restorer: 0, mask: 0 }).handler > 1) |> list.fold(0, (acc, k) => int.bor(acc, state.sig_bit(k)))
+  let shown = match letter(p) {
+    "Z" => "Z (zombie)",
+    "T" => "T (stopped)",
+    "R" => "R (running)",
+    _ => "S (sleeping)",
+  }
+  line("Name", short(p)) + line("Umask", "0${user.octal(p.umask)}") + line("State", shown) + line("Tgid", "${p.pid}") + line("Ngid", "0") + line("Pid", "${p.pid}") + line("PPid", "${p.ppid}") + line("TracerPid", "0")
+    + line("Uid", "${p.uid}\t${p.euid}\t${p.suid}\t${p.euid}") + line("Gid", "${p.gid}\t${p.egid}\t${p.sgid}\t${p.egid}") + line("FDSize", "256") + line("Groups", (p.groups |> list.map(int.to_string) |> list.join(" ")) + " ")
+    + line("VmPeak", "${rss + 4096} kB") + line("VmSize", "${rss + 4096} kB") + line("VmLck", "0 kB") + line("VmPin", "0 kB") + line("VmHWM", "${rss} kB") + line("VmRSS", "${rss} kB") + line("VmData", "${rss} kB") + line("VmStk", "132 kB") + line("VmExe", "4 kB") + line("VmLib", "2048 kB") + line("VmPTE", "64 kB") + line("VmSwap", "0 kB")
+    + line("Threads", "${int.max(list.len(state.threads_of(p.pid)), 1)}") + line("SigQ", "0/31000") + line("SigPnd", hex(state.thread(p.pid).pending, 16)) + line("ShdPnd", hex(p.pending, 16)) + line("SigBlk", hex(state.thread(p.pid).mask, 16)) + line("SigIgn", hex(ignored, 16)) + line("SigCgt", hex(caught, 16))
+    + line("CapInh", "0000000000000000") + line("CapPrm", caps) + line("CapEff", caps) + line("CapBnd", "00000000a80425fb") + line("CapAmb", "0000000000000000") + line("NoNewPrivs", "0") + line("Seccomp", "0") + line("Cpus_allowed", "1") + line("Cpus_allowed_list", "0") + line("voluntary_ctxt_switches", "1") + line("nonvoluntary_ctxt_switches", "1")
+}
+
+fn stat_line(p: state.Proc) -> String = {
+  let s = state.space(p.space)
+  let ticks = p.spent / 10000000
+  let front = "${p.pid} (${short(p)}) ${letter(p)} ${p.ppid} ${p.pgid} ${p.sid} 0 -1 4194304 0 0 0 0 ${ticks} 0 0 0 20 0 ${int.max(list.len(state.threads_of(p.pid)), 1)} 0 ${p.born / 10000000}"
+  front + " ${(resident(p) + 4096) * 1024} ${resident(p) / 4} 18446744073709551615 ${s.floor} ${s.floor} ${s.stack + 8388608} 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 ${s.floor} ${s.brk} ${s.brk} 0 0 0 0 ${p.code}\n"
+}
+
+fn maps(p: state.Proc) -> String = {
+  let s = state.space(p.space)
+  if s.size == 0 then ""
+  else {
+    let row = (lo: Int, hi: Int, rights: String, name: String) => if hi <= lo then "" else "${hex(lo, 8)}-${hex(hi, 8)} ${rights} 00000000 00:00 0 ${if name == "" then "" else string.repeat(" ", 25) + name}\n"
+    let base = s.stack + 8388608
+    let ends = (s.gaps |> list.map(((lo, _)) => lo)) + [s.top]
+    let begins = [base] + (s.gaps |> list.map(((_, hi)) => hi))
+    let mapped = list.zip(begins, ends) |> list.map(((lo, hi)) => row(lo, hi, "rwxp", "")) |> list.join("")
+    row(4194304, s.floor, "r-xp", p.exe) + row(s.floor, user.page(s.brk), "rw-p", "[heap]") + row(s.stack, base, "rw-p", "[stack]") + mapped
+  }
+}
+
+fn forked(p: state.Proc) -> Bool =
+  state.all_procs() |> list.any((k) => {
+    let q = state.proc(k)
+    q.space != p.space and q.state != state.zombie() and (q.ppid == p.pid or p.ppid == k)
+  })
+
+fn smaps(p: state.Proc) -> String = {
+  let shared = forked(p)
+  maps(p)
+    |> string.lines
+    |> list.filter((l) => l != "")
+    |> list.map((l) => {
+      let ends = string.split(list.get(string.split(l, " "), 0) ?? "", "-") |> list.map((x) => int.parse_radix(x, 16) ?? 0)
+      let size = ((list.get(ends, 1) ?? 0) - (list.get(ends, 0) ?? 0)) / 1024
+      let row = (name: String, n: Int) => "${string.pad_end(name + ":", 16, " ")}${string.pad_start(int.to_string(n), 8, " ")} kB\n"
+      l + "\n" + row("Size", size) + row("KernelPageSize", 4) + row("MMUPageSize", 4) + row("Rss", size) + row("Pss", size) + row("Shared_Clean", 0) + row("Shared_Dirty", if shared then size else 0)
+        + row("Private_Clean", 0) + row("Private_Dirty", if shared then 0 else size) + row("Referenced", size) + row("Anonymous", size) + row("LazyFree", 0) + row("AnonHugePages", 0) + row("Swap", 0) + row("SwapPss", 0) + row("Locked", 0)
+        + "VmFlags: rd wr mr mw me ac\n"
+    })
+    |> list.join("")
+}
+
+fn uuid(raw: Bytes) -> String = {
+  let h = bytes.to_list(raw) |> list.enumerate |> list.map(((k, b)) => hex(if k == 6 then int.bor(int.band(b, 15), 64) else if k == 8 then int.bor(int.band(b, 63), 128) else b, 2)) |> list.join("")
+  "${string.slice(h, 0, 8)}-${string.slice(h, 8, 12)}-${string.slice(h, 12, 16)}-${string.slice(h, 16, 20)}-${string.slice(h, 20, 32)}\n"
+}
+
+fn limits(p: state.Proc) -> String = {
+  let row = (name: String, soft: String, hard: String, unit: String) => string.pad_end(name, 26, " ") + string.pad_end(soft, 21, " ") + string.pad_end(hard, 21, " ") + string.pad_end(unit, 10, " ") + "\n"
+  let endless = "unlimited"
+  row("Limit", "Soft Limit", "Hard Limit", "Units") + row("Max cpu time", endless, endless, "seconds") + row("Max file size", endless, endless, "bytes") + row("Max data size", endless, endless, "bytes") + row("Max stack size", "8388608", endless, "bytes") + row("Max core file size", "0", endless, "bytes") + row("Max resident set", endless, endless, "bytes") + row("Max processes", endless, endless, "processes") + row("Max open files", "${p.files}", "${p.hard}", "files") + row("Max locked memory", "8388608", "8388608", "bytes") + row("Max address space", endless, endless, "bytes") + row("Max file locks", endless, endless, "locks") + row("Max pending signals", "31000", "31000", "signals") + row("Max msgqueue size", "819200", "819200", "bytes") + row("Max nice priority", "0", "0", "") + row("Max realtime priority", "0", "0", "") + row("Max realtime timeout", endless, endless, "us")
+}
+
+fn memory_total() -> Int = list.fold(state.all_spaces(), 0, (acc, s) => int.max(acc, state.space(s).size)) / 1024
+
+fn tenths(ns: Int) -> String = "${ns / 1000000000}.${string.pad_start(int.to_string(ns % 1000000000 / 10000000), 2, "0")}"
+
+effect fn common_text(e: Int) -> String = {
+  let total = memory_total()
+  let used = list.fold(state.all_procs(), 0, (acc, p) => acc + resident(state.proc(p)))
+  let free = int.max(total - used, 0)
+  let up = datetime.monotonic_ns()
+  match e {
+    2 => "MemTotal:       ${total} kB\nMemFree:        ${free} kB\nMemAvailable:   ${free} kB\nBuffers:               0 kB\nCached:                0 kB\nSwapCached:            0 kB\nActive:         ${used} kB\nInactive:              0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nDirty:                 0 kB\nShmem:                 0 kB\nCommitLimit:    ${total} kB\nCommitted_AS:   ${used} kB\nHugePages_Total:       0\nHugepagesize:       2048 kB\n",
+    3 => "processor\t: 0\nBogoMIPS\t: 2000.00\nFeatures\t: fp\nCPU implementer\t: 0x41\nCPU architecture: 8\nCPU variant\t: 0x1\nCPU part\t: 0xd0c\nCPU revision\t: 1\n\n",
+    4 => "cpu  ${up / 10000000} 0 0 0 0 0 0 0 0 0\ncpu0 ${up / 10000000} 0 0 0 0 0 0 0 0 0\nintr 0\nctxt 0\nbtime ${(datetime.now_ms() * 1000000 - up) / 1000000000}\nprocesses ${list.len(state.all_procs())}\nprocs_running 1\nprocs_blocked 0\n",
+    5 => "${tenths(up)} 0.00\n",
+    6 => "0.00 0.00 0.00 1/${list.len(state.all_threads())} ${state.pid()}\n",
+    7 => "Linux version 6.12.0-nautra (nautra) #1 SMP\n",
+    11 => "nodev\tproc\nnodev\ttmpfs\n\text4\n",
+    30 => "4194304\n",
+    31 => "6.12.0-nautra\n",
+    32 => "Linux\n",
+    33 => "nautra\n",
+    34 => "31000\n",
+    35 => "40\n",
+    36 => "65536\n",
+    37 => "0\n",
+    38 => "65530\n",
+    39 => "9223372036854775807\n",
+    40 => "1048576\n",
+    41 => "1048576\n",
+    42 => "4096\n",
+    43 => "32768\t60999\n",
+    44 => "60\n",
+    46 => uuid(random.bytes(16)),
+    47 => uuid(state.boot()),
+    48 => "256\n",
+    _ => "",
+  }
+}
+
+effect fn text(ino: Int) -> Bytes = {
+  let p = state.proc(pid_of(ino))
+  let e = entry_of(ino)
+  if pid_of(ino) == 0 then bytes.from_string(common_text(e)!)
+  else if e == 5 then p.args
+  else bytes.from_string(match e {
+    2 => status(p),
+    3 => stat_line(p),
+    4 => maps(p),
+    20 => smaps(p),
+    7 => "${short(p)}\n",
+    13 => "1 0 0:1 / / rw,relatime - overlay overlay rw\n2 1 0:2 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw\n3 1 0:3 / /dev rw,nosuid - tmpfs tmpfs rw\n",
+    14 => "overlay / overlay rw,relatime 0 0\nproc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\ntmpfs /dev tmpfs rw,nosuid 0 0\n",
+    15 => limits(p),
+    16 => "${resident(p) / 4 + 1024} ${resident(p) / 4} 512 1 0 ${resident(p) / 4} 0\n",
+    17 => "0\n",
+    18 => "0::/\n",
+    19 => "4294967295\n",
+    _ => "",
+  })
+}

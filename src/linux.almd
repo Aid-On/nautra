@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-// A Linux image made ready to run (ADR-0010): what its config says of how it
-// is started, and the disk its layers are unpacked into.
 
 import env
 import fs
@@ -9,29 +7,18 @@ import hex
 import json
 import path
 import process
+import zlib
 import zstd
+import self.authenticator
 import self.engine
+import self.grants
 import self.image
 import self.oci
-import self.parts
 import self.store
 
 let ARCHITECTURE = "arm64"
 
 type Launch = { args: List[String], env: List[image.EnvVar], user: String, workdir: String }
-
-// `id` tells this nautra and its helper from others.
-type Runner = { id: String, helper: String }
-
-// The helper in the guest, from where its variable says, or else fetched.
-effect fn runner(quiet: Bool) -> Runner = {
-  let program_id = engine.linux_id()!
-  let (helper, helper_id) = match env.get("NAUTRA_LINUX_HELPER") {
-    some(dir) if dir != "" => (dir, engine.file_sha256(path.join(dir, parts.GUEST.file))!),
-    _ => (path.dirname(parts.at_hand(parts.GUEST, quiet)!), parts.GUEST.sha256),
-  }
-  Runner { id: string.take(hash.sha256_hex(bytes.from_string(program_id + helper_id)), 16), helper: helper }
-}
 
 local fn texts(config: Value, key: String) -> List[String] =
   (value.get_array(config, key) ?? []) |> list.filter_map((item) => value.as_string(item)?)
@@ -54,12 +41,8 @@ fn launch(doc: Value, said: List[String]) -> Launch! = {
 
 effect fn disks() -> String = path.join(path.join(store.home()!, "cache"), "linux")
 
-// A layer compressed with zstd, which the helper in the guest does not read.
-// It is decompressed here, a block at a time, by a decoder in Almide; what
-// comes out is still read as an archive only in the guest.
 let ZSTD_MAGIC = "28b52ffd"
 
-// The disk holds 4 GiB, so layers that come to more than that cannot fit.
 let MOST_UNPACKED = 4294967296
 
 var PACKED: Bytes = bytes.new()
@@ -96,123 +79,116 @@ local effect fn plain_layer(data: Bytes, target: String) -> Unit = {
   put_down()!
 }
 
-// The disk an image's layers make, unpacked the first time it is asked for
-// and kept under its manifest's digest. The layers are unpacked inside a
-// guest, by the program that starts a workload there: nothing of an image is
-// read as an archive on this machine.
-effect fn disk(store_dir: String, digest: String, m: oci.Manifest, r: Runner, said: String, quiet: Bool) -> String = {
-  let dir = disks()!
-  let made = path.join(dir, "${string.strip_prefix(digest, "sha256:") ?? digest}.disk")
-  if fs.is_file(made) then made else {
-    if not quiet then eprintln("unpacking ${said}, once")
+local let LAYERS = "/layers"
+
+local let MOUNTS = "/nautra-mounts"
+
+local let KEPT = "/nautra-kept"
+
+local let GUEST_MEMORY = 1073741824
+
+local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
+
+fn kernel_names(g: grants.Grants) -> List[String] =
+  (g.net + (g.secrets |> list.flat_map((s) => s.hosts)) + (g.auths |> list.map((a) => a.host)) + (g.only |> list.map((o) => o.host)))
+    |> list.map((rule) => if rule.host == grants.PUBLIC or rule.host == "*" then "*" else rule.host)
+    |> list.unique
+
+local effect fn plain_of(store_dir: String, dir: String, digest: String) -> String = {
+  let name = "${string.strip_prefix(digest, "sha256:") ?? digest}.tar"
+  let made = path.join(dir, name)
+  if fs.is_file(made) then name else {
+    let data = store.read_blob(store_dir, digest)!
     let scratch = "${made}.tmp-${process.pid()}"
-    let plain = "${scratch}.layers"
-    fs.mkdir_p(plain)!
-    let done: Result[Unit, String] = unpack(store_dir, m, r, scratch, plain)
-    let _ = fs.remove_all(plain)
+    let magic = hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data))))
+    let kind = if magic == ZSTD_MAGIC then "zstd" else if string.starts_with(magic, "1f8b") then "gzip" else ""
+    let done: Result[Unit, String] = match kind {
+      "zstd" => {
+        PLAIN_ROOM = MOST_UNPACKED
+        plain_layer(data, scratch)
+      },
+      "gzip" => match zlib.gunzip_max(data, MOST_UNPACKED) {
+        ok(plain) => fs.write_bytes(scratch, plain),
+        err(e) => err(e),
+      },
+      _ => fs.write_bytes(scratch, data),
+    }
     match done {
       ok(_) => fs.rename(scratch, made)!,
       err(why) => {
         let _ = fs.remove(scratch)
-        err("cannot unpack ${said}: ${string.take(oci.printable(why), 300)}")!
+        err("cannot unpack the layer ${digest}${if kind == "" then "" else ", compressed with " + kind}: ${string.take(oci.printable(why), 300)}")!
       },
     }
-    made
+    name
   }
 }
 
-local effect fn unpack(store_dir: String, m: oci.Manifest, r: Runner, scratch: String, plain: String) -> Unit = {
-  PLAIN_ROOM = MOST_UNPACKED
-  var names: List[String] = []
-  for (at, layer) in list.enumerate(m.layers) {
-    let data = store.read_blob(store_dir, layer.digest)!
-    if hex.encode(bytes.slice(data, 0, int.min(4, bytes.len(data)))) == ZSTD_MAGIC then {
-      plain_layer(data, path.join(plain, "${at}"))!
-      names = names + ["plain/${at}"]
-    } else {
-      names = names + ["layers/${string.strip_prefix(layer.digest, "sha256:") ?? ""}"]
+// A run of an image on nautra's own kernel (ADR-0013): the kernel, a Wasm
+// module, reads the image's layers unpacked once and kept by their digests.
+effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pairs: List[(String, String)], g: grants.Grants, secrets: List[engine.BoundSecret], auths: List[authenticator.Resolved], quiet: Bool, shown: String) -> Value = {
+  let dir = path.join(disks()!, "plain")
+  fs.mkdir_p(dir)!
+  let names = m.layers |> list.map((layer) => plain_of(store_dir, dir, layer.digest)!)!
+  let kernel = match env.get("NAUTRA_KERNEL_WASM") {
+    some(own) if own != "" => own,
+    _ => engine.kernel(path.join(disks()!, "kernel"))!,
+  }
+  guard kernel != "" else err("cannot keep nautra's kernel under ${disks()!}")!
+  let guest = if g.memory_bytes > 0 then g.memory_bytes else GUEST_MEMORY
+  let layered = (names |> list.flat_map((name) => ["--layer", "${LAYERS}/${name}"]))
+    + ["--memory", int.to_string(int.max(guest / 1048576, 16))]
+  let started = (env_pairs |> list.flat_map(((name, text)) => ["--env", "${name}=${text}"]))
+    + (if launch.user == "" then [] else ["--user", launch.user])
+    + (if launch.workdir == "" then [] else ["--workdir", launch.workdir])
+  let own = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
+  let layers_mount = grants.Mount { host: dir, guest: LAYERS, readonly: true, staged: false }
+  let kept_dir = path.join(disks()!, "kept")
+  let (kept, why) = if g.warm then kept_guest(kernel, kept_dir, layers_mount, layered + started, launch.args, own)! else ("", "")
+  if why != "" and not quiet then eprintln("nautra: --warm: ${shown} starts anew each time: ${why}")
+  let words = layered
+    + (kernel_names(g) |> list.flat_map((name) => ["--name", name]))
+    + started
+    + (g.mounts |> list.enumerate |> list.flat_map(((k, mt)) => ["--mount", "${MOUNTS}/${k}:${mt.guest}${if mt.readonly then ":ro" else ""}"]))
+    + (if kept == "" then [] else ["--resume", "${KEPT}/${kept}"])
+    + ["--"] + launch.args
+  let given = g.mounts |> list.enumerate |> list.map(((k, mt)) => { ...mt, guest: "${MOUNTS}/${k}" })
+  let kept_mounts = if kept == "" then [] else [grants.Mount { host: kept_dir, guest: KEPT, readonly: true, staged: false }]
+  let held = { ...g, mounts: [layers_mount] + kept_mounts + given, memory_bytes: 4294967296 - 65536 }
+  value.merge(engine.request(kernel, ["nautra_kernel"] + words, own, held, secrets, auths), value.object([("kernel", value.bool(true)), ("kernel_net", value.bool(kernel_names(g) != [] or g.listen != []))]))
+}
+
+local let KEPT_SUFFIX = ".kept"
+
+local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grants.Mount, front: List[String], args: List[String], own: List[(String, String)]) -> (String, String) = {
+  fs.mkdir_p(kept_dir)!
+  engine.make_program(kept_dir)!
+  let stamp = match fs.stat(kernel) {
+    ok(s) => "${s.size}-${s.modified}",
+    err(_) => "",
+  }
+  let key = json.stringify(value.array((front + ["--"] + args + [stamp]) |> list.map(value.string)))
+  let name = string.take(hash.sha256_hex(bytes.from_string(key)), 32) + KEPT_SUFFIX
+  let at = path.join(kept_dir, name)
+  if fs.is_file(at) then (name, "") else {
+    let held = { ...grants.nothing(), mounts: [layers_mount, grants.Mount { host: kept_dir, guest: KEPT, readonly: false, staged: false }], memory_bytes: 4294967296 - 65536 }
+    let request = engine.request(kernel, ["nautra_kernel"] + front + ["--keep", "${KEPT}/${name}", "--"] + args, own, held, [], [])
+    let outcome = engine.run(value.merge(request, value.object([("kernel", value.bool(true)), ("compiled", value.string(store.compiled_dir()!))])))!
+    let all = (fs.list_dir(kept_dir) ?? []) |> list.filter((n) => string.ends_with(n, KEPT_SUFFIX)) |> list.map((n) => path.join(kept_dir, n))
+    var made: List[(Int, String)] = []
+    for one in all {
+      made = made + [(fs.stat(one) |> result.map((s) => s.modified) ?? 0, one)]
     }
+    for (_, old) in (made |> list.sort_by(((when, _)) => when) |> list.take(int.max(list.len(made) - MOST_READY, 0))) {
+      let _ = fs.remove(old)
+    }
+    if fs.is_file(at) then (name, "")
+    else if outcome.exit_code == 0 then ("", "it ended before it waited for its input")
+    else ("", string.take(outcome.error, 300))
   }
-  let made_of = value.object([
-    ("helper", value.string(r.helper)),
-    ("blobs", value.string(path.dirname(store.blob_path(store_dir, m.config.digest)))),
-    ("plain", value.string(plain)),
-    ("unpack", value.array(names |> list.map(value.string))),
-  ])
-  let outcome = engine.run(value.object([("path", value.string(scratch)), ("linux", made_of)]))!
-  guard outcome.exit_code == 0 else err(outcome.error)!
 }
 
-local let READY = ".ready"
-
-// How many ready guests are kept, each of some 35 MB. The one longest not
-// made goes first.
 local let MOST_READY = 24
-
-// A program as the helper is told of it, to start it before there is a run.
-fn started(launch: Launch, env_pairs: List[(String, String)]) -> String = json.stringify(value.object([
-  ("args", value.array(launch.args |> list.map(value.string))),
-  ("user", value.string(launch.user)),
-  ("workdir", value.string(launch.workdir)),
-  ("env", value.array(env_pairs |> list.map(((name, text)) => value.array([value.string(name), value.string(text)])))),
-]))
-
-local fn ready_name(disk: String, r: Runner, memory_bytes: Int, starts: String) -> String = {
-  let program = if starts == "" then "" else "-" + string.take(hash.sha256_hex(bytes.from_string(starts)), 16)
-  "${disk}.${r.id}-${memory_bytes}${program}${READY}"
-}
-
-// The guest that the runs of an image go on from: booted, with the image's
-// disk attached and the helper waiting, before anything of a run is in it.
-// With `starts` the run's own program has been started too, and waits for its
-// input. It is made the first time and kept beside the disk. A disk somebody
-// else made may change, so a run of one boots, as does one whose ready guest
-// cannot be kept. Says why a program could not be started before its run.
-effect fn ready(disk: String, r: Runner, memory_bytes: Int, starts: String) -> (String, String) =
-  if path.dirname(disk) != disks()! then ("", if starts == "" then "" else "it is a disk of your own, which may change") else {
-    let kept = ready_name(disk, r, memory_bytes, starts)
-    if fs.is_file(kept) then (kept, "") else {
-      match make(disk, r, memory_bytes, starts, kept) {
-        ok(_) => (kept, ""),
-        err(why) => if starts == "" then ("", "") else {
-          let (plain, _) = ready(disk, r, memory_bytes, "")!
-          (plain, string.take(oci.printable(why), 300))
-        },
-      }
-    }
-  }
-
-local effect fn make(disk: String, r: Runner, memory_bytes: Int, starts: String, kept: String) -> Unit = {
-  let asked = value.object([("helper", value.string(r.helper)), ("make_ready", value.string(kept)), ("starts", value.string(starts))])
-  let outcome = engine.run(value.object([("path", value.string(disk)), ("memory_bytes", value.int(memory_bytes)), ("linux", asked)]))!
-  guard outcome.exit_code == 0 else err(outcome.error)!
-  let dir = disks()!
-  for name in outdated(fs.list_dir(dir) ?? [], path.basename(disk), r) {
-    let _ = fs.remove(path.join(dir, name))
-  }
-  let all = (fs.list_dir(dir) ?? []) |> list.filter((name) => string.ends_with(name, READY)) |> list.map((name) => path.join(dir, name))
-  var made: List[(Int, String)] = []
-  for at in all {
-    made = made + [(fs.stat(at) |> result.map((s) => s.modified) ?? 0, at)]
-  }
-  for (_, at) in (made |> list.sort_by(((when, _)) => when) |> list.take(int.max(list.len(made) - MOST_READY, 0))) {
-    let _ = fs.remove(at)
-  }
-}
-
-// The ready guests of a disk that another program booted.
-local fn outdated(names: List[String], disk: String, r: Runner) -> List[String] =
-  names |> list.filter((name) => string.starts_with(name, "${disk}.") and string.ends_with(name, READY) and not string.starts_with(name, "${disk}.${r.id}-"))
-
-test "a ready guest is for one disk, one program and one size of memory" {
-  let now = Runner { id: "b1", helper: "/h" }
-  assert_eq(ready_name("/c/a.disk", now, 0, ""), "/c/a.disk.b1-0.ready")
-  let starts = started(Launch { args: ["python3"], env: [], user: "app", workdir: "/srv" }, [("A", "1")])
-  assert_eq(starts, "{\"args\":[\"python3\"],\"user\":\"app\",\"workdir\":\"/srv\",\"env\":[[\"A\",\"1\"]]}")
-  assert_eq(string.len(ready_name("/c/a.disk", now, 0, starts)), string.len("/c/a.disk.b1-0.ready") + 17)
-  let names = ["a.disk", "a.disk.b1-0.ready", "a.disk.b1-0-cc.ready", "a.disk.a0-0.ready", "a.disk.a0-1-dd.ready", "a.disk.tmp-12", "b.disk.a0-0.ready"]
-  assert_eq(outdated(names, "a.disk", now), ["a.disk.a0-0.ready", "a.disk.a0-1-dd.ready"])
-}
 
 local fn built(architecture: String, config: List[(String, Value)]) -> Value =
   value.object([("architecture", value.string(architecture)), ("config", value.object(config))])

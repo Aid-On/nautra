@@ -1,0 +1,38 @@
+import fs
+
+
+type Work =
+  | Folder(String)
+  | Written(String, Bytes)
+  | Removed(String, Bool)
+  | Moved(String, String)
+
+var WORK: List[Work] = []
+
+fn put(w: Work) -> Unit = {
+  WORK = WORK + [w]
+}
+
+fn waiting() -> Bool = WORK != []
+
+effect fn carried(w: Work) -> Result[Unit, String] = match w {
+  Folder(at) => fs.mkdir_p(at),
+  Written(at, data) => fs.write_bytes(at, data),
+  Removed(at, all) => if all then fs.remove_all(at) else fs.remove(at),
+  Moved(from, to) => fs.rename(from, to),
+}
+
+effect fn settle() -> List[String] = {
+  let all = WORK
+  WORK = []
+  var wrong: List[String] = []
+  for w in all {
+    match carried(w) {
+      ok(_) => (),
+      err(e) => {
+        wrong = wrong + [e]
+      },
+    }
+  }
+  wrong
+}

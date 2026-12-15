@@ -1,0 +1,178 @@
+{
+ "mirror.gcr.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f": {
+  "[\"/bin/cat\", \"/etc\"]": [
+   1,
+   ""
+  ],
+  "[\"/bin/cat\", \"/etc/os-release\"]": [
+   0,
+   "NAME=\"Alpine Linux\"\nID=alpine\nVERSION_ID=3.22.8\nPRETTY_NAME=\"Alpine Linux v3.22\"\nHOME_URL=\"https://alpinelinux.org/\"\nBUG_REPORT_URL=\"https://gitlab.alpinelinux.org/alpine/aports/-/issues\"\n"
+  ],
+  "[\"/bin/cat\", \"/etc/passwd\", \"/etc/group\"]": [
+   0,
+   "root:x:0:0:root:/root:/bin/sh\nbin:x:1:1:bin:/bin:/sbin/nologin\ndaemon:x:2:2:daemon:/sbin:/sbin/nologin\nlp:x:4:7:lp:/var/spool/lpd:/sbin/nologin\nsync:x:5:0:sync:/sbin:/bin/sync\nshutdown:x:6:0:shutdown:/sbin:/sbin/shutdown\nhalt:x:7:0:halt:/sbin:/sbin/halt\nmail:x:8:12:mail:/var/mail:/sbin/nologin\nnews:x:9:13:news:/usr/lib/news:/sbin/nologin\nuucp:x:10:14:uucp:/var/spool/uucppublic:/sbin/nologin\ncron:x:16:16:cron:/var/spool/cron:/sbin/nologin\nftp:x:21:21::/var/lib/ftp:/sbin/nologin\nsshd:x:22:22:sshd:/dev/null:/sbin/nologin\ngames:x:35:35:games:/usr/games:/sbin/nologin\nntp:x:123:123:NTP:/var/empty:/sbin/nologin\nguest:x:405:100:guest:/dev/null:/sbin/nologin\nnobody:x:65534:65534:nobody:/:/sbin/nologin\nroot:x:0:root\nbin:x:1:root,bin,daemon\ndaemon:x:2:root,bin,daemon\nsys:x:3:root,bin\nadm:x:4:root,daemon\ntty:x:5:\ndisk:x:6:root\nlp:x:7:lp\nkmem:x:9:\nwheel:x:10:root\nfloppy:x:11:root\nmail:x:12:mail\nnews:x:13:news\nuucp:x:14:uucp\ncron:x:16:cron\naudio:x:18:\ncdrom:x:19:\ndialout:x:20:root\nftp:x:21:\nsshd:x:22:\ninput:x:23:\ntape:x:26:root\nvideo:x:27:root\nnetdev:x:28:\nkvm:x:34:kvm\ngames:x:35:\nshadow:x:42:\nwww-data:x:82:\nusers:x:100:games\nntp:x:123:\nabuild:x:300:\nutmp:x:406:\nping:x:999:\nnogroup:x:65533:\nnobody:x:65534:\n"
+  ],
+  "[\"/bin/echo\", \"hello\", \"from\", \"nautra\"]": [
+   0,
+   "hello from nautra\n"
+  ],
+  "[\"/bin/ls\", \"-a\", \"/etc/apk\"]": [
+   0,
+   ".\n..\narch\nkeys\nprotected_paths.d\nrepositories\nworld\n"
+  ],
+  "[\"/bin/ls\", \"-lL\", \"/sbin/apk\"]": [
+   0,
+   "-rwxr-xr-x    1 root     root         69264 Nov  4 08:22 /sbin/apk\n"
+  ],
+  "[\"/bin/ls\", \"-lR\", \"/etc/apk\"]": [
+   0,
+   "/etc/apk:\ntotal 20\n-rw-r--r--    1 root     root             8 Nov  5 09:20 arch\ndrwxr-xr-x    2 root     root          4096 Nov  5 09:20 keys\ndrwxr-xr-x    2 root     root          4096 Nov  5 09:20 protected_paths.d\n-rw-r--r--    1 root     root           103 Nov  5 09:20 repositories\n-rw-r--r--    1 root     root            74 Nov  5 09:20 world\n\n/etc/apk/keys:\ntotal 20\n-rw-r--r--    1 root     root           451 Aug 14  2024 alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub\n-rw-r--r--    1 root     root           451 Aug 14  2024 alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub\n-rw-r--r--    1 root     root           800 Aug 14  2024 alpine-devel@lists.alpinelinux.org-616a9724.rsa.pub\n-rw-r--r--    1 root     root           800 Aug 14  2024 alpine-devel@lists.alpinelinux.org-616adfeb.rsa.pub\n-rw-r--r--    1 root     root           800 Aug 14  2024 alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub\n\n/etc/apk/protected_paths.d:\ntotal 0\n"
+  ],
+  "[\"/bin/ls\", \"-lnL\", \"/lib\"]": [
+   0,
+   "total 1432\ndrwxr-xr-x    4 0        0             4096 Nov  5 09:20 apk\ndrwxr-xr-x    2 0        0             4096 Nov  5 09:20 firmware\n-rwxr-xr-x    1 0        0           723480 Oct 21 16:01 ld-musl-aarch64.so.1\n-rwxr-xr-x    1 0        0           723480 Oct 21 16:01 libc.musl-aarch64.so.1\ndrwxr-xr-x    2 0        0             4096 Nov  5 09:20 modules-load.d\ndrwxr-xr-x    2 0        0             4096 Nov  5 09:20 sysctl.d\n"
+  ],
+  "[\"/bin/ls\", \"/\"]": [
+   0,
+   "bin\ndev\netc\nhome\nlib\nmedia\nmnt\nopt\nproc\nroot\nrun\nsbin\nsrv\nsys\ntmp\nusr\nvar\n"
+  ],
+  "[\"/bin/ls\", \"/no/such/place\"]": [
+   1,
+   ""
+  ],
+  "[\"/bin/ls\", \"/usr/bin\"]": [
+   0,
+   "[\n[[\nawk\nbasename\nbc\nbeep\nblkdiscard\nbunzip2\nbzcat\nbzip2\ncal\nchvt\ncksum\nclear\ncmp\ncomm\ncpio\ncrontab\ncryptpw\ncut\ndc\ndeallocvt\ndiff\ndirname\ndos2unix\ndu\neject\nenv\nexpand\nexpr\nfactor\nfallocate\nfind\nflock\nfold\nfree\nfuser\ngetconf\ngetent\ngroups\nhd\nhead\nhexdump\nhostid\niconv\nid\ninstall\nipcrm\nipcs\nkillall\nlast\nldd\nless\nlogger\nlsof\nlsusb\nlzcat\nlzma\nlzopcat\nmd5sum\nmesg\nmicrocom\nmkfifo\nmkpasswd\nnc\nnl\nnmeter\nnohup\nnproc\nnsenter\nnslookup\nod\nopenvt\npasswd\npaste\npgrep\npkill\npmap\nprintf\npscan\npstree\npwdx\nreadlink\nrealpath\nrenice\nreset\nresize\nscanelf\nseq\nsetkeycodes\nsetsid\nsha1sum\nsha256sum\nsha3sum\nsha512sum\nshowkey\nshred\nshuf\nsort\nsplit\nssl_client\nstrings\nsum\ntac\ntail\ntee\ntest\ntime\ntimeout\ntop\ntr\ntraceroute\ntraceroute6\ntree\ntruncate\ntty\nttysize\nudhcpc6\nunexpand\nuniq\nunix2dos\nunlink\nunlzma\nunlzop\nunshare\nunxz\nunzip\nuptime\nuudecode\nuuencode\nvi\nvlock\nvolname\nwc\nwget\nwhich\nwho\nwhoami\nwhois\nxargs\nxxd\nxzcat\nyes\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"cat <<EOF\\nhere $((6*7))\\nEOF\"]": [
+   0,
+   "here 42\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"echo 'a b c' | awk '{print $2}'\"]": [
+   0,
+   "b\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"echo 1 2 3 | xargs -n1 echo n\"]": [
+   0,
+   "n 1\nn 2\nn 3\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"echo a | cat; echo $?\"]": [
+   0,
+   "a\n0\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"echo hello | tr a-z A-Z\"]": [
+   0,
+   "HELLO\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"echo x > /etc/hostname; cat /etc/hostname; sed -i s/x/y/ /etc/hostname; cat /etc/hostname\"]": [
+   0,
+   "x\ny\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"exit 42\"]": [
+   42,
+   ""
+  ],
+  "[\"/bin/sh\", \"-c\", \"false | true; echo $?; set -o pipefail; false | true; echo $?\"]": [
+   0,
+   "0\n1\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"find /etc/apk -type f | sort\"]": [
+   0,
+   "/etc/apk/arch\n/etc/apk/keys/alpine-devel@lists.alpinelinux.org-524d27bb.rsa.pub\n/etc/apk/keys/alpine-devel@lists.alpinelinux.org-58199dcc.rsa.pub\n/etc/apk/keys/alpine-devel@lists.alpinelinux.org-616a9724.rsa.pub\n/etc/apk/keys/alpine-devel@lists.alpinelinux.org-616adfeb.rsa.pub\n/etc/apk/keys/alpine-devel@lists.alpinelinux.org-616ae350.rsa.pub\n/etc/apk/repositories\n/etc/apk/world\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"for i in 1 2 3; do echo $i; done | tac\"]": [
+   0,
+   "3\n2\n1\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"i=0; while [ $i -lt 50 ]; do i=$((i+1)); done; echo $i\"]": [
+   0,
+   "50\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"ln -s /etc/os-release /tmp/l; head -1 /tmp/l; touch /tmp/t; chmod 600 /tmp/t; ls -l /tmp/t | cut -c1-10\"]": [
+   0,
+   "NAME=\"Alpine Linux\"\n-rw-------\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"ls /etc | head -3 | wc -l\"]": [
+   0,
+   "3\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"mkdir /tmp/w && cd /tmp/w && echo one > a && echo two >> a && cat a && wc -l < a && mkdir -p d/e && mv a d/e/b && ls -R d && rm -r d && ls -A\"]": [
+   0,
+   "one\ntwo\n2\nd:\ne\n\nd/e:\nb\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"seq 1 100 | sort -rn | head -2\"]": [
+   0,
+   "100\n99\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"sh -c 'exit 7'; echo $?; (exit 3); echo $?\"]": [
+   0,
+   "7\n3\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"sh -c 'kill -TERM $$'; echo $?\"]": [
+   0,
+   "143\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"sleep 0 & wait $!; echo $?\"]": [
+   0,
+   "0\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"trap 'echo trapped' USR1; kill -USR1 $$; echo after\"]": [
+   0,
+   "trapped\nafter\n"
+  ],
+  "[\"/bin/sh\", \"-c\", \"x=$(echo sub); echo \\\"got $x\\\"\"]": [
+   0,
+   "got sub\n"
+  ],
+  "[\"/bin/uname\", \"-m\"]": [
+   0,
+   "aarch64\n"
+  ],
+  "[\"/usr/bin/basename\", \"/a/b/c.txt\", \".txt\"]": [
+   0,
+   "c\n"
+  ],
+  "[\"/usr/bin/env\", \"-i\", \"A=1\", \"B=two words\", \"/usr/bin/env\"]": [
+   0,
+   "A=1\nB=two words\n"
+  ],
+  "[\"/usr/bin/expr\", \"6\", \"*\", \"7\"]": [
+   0,
+   "42\n"
+  ],
+  "[\"/usr/bin/printf\", \"%5.2f|%x|%s\\\\n\", \"3.14159\", \"255\", \"end\"]": [
+   0,
+   " 3.14|ff|end\n"
+  ],
+  "[\"/usr/bin/seq\", \"3\"]": [
+   0,
+   "1\n2\n3\n"
+  ]
+ },
+ "mirror.gcr.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d": {
+  "[\"/usr/local/bin/python3\", \"-c\", \"1 / 0\"]": [
+   1,
+   ""
+  ],
+  "[\"/usr/local/bin/python3\", \"-c\", \"import json, re, hashlib, _sha2, math, collections\\nprint(json.dumps({'a': [1, 2, 3], 'b': math.sqrt(2)}))\\nprint(re.sub(r'(\\\\w+)@(\\\\w+)', r'\\\\2 at \\\\1', 'user@example'))\\nprint(hashlib.sha256(b'nautra').hexdigest(), _sha2.sha256(b'nautra').hexdigest(), hashlib.sha512(b'nautra').hexdigest()[:32], hashlib.md5(b'nautra').hexdigest())\\nprint(sorted(collections.Counter('mississippi').items()))\\nprint(sum(i * i for i in range(10000)))\"]": [
+   0,
+   "{\"a\": [1, 2, 3], \"b\": 1.4142135623730951}\nexample at user\n20c6bd22959f6bc1c07ec4b037ef92f4699a0a9c5644d19748005b26711c460f 20c6bd22959f6bc1c07ec4b037ef92f4699a0a9c5644d19748005b26711c460f ae65ba464dda7ae0009b80984e89a8d3 72ec14ce9308edaf40f2cd1d67670559\n[('i', 4), ('m', 1), ('p', 2), ('s', 4)]\n333283335000\n"
+  ],
+  "[\"/usr/local/bin/python3\", \"-c\", \"import subprocess, sqlite3, zlib, base64\\nfrom decimal import Decimal\\nprint(subprocess.run(['echo', 'from a child'], capture_output=True, text=True).stdout.strip())\\nprint(sqlite3.connect(':memory:').execute('select 6 * 7').fetchone()[0])\\nprint(Decimal(1) / Decimal(7))\\nprint(base64.b64encode(zlib.compress(b'nautra' * 10)).decode())\"]": [
+   0,
+   "from a child\n42\n0.1428571428571428571428571429\neJzLSywtKUrMI4sEAAhPGW8=\n"
+  ],
+  "[\"/usr/local/bin/python3\", \"-c\", \"import sys; sys.exit(3)\"]": [
+   3,
+   ""
+  ],
+  "[\"/usr/local/bin/python3\", \"-c\", \"open('/tmp/x', 'w').write('kept\\\\n'); import os; print(open('/tmp/x').read().strip(), os.path.getsize('/tmp/x'), os.uname().machine)\"]": [
+   0,
+   "kept 5 aarch64\n"
+  ],
+  "[\"/usr/local/bin/python3\", \"-c\", \"print(6 * 7)\"]": [
+   0,
+   "42\n"
+  ]
+ }
+}

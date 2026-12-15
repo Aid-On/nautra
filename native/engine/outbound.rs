@@ -293,6 +293,10 @@ impl Outbound {
         self.names(host, port) || self.reach.opens_any_host(port)
     }
 
+    pub(super) fn opens(&self, host: &str, port: u16) -> bool {
+        host.eq_ignore_ascii_case(tools::HOST) || self.admits(host, port)
+    }
+
     /// Decides one request and, where a secret's placeholder travels to a
     /// destination the secret is bound to, puts the real value in its place.
     /// A placeholder going anywhere else — another host, an unencrypted
@@ -482,8 +486,53 @@ async fn send_live(request: http::Request<WasiBody>, options: Option<RequestOpti
     // (scrub.rs).
     let (mut parts, body) = response.into_parts();
     super::scrub::headers(&values, &mut parts.headers);
-    let body = super::scrub::Scrubbed::new(body, values).boxed_unsync();
+    let body = ahead(super::scrub::Scrubbed::new(body, values)).boxed_unsync();
     Ok((http::Response::from_parts(parts, body), io))
+}
+
+const MOST_AHEAD: usize = 16 << 20;
+
+static AHEAD: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> = std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MOST_AHEAD)));
+
+type Read<E> = Result<(hyper::body::Frame<Bytes>, Option<tokio::sync::OwnedSemaphorePermit>), E>;
+
+struct Ahead<E> {
+    rx: tokio::sync::mpsc::UnboundedReceiver<Read<E>>,
+}
+
+fn ahead<B>(mut body: B) -> Ahead<B::Error>
+where
+    B: hyper::body::Body<Data = Bytes> + Send + Unpin + 'static,
+    B::Error: Send + 'static,
+{
+    use http_body_util::BodyExt;
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(next) = body.frame().await {
+            let item = match next {
+                Ok(frame) => {
+                    let size = frame.data_ref().map_or(0, Bytes::len).min(MOST_AHEAD);
+                    let permit = Arc::clone(&AHEAD).acquire_many_owned(u32::try_from(size).unwrap_or(u32::MAX)).await.ok();
+                    Ok((frame, permit))
+                }
+                Err(error) => Err(error),
+            };
+            let failed = item.is_err();
+            if tx.send(item).is_err() || failed {
+                break;
+            }
+        }
+    });
+    Ahead { rx }
+}
+
+impl<E> hyper::body::Body for Ahead<E> {
+    type Data = Bytes;
+    type Error = E;
+
+    fn poll_frame(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, E>>> {
+        self.rx.poll_recv(cx).map(|next| next.map(|read| read.map(|(frame, _)| frame)))
+    }
 }
 
 /// Where a request goes and what holds it there. `named`: the host is
