@@ -132,9 +132,10 @@ the same (`scripts/real_use.py`):
 
 `scripts/compat.py` does the same for some eighty shorter commands on busybox,
 Alpine, Debian, Ubuntu, Python, Ruby, Node.js, redis, Go and Caddy images,
-with nothing but the default settings. Every night redis and a Python server
-are kept under load for an hour each, and have to answer every request rightly
-without growing (`scripts/soak.py`).
+with nothing but the default settings. `scripts/soak.py` keeps redis and a
+Python server under load for an hour each, and they have to answer every
+request rightly without growing. Those runs have been started by hand: a daily
+schedule is set, but GitHub has not started a run from it yet.
 
 ## Measured
 

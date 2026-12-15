@@ -745,8 +745,9 @@ What has been tried, and how far:
   stdin, exit codes and, for the component, sockets.
 - **Linux images.** `scripts/compat.py` compares 81 commands over twelve
   public images with arm64 Linux, and `scripts/real_use.py` compares what
-  people do with them. Redis and a Python server are put under load for an
-  hour each every night.
+  people do with them. Redis and a Python server have been put under load for
+  an hour each, in runs started by hand; the daily schedule for it has not
+  started a run yet.
 - **Registries.** Push and pull are tested in CI against `registry:2`, and
   logins against a registry that asks for one, directly and through a token.
   By hand, a public Wasm image was pulled from `ghcr.io` without a login;
