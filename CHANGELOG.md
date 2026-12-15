@@ -5,6 +5,16 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## 0.7.1 — 2026-12-15
+
+### Fixed
+
+- `nautra push` to Google Artifact Registry. A registry answers the check for
+  a blob that is already there (`HEAD`) with the size of the blob and no body,
+  and Google's servers then end the connection without the TLS closing
+  message; nautra took that answer for a broken one and stopped. A check that
+  cannot be read now counts as "not there", and the blob is uploaded.
+
 ## 0.7.0 — 2026-12-15
 
 ### Added
