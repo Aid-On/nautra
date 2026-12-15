@@ -1532,7 +1532,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     let ends = list.fold(pieces, hi, (a, p) => int.max(a, p.end))
     let n = list.len(pieces)
     let places = placed(heads)
-    let owner = (h) => list.find(places, (a) => int.abs(h - a) < reach()) ?? start
+    let groups = list.map(places, (a) => (a, list.enumerate(pieces) |> list.filter(((_, p)) => (list.find(places, (b) => int.abs(p.head - b) < reach()) ?? start) == a)))
     let index_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, p.head, idx))
     var preset = bytes.zeros(48)
     var code = bytes.new()
@@ -1569,8 +1569,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       o(code, 2)
       o(code, 64)
     }
-    for a in places {
-      let members = list.enumerate(pieces) |> list.filter(((_, p)) => owner(p.head) == a)
+    for (a, members) in groups {
       let low = list.fold(members, a, (acc, (_, p)) => int.min(acc, p.head))
       let high = list.fold(members, a, (acc, (_, p)) => int.max(acc, p.head))
       let slots = (high - low) / 4 + 1
