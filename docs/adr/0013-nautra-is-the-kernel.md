@@ -186,3 +186,44 @@ close that gap, and neither is done: an interpreter several times faster,
 which needs Almide's Wasm to pass a `mut` buffer without reference counting
 and to inline small functions (almide/almide#5292), and a first tier of
 translation that is cheap to build and to compile.
+
+## 9. Where it stands (2026-12-16)
+
+Measured on an Apple M4 Pro with a CI-built binary of main (c3aafec, Almide
+0.72.0-rc1), `nautra run --linux python:3.13-alpine …` from start to end,
+alternating with each of the others: the median of 21 later runs in ms, every
+output checked. unkernel is nautra 0.5.0 with nautra-linux 0.13.0; go-linux is
+v0.1.1 called as a library, with and without its JIT.
+
+| Work | nautra | unkernel | go-linux | go-linux, JIT |
+| --- | --- | --- | --- | --- |
+| `echo x` | 52 | 63 | 96 | 102 |
+| `python3 -c pass` | 337 | 632 | 665 | 756 |
+| JSON round trips | 1493 | 3418 | 4073 | 4194 |
+| a loop of 1,000,000 | 3408 | 5845 | 9005 | 7030 |
+| SHA-256 of 64 MB | 3212 | 4433 | 18374 | 3741 |
+
+Two changes since §8 made the difference. SHA-256 was slow not in SHA-256 but
+in `head -c`, which calls `getc_unlocked` and `putchar_unlocked` in musl
+through the PLT for every byte, crossing about six region boundaries a byte
+(#123). A region now carries up to eight far blocks: the callee of a call that
+ran about as often as the region's head, the target of a jump through the GOT,
+and what follows each to its return (#132, #140). The fixed cost of a run was
+mostly filling 256 MiB of guest memory with zeros; Almide 0.72.0-rc1 no longer
+writes the zeros a fresh memory already holds, and `echo x` went from 44 to
+34 ms on the same machine.
+
+The first run still loses all but SHA-256 (median of 3, ms):
+
+| Work | nautra, first run | go-linux, faster |
+| --- | --- | --- |
+| `echo x` | 73 | 63 |
+| `python3 -c pass` | 2775 | 383 |
+| JSON round trips | 5421 | 2704 |
+| a loop of 1,000,000 | 4784 | 4282 |
+| SHA-256 of 64 MB | 2144 | 2436 |
+
+With translation turned off, `python3 -c pass` takes 6206 ms for 81.7 million
+instructions, about 76 ns an instruction; go-linux runs the whole start in
+383 ms. Closing that needs the interpreter several times faster (#120);
+shipping translations with an image (#121) alone does not reach it.
