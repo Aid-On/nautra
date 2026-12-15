@@ -32,19 +32,19 @@ fn x(regs: Bytes, n: Int) -> Int = if n == 31 then 0 else word(regs, n * 8)
 
 fn xs(regs: Bytes, n: Int) -> Int = word(regs, n * 8)
 
-fn set_x(mut regs: Bytes, n: Int, v: Int) -> Unit = if n != 31 then put(regs, n * 8, v)
+fn set_x(mut regs: Bytes, n: Int, v: Int) -> Unit = if n != 31 then bytes.put_i64_le(regs, n * 8, v)
 
-fn set_xs(mut regs: Bytes, n: Int, v: Int) -> Unit = put(regs, n * 8, v)
+fn set_xs(mut regs: Bytes, n: Int, v: Int) -> Unit = bytes.put_i64_le(regs, n * 8, v)
 
 fn xv(regs: Bytes, n: Int, sf: Int) -> Int = bits.fit(x(regs, n), sf)
 
 fn pc(regs: Bytes) -> Int = word(regs, at_pc())
 
-fn set_pc(mut regs: Bytes, v: Int) -> Unit = put(regs, at_pc(), v)
+fn set_pc(mut regs: Bytes, v: Int) -> Unit = bytes.put_i64_le(regs, at_pc(), v)
 
 fn flags(regs: Bytes) -> Int = word(regs, at_flags())
 
-fn set_flags(mut regs: Bytes, f: Int) -> Unit = put(regs, at_flags(), f)
+fn set_flags(mut regs: Bytes, f: Int) -> Unit = bytes.put_i64_le(regs, at_flags(), f)
 
 fn stop(regs: Bytes) -> Int = word(regs, at_stop())
 
