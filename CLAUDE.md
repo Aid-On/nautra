@@ -1,8 +1,8 @@
 # Nautra
 
 A container engine for WebAssembly: build, ship and run `.wasm` workloads with
-exactly the grants the `run` line names. Almide 0.71 (0.71.3, dialect epoch
-18) for everything that decides; Rust for the engine (wasmtime).
+exactly the grants the `run` line names. Almide 0.72 (0.72.0-rc1, dialect epoch
+19) for everything that decides; Rust for the engine (wasmtime).
 Design decisions: [docs/adr/](docs/adr/) — read them before proposing a
 change in direction.
 ADR-0001 is the foundation; ADR-0002 is how agents run here and the order
@@ -49,7 +49,6 @@ word for it.
 | `native/engine/serve.rs` | an HTTP component served on a published address (`-p`); a composition's tools served as MCP (`[mcp]`); a workload run once per request (`[invoke]`) |
 | `native/engine/init.rs` | nautra as process 1 (a virtual machine's kernel starts it): waits for children, passes signals on, mounts what is missing, brings up the network, powers off at the end |
 | `native/engine/spawn.rs` | `run -d`: nautra started once more with no terminal |
-| `native/engine/inspect.rs` | what a `.wasm` file is, without compiling it |
 | `examples/` | guest programs in Almide, built to `target/wasm`: what the integration suite runs |
 | `examples/go/`, `examples/rust/` | examples in those languages, one directory each with a README and a Nautrafile, built by `scripts/build-examples.sh go rust` to `target/wasm/<language>`; `scripts/integration.py` holds each to what its README shows. `examples/rust/sqlite` and `examples/rust/duckdb` compile C and C++ (`wasi-sdk = true` in their `Cargo.toml`): they are built only when `WASI_SDK_PATH` names a wasi-sdk, and their checks are skipped when they were not built |
 | `docs/` | the documentation: `get-started/`, `guides/`, `manuals/`, `reference/` (one page per command in `reference/cli/`), and the ADRs |

@@ -5,7 +5,6 @@ import json
 import path
 import zlib
 import self.compose
-import self.engine
 import self.oci
 import self.store
 import self.tar
@@ -101,7 +100,7 @@ type Plan = { file_name: String, carried_toml: String, files: List[(String, Stri
 
 effect fn plan(toml_file: String) -> Plan = {
   let text = fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!
-  let doc = engine.toml(text) |> result.map_err((e) => "${toml_file}: ${e}")!
+  let doc = compose.read_toml(text) |> result.map_err((e) => "${toml_file}: ${e}")!
   let dir = path.dirname(toml_file)
   let c = compose.parse(doc, dir) |> result.map_err((e) => "${toml_file}: ${e}")!
   match refusal(c) {
@@ -111,7 +110,7 @@ effect fn plan(toml_file: String) -> Plan = {
   let named = images_named(doc) |> list.map((i) => carried(i) |> result.map_err((e) => "${toml_file}: ${e}")!)! |> list.unique
   let file_name = path.basename(toml_file)
   let carried_toml = without_build(text)
-  let check_doc = engine.toml(carried_toml) |> result.map_err((e) => "${toml_file}: ${e}")!
+  let check_doc = compose.read_toml(carried_toml) |> result.map_err((e) => "${toml_file}: ${e}")!
   guard option.is_none(value.get(check_doc, "build")) else err("${toml_file}: write [build] as a table of its own, so that it can be left out of the image")!
   let files = named |> list.map((rel) => (path.join(dir, rel), rel))
   Plan { file_name: file_name, carried_toml: carried_toml, files: files }

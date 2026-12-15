@@ -155,7 +155,7 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
   let given = g.mounts |> list.enumerate |> list.map(((k, mt)) => { ...mt, guest: "${MOUNTS}/${k}" })
   let kept_mounts = if kept == "" then [] else [grants.Mount { host: kept_dir, guest: KEPT, readonly: true, staged: false }]
   let held = { ...g, mounts: [layers_mount] + kept_mounts + given, memory_bytes: 4294967296 - 65536 }
-  value.merge(engine.request(kernel, ["nautra_kernel"] + words, own, held, secrets, auths), value.object([("kernel_net", value.bool(kernel_names(g) != [] or g.listen != []))]))
+  value.merge(engine.request(kernel, ["nautra_kernel"] + words, own, held, secrets, auths), value.object([("kernel", value.bool(true)), ("kernel_net", value.bool(kernel_names(g) != [] or g.listen != []))]))
 }
 
 local let KEPT_SUFFIX = ".kept"
@@ -173,7 +173,7 @@ local effect fn kept_guest(kernel: String, kept_dir: String, layers_mount: grant
   if fs.is_file(at) then (name, "") else {
     let held = { ...grants.nothing(), mounts: [layers_mount, grants.Mount { host: kept_dir, guest: KEPT, readonly: false, staged: false }], memory_bytes: 4294967296 - 65536 }
     let request = engine.request(kernel, ["nautra_kernel"] + front + ["--keep", "${KEPT}/${name}", "--"] + args, own, held, [], [])
-    let outcome = engine.run(value.merge(request, value.object([("compiled", value.string(store.compiled_dir()!))])))!
+    let outcome = engine.run(value.merge(request, value.object([("kernel", value.bool(true)), ("compiled", value.string(store.compiled_dir()!))])))!
     let all = (fs.list_dir(kept_dir) ?? []) |> list.filter((n) => string.ends_with(n, KEPT_SUFFIX)) |> list.map((n) => path.join(kept_dir, n))
     var made: List[(Int, String)] = []
     for one in all {

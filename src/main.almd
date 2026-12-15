@@ -1341,7 +1341,7 @@ local effect fn build_for_platform(line: BuildLine, context: String) -> oci.Desc
   let toml_file = if line.file != "" then line.file else if fs.is_dir(context) then path.join(context, "nautra.toml") else context
   guard fs.is_file(toml_file) else err("build --platform ${line.platform} takes a nautra.toml: ${toml_file} is not a file")!
   guard not string.ends_with(toml_file, ".wasm") else err("build --platform ${line.platform} takes a nautra.toml, not a .wasm: the image runs a composition (write [agent] image = \"${path.basename(toml_file)}\" in one)")!
-  let doc = engine.toml(fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!) |> result.map_err((e) => "${toml_file}: ${e}")!
+  let doc = compose.read_toml(fs.read_text(toml_file) |> result.map_err((e) => "cannot read ${toml_file}: ${e}")!) |> result.map_err((e) => "${toml_file}: ${e}")!
   let base = reference.parse(compose.build_from(doc) |> result.map_err((e) => "${toml_file}: ${e}")! ?? container.default_base(help.VERSION))!
   let planned = container.plan(toml_file)!
   let store_dir = store.open()!
@@ -1355,7 +1355,7 @@ local effect fn build_wasm(line: BuildLine, context: String) -> oci.Descriptor =
   } else {
     let file = if line.file != "" then line.file else path.join(context, "Nautrafile")
     let text = fs.read_text(file) |> result.map_err((e) => "cannot read ${file}: ${e}")!
-    let parsed = image.recipe(engine.toml(text) |> result.map_err((e) => "${file}: ${e}")!) |> result.map_err((e) => "${file}: ${e}")!
+    let parsed = image.recipe(compose.read_toml(text) |> result.map_err((e) => "${file}: ${e}")!) |> result.map_err((e) => "${file}: ${e}")!
     (if path.is_absolute(parsed.wasm) then parsed.wasm else path.join(path.dirname(file), parsed.wasm), parsed)
   }
   let store_dir = store.open()!
