@@ -15,9 +15,9 @@ fs = { read = ["*"], write = ["*"] }
 net = ["*"]
 env = ["*"]
 # What nautra may do to other processes: ask `ps` when one was born (to tell
-# a background run from another process that later got its pid), and signal
-# a background run to stop it.
-proc = ["ps", "kill"]
+# a background run from another process that later got its pid), signal a
+# background run to stop it, and start itself again for `run -d` (`.`).
+proc = ["ps", "kill", "."]
 # Porta's native sandbox, built in: what confines a tool or a check that is a
 # native command. Its native code is the kernel-facing half of nautra's
 # sister project. "." is nautra's own native code, the engine.
