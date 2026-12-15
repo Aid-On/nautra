@@ -19,7 +19,7 @@ cannot be is refused with the reason.
 | `run` | `-d` `-it` `--rm` `--name` `-e` `--env-file` `-v` `--mount type=bind` `-p [ADDRESS:]PORT:PORT` `-m` `--pull` `--cidfile`; `--read-only`, `--cap-drop`, `--network none` and their like are accepted, as every run already is that |
 | Listings | Docker's columns; `--format json` or a template over Docker's field names; `--filter`; `-q` |
 | On purpose, closer | a port is on this machine unless an address is written; a name without a registry is local; no password on the command line |
-| Not a container | no Linux binaries, no shell, no second process or thread, no UDP yet |
+| A Wasm workload | no shell, no second process or thread, no UDP yet; a Linux image runs with `--linux` |
 
 The whole list: [Docker compatibility](reference/docker-compatibility.md).
 
