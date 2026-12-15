@@ -260,11 +260,8 @@ effect fn pull(store_dir: String, r: reference.Reference, wanted: String) -> oci
 }
 
 local effect fn push_blob(mut s: Session, store_dir: String, d: oci.Descriptor) -> Bool = {
-  let present = match send(s, "HEAD", "${s.base}/blobs/${d.digest}", [], none) {
-    ok(answer) => http.status(answer) == 200,
-    err(_) => false,
-  }
-  if present then false else {
+  let present = send(s, "HEAD", "${s.base}/blobs/${d.digest}", [], none)!
+  if http.status(present) == 200 then false else {
     let begun = send(s, "POST", "${s.base}/blobs/uploads/", [("Content-Length", "0")], none)!
     guard http.status(begun) == 202 else err(refusal(s, begun, "starting an upload"))!
     let location = absolute(s, http.header(begun, "location") |> option.to_result("the registry started an upload and named no place for it")!)

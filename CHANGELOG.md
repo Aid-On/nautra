@@ -5,6 +5,21 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## 0.7.2 — 2026-12-15
+
+### Fixed
+
+- `nautra push` to Google Artifact Registry, all the way. Built with Almide
+  0.71.3, whose HTTP client reads the registry's answer to `HEAD` whole and
+  sends `Content-Length: 0` on the empty `POST` that starts an upload; Google
+  refused that `POST` with 411. The 0.7.1 workaround, uploading a blob
+  whenever the `HEAD` could not be read, is gone: a `HEAD` that fails stops
+  the push again, with its reason.
+- Answers from registries and other servers are framed as Go frames them: a
+  `Transfer-Encoding` other than `chunked`, or `Content-Length` values that
+  disagree, are refused instead of read as a body, and an answer ends when it
+  is whole without waiting for the server to close.
+
 ## 0.7.1 — 2026-12-15
 
 ### Fixed

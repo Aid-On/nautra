@@ -56,7 +56,7 @@ Words Docker has no word for: `--allow-net`, `--secret`, `--auth`, `--only`,
 
 ## What a container does that a workload here cannot
 
-A WebAssembly workload is not a Linux program: existing images and
-binaries do not run, there is no shell to enter, no second process or
-thread, and no UDP yet. [Coming from Docker](../guides/coming-from-docker.md)
+A WebAssembly workload is not a Linux program: there is no shell to enter,
+no second process or thread, and no UDP yet. An existing Linux image runs
+with `--linux` ([Linux images](../manuals/linux-images.md)). [Coming from Docker](../guides/coming-from-docker.md)
 says what goes away and what is there instead.
