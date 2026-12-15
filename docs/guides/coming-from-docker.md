@@ -8,16 +8,18 @@ Docker has a word for a thing, that word is nautra's, with Docker's meaning:
 say: `--allow-net`, `--secret`, `--auth`, `--audit`, `--record`. This page
 says what each word does here, and where the two differ.
 
-Nautra does not replace a container engine. It runs WebAssembly, and a
-container runs Linux programs: much of what a container does, a Wasm
-workload cannot. [The last section](#what-a-container-does-that-a-workload-here-cannot)
+Nautra does not replace a container engine. Its workloads are WebAssembly,
+and much of what a container does, a Wasm workload cannot. [The last section](#what-a-container-does-that-a-workload-here-cannot)
 lists that.
 
 ## How it differs
 
-**It runs Wasm, not Linux containers.** A program has to be compiled to
-WebAssembly to run here, and a container image is refused: `nautra pull
-docker.io/alpine` says the image has no WebAssembly layer.
+**A workload is Wasm; a Linux image takes `--linux`.** A workload is a
+program compiled to WebAssembly. An ordinary `linux/arm64` image runs with
+`--linux`, on nautra's own kernel, under the same grants and slower
+([Linux images](../manuals/linux-images.md)). Without it a
+container image is refused: `nautra pull docker.io/alpine` says the image is
+not published for WebAssembly.
 
 **A workload starts with nothing.** A container starts with a filesystem, a
 network and whatever its image set up, and options restrict it. A Wasm
@@ -224,7 +226,9 @@ A container runs any Linux program as it is. A Wasm workload is narrower,
 and for many programs a container is the right tool.
 
 - **Existing programs and images.** What is not compiled to WebAssembly does
-  not run here: database servers, most other servers, anything that needs a
+  not run as a Wasm workload; `--linux` runs a `linux/arm64` image, within
+  the limits [Linux images](../manuals/linux-images.md) lists. That leaves out
+  database servers, most other servers, anything that needs a
   part of Linux that WASI does not have. There is no catalogue of ready-made
   images to pull. A database that is a library does run, in the program that
   uses it: the [examples](examples.md) have SQLite and DuckDB, compiled for

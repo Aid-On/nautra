@@ -63,13 +63,15 @@ first command.
 
 ## What it is not
 
-Nautra runs Wasm, not Linux containers. A program has to be compiled to
-WebAssembly to run here: see [Building a workload](../guides/workloads.md)
-for what that takes in each language. A Linux container image is refused,
-with a message that says so.
+A Wasm workload is a program compiled to WebAssembly: see
+[Building a workload](../guides/workloads.md) for what that takes in each
+language. An ordinary `linux/arm64` image runs with `--linux`, on nautra's
+own kernel, under the same grants and slower: see
+[Linux images](../manuals/linux-images.md). Without `--linux` a Linux image
+is refused, with a message that says so.
 
-There is no shell inside a workload and no second process, so there is no
-`exec`. A workload cannot start another process or a thread. What a Wasm
+There is no shell inside a Wasm workload and no second process, so there is
+no `exec`. A workload cannot start another process or a thread. What a Wasm
 program can do is what [WASI](https://wasi.dev) gives it: files in the
 directories it was granted, outbound sockets and HTTP to the destinations it
 was granted, clocks, random numbers, its arguments and its environment. A
