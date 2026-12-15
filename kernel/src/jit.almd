@@ -21,7 +21,11 @@ fn clear(space: Int, lo: Int, hi: Int) -> Int
 @extern(wasm, "nautra_kernel", "drop")
 fn forget(id: Int) -> Int
 
-type Region = { id: Int, lo: Int, hi: Int }
+type Region = { id: Int, lo: Int, hi: Int, spans: List[(Int, Int)] }
+
+fn overlaps(r: Region, lo: Int, hi: Int) -> Bool = r.lo < hi and lo < r.hi and list.any(r.spans, ((a, b)) => a < hi and lo < b)
+
+fn holds(r: Region, pc: Int) -> Bool = r.lo <= pc and pc < r.hi and list.any(r.spans, ((a, b)) => a <= pc and pc < b)
 
 var HEATS: Map[Int, Map[Int, Int]] = map.new()
 
@@ -65,12 +69,12 @@ fn batch() -> Int = 16
 
 fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
   let cleared = clear(j.space, lo, hi)
-  let gone = if cleared == 0 then [] else list.filter(j.regions, (r) => r.lo < hi and lo < r.hi)
+  let gone = if cleared == 0 then [] else list.filter(j.regions, (r) => overlaps(r, lo, hi))
   if gone == [] or cleared < -1 then j
   else {
     let dropped = list.fold(gone, 0, (acc, r) => acc + forget(r.id))
-    if dropped >= 0 then counted(j.space, map.filter(heat_of(j.space), (pc, _) => (pc < lo or pc >= hi) and not list.any(gone, (r) => r.lo <= pc and pc < r.hi)), map.filter(done_of(j.space), (_, id) => not list.any(gone, (r) => r.id == id)))
-    { ...j, regions: list.filter(j.regions, (r) => not (r.lo < hi and lo < r.hi)) }
+    if dropped >= 0 then counted(j.space, map.filter(heat_of(j.space), (pc, _) => (pc < lo or pc >= hi) and not list.any(gone, (r) => holds(r, pc))), map.filter(done_of(j.space), (_, id) => not list.any(gone, (r) => r.id == id)))
+    { ...j, regions: list.filter(j.regions, (r) => not overlaps(r, lo, hi)) }
   }
 }
 
@@ -140,7 +144,7 @@ fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
       size = size + bytes.len(code)
       if base < 0 then on = false
       else for (k, r) in list.enumerate(pending) {
-        regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi }]
+        regions = regions + [{ id: base + k, lo: r.lo, hi: r.hi, spans: r.spans }]
         static = static + r.count
         for h2 in r.starts {
           done[h2] = base + k

@@ -610,7 +610,8 @@ fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<K
 fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
     let mut lines: HashMap<i64, String> = HashMap::new();
     for known in learned {
-        let shards: HashSet<i64> = known.heads().map(shard_of).collect();
+        let home = known.heads().next().map(shard_of).unwrap_or(0);
+        let shards: HashSet<i64> = known.heads().map(shard_of).filter(|s| (s - home).abs() <= 1).collect();
         for s in shards {
             let held = shard(state, dir, s);
             if held.iter().any(|k| k.guest == known.guest && k.at.heads == known.at.heads) {

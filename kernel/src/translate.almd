@@ -1437,6 +1437,25 @@ fn successors(i: Int, here: Int) -> List[Int] = {
 
 fn readable(m: Bytes, pc: Int) -> Bool = pc >= 4096 and pc <= bytes.len(m) - 4 and int.band(pc, 3) == 0
 
+fn loaded_from(m: Bytes, pc: Int, n: Int, back: Int) -> List[Int] =
+  if back > 3 or pc - 4 * back - 4 < 4096 then []
+  else {
+    let at = pc - 4 * back
+    let i = bytes.get_u32_le(m, at) ?? 0
+    if bits.field(i, 22, 10) == 997 and bits.field(i, 0, 5) == n then {
+      let p = bytes.get_u32_le(m, at - 4) ?? 0
+      if bits.bit(p, 31) == 1 and bits.field(p, 24, 5) == 16 and bits.field(p, 0, 5) == bits.field(i, 5, 5) then {
+        let page = at - 4 - int.band(at - 4, 4095) + bits.sx(bits.field(p, 5, 19) * 4 + bits.field(p, 29, 2), 21) * 4096
+        let t = bytes.get_i64_le(m, page + bits.field(i, 10, 12) * 8) ?? 0
+        if readable(m, t) then [t] else []
+      } else []
+    } else loaded_from(m, pc, n, back + 1)
+  }
+
+fn hinted(m: Bytes, i: Int, pc: Int) -> List[Int] =
+  if bits.field(i, 25, 7) == 107 and bits.field(i, 21, 4) == 0 and bits.field(i, 16, 5) == 31 and bits.field(i, 10, 6) == 0 and bits.field(i, 0, 5) == 0 then loaded_from(m, pc, bits.field(i, 5, 5), 1)
+  else []
+
 fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes) -> Piece = {
   if not readable(m, pc) then {
     leave(out, pc, j)
@@ -1457,7 +1476,7 @@ fn grow(m: Bytes, head: Int, pc: Int, j: Int, mut out: Bytes) -> Piece = {
           { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: [pc + 4], end: pc + 4 }
         } else grow(m, head, pc + 4, j + 1, out)
       }
-      else if kind == 2 then { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: successors(i, pc), end: pc + 4 }
+      else if kind == 2 then { head: head, code: out, used: bytes.new(), len: j + 1, tail: true, next: successors(i, pc) + hinted(m, i, pc), end: pc + 4 }
       else { head: head, code: out, used: bytes.new(), len: j + 1, tail: false, next: [pc + 4], end: pc + 4 }
     }
   }
@@ -1469,23 +1488,42 @@ fn block(m: Bytes, head: Int, preset: Bytes) -> Option[Piece] = {
   if p.len == 0 then none else some({ ...p, code: bytes.slice(p.code, state_size(), bytes.len(p.code)), used: bytes.slice(p.code, 0, state_size()) })
 }
 
-fn wanted(h: Int, start: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Bool = h == start or not map.contains(done, h)
+fn most_places() -> Int = 6
 
-fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], seen: List[Int], found: List[Piece]) -> List[Piece] =
-  if list.len(found) >= most_blocks() then found
-  else match queue {
-    [] => found,
-    [h, ..rest] => {
-      if list.contains(seen, h) or not readable(m, h) or int.abs(h - start) >= reach() or not wanted(h, start, heat, done) then gather(m, start, heat, done, rest, seen, found)
-      else match block(m, h, bytes.zeros(48)) {
-        none => gather(m, start, heat, done, rest, seen + [h], found),
-        some(p) => gather(m, start, heat, done, rest + p.next, seen + [h], found + [p]),
-      }
+fn near(h: Int, places: List[Int]) -> Bool = list.any(places, (a) => int.abs(h - a) < reach())
+
+fn placed(heads: List[Int]) -> List[Int] = list.fold(heads, [], (acc, h) => if near(h, acc) then acc else acc + [h])
+
+fn most_far() -> Int = 4
+
+fn far(h: Int, start: Int) -> Bool = int.abs(h - start) >= reach()
+
+fn admits(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, seen: List[Int], places: List[Int], found: List[Piece]) -> Bool =
+  if list.contains(seen, h) or not readable(m, h) then false
+  else if far(h, start) then (map.get(heat, h) ?? 0) * 2 >= (map.get(heat, start) ?? 1) and (near(h, places) or list.len(places) < most_places()) and list.len(list.filter(found, (p) => far(p.head, start))) < most_far()
+  else (h == start or not map.contains(done, h)) and list.len(list.filter(found, (p) => not far(p.head, start))) < most_blocks()
+
+fn gather(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], queue: List[Int], later: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
+  match queue {
+    [h, ..rest] => step(m, start, heat, done, h, rest, later, seen, places, found),
+    [] => match later {
+      [] => found,
+      [h, ..rest] => step(m, start, heat, done, h, [], rest, seen, places, found),
+    },
+  }
+
+fn step(m: Bytes, start: Int, heat: Map[Int, Int], done: Map[Int, Int], h: Int, queue: List[Int], later: List[Int], seen: List[Int], places: List[Int], found: List[Piece]) -> List[Piece] =
+  if not admits(m, start, heat, done, h, seen, places, found) then gather(m, start, heat, done, queue, later, seen, places, found)
+  else match block(m, h, bytes.zeros(48)) {
+    none => gather(m, start, heat, done, queue, later, seen + [h], places, found),
+    some(p) => {
+      let (out, inside) = list.partition(p.next, (t) => far(t, start))
+      gather(m, start, heat, done, queue + inside, later + out, seen + [h], placed(places + [h]), found + [p])
     },
   }
 
 fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, Int]) -> Option[Built] = {
-  let pieces = gather(m, start, heat, done, [start], [], [])
+  let pieces = gather(m, start, heat, done, [start], [], [], [], [])
   if pieces == [] then none
   else {
     let heads = list.map(pieces, (p) => p.head)
@@ -1493,9 +1531,8 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     let hi = list.fold(heads, start, (a, h) => int.max(a, h))
     let ends = list.fold(pieces, hi, (a, p) => int.max(a, p.end))
     let n = list.len(pieces)
-    let slots = (hi - lo) / 4 + 1
-    let slot_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, (p.head - lo) / 4, idx))
-    let targets = list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? n)
+    let places = placed(heads)
+    let groups = list.map(places, (a) => (a, list.enumerate(pieces) |> list.filter(((_, p)) => (list.find(places, (b) => int.abs(p.head - b) < reach()) ?? start) == a)))
     let index_of = list.enumerate(pieces) |> list.fold(map.new(), (acc, (idx, p)) => map.set(acc, p.head, idx))
     var preset = bytes.zeros(48)
     var code = bytes.new()
@@ -1532,24 +1569,34 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       o(code, 2)
       o(code, 64)
     }
-    g(code, l_pc())
-    k(code, lo)
-    o(code, 125)
-    s(code, l_a())
-    g(code, l_a())
-    k(code, slots * 4)
-    o(code, 90)
-    g(code, l_a())
-    k(code, 3)
-    o(code, 131)
-    o(code, 167)
-    o(code, 114)
-    wasm.br_if(code, n)
-    g(code, l_a())
-    k(code, 2)
-    o(code, 136)
-    o(code, 167)
-    wasm.br_table(code, targets, n)
+    for (a, members) in groups {
+      let low = list.fold(members, a, (acc, (_, p)) => int.min(acc, p.head))
+      let high = list.fold(members, a, (acc, (_, p)) => int.max(acc, p.head))
+      let slots = (high - low) / 4 + 1
+      let slot_of = list.fold(members, map.new(), (acc, (idx, p)) => map.set(acc, (p.head - low) / 4, idx + 1))
+      o(code, 2)
+      o(code, 64)
+      g(code, l_pc())
+      k(code, low)
+      o(code, 125)
+      s(code, l_a())
+      g(code, l_a())
+      k(code, slots * 4)
+      o(code, 90)
+      g(code, l_a())
+      k(code, 3)
+      o(code, 131)
+      o(code, 167)
+      o(code, 114)
+      wasm.br_if(code, 0)
+      g(code, l_a())
+      k(code, 2)
+      o(code, 136)
+      o(code, 167)
+      wasm.br_table(code, list.range(0, slots) |> list.map((x) => map.get(slot_of, x) ?? 0), 0)
+      o(code, 11)
+    }
+    wasm.br(code, n)
     for (idx, p) in list.enumerate(pieces) {
       o(code, 11)
       var written = bytes.zeros(48)
@@ -1655,7 +1702,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     g(code, l_xj())
     o(code, 124)
     o(code, 15)
-    some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
+    some({ body: code, starts: list.filter(heads, (h) => not far(h, start)), spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
   }
 }
 
