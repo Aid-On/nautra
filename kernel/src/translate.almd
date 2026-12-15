@@ -1702,7 +1702,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     g(code, l_xj())
     o(code, 124)
     o(code, 15)
-    some({ body: code, starts: list.filter(heads, (h) => not far(h, start)), spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
+    some({ body: code, starts: heads, spans: list.map(pieces, (p) => (p.head, p.end)), lo: lo, hi: ends, count: list.fold(pieces, 0, (a, p) => a + p.len) })
   }
 }
 
