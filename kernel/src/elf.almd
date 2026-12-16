@@ -14,6 +14,8 @@ fn stack_room() -> Int = 8388608
 
 fn heap_room(cap: Int) -> Int = int.min(33554432, cap / 8)
 
+fn loader_step() -> Int = 16777216
+
 fn restorer() -> Int = 8192
 
 fn head_of(ino: Int) -> Bytes = nodes.read(ino, 0, 4096)
@@ -92,7 +94,9 @@ fn load(mut m: Bytes, ino: Int, loader: Int, cap: Int) -> Image = {
     let ld_head = if loader == 0 then bytes.new() else head_of(loader)
     let ld_all = if loader == 0 then [] else heads(loader, ld_head)
     let (low, high) = if loader == 0 then (0, 0) else span(ld_all)
-    let stack = int.band(base + highest + heap_room(cap) + 65535, int.bnot(65535))
+    let packed = int.band(base + highest + heap_room(cap) + 65535, int.bnot(65535))
+    let even = int.band(packed + loader_step() - 1, int.bnot(loader_step() - 1))
+    let stack = if loader != 0 and even + stack_room() + 65536 + high - low <= cap then even else packed
     let at = stack + stack_room() + 65536
     let top = at + high - low
     m = roomy(m, if top <= cap then top else 0, cap)
