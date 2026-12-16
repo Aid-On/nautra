@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Nautra Playground — Real keys stay out of the runtime</title>
 <link rel="icon" href="favicon.png" type="image/png">
 <link href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css" rel="stylesheet">
@@ -10,57 +10,63 @@
 @font-face{font-family:"Noto Sans JP";src:url("nautra-jp.woff2") format("woff2");font-style:normal;font-weight:400 900;font-display:swap}
 :root{--mono:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace;--focus:#dfb9ff}
 *,*::before,*::after{box-sizing:border-box}
+[hidden]{display:none!important}
 html{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
-body{margin:0;min-height:100dvh;background:#12131d radial-gradient(ellipse at 50% 8%,#242432 0%,transparent 74%);color:#f5f2ff;font-family:"Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",system-ui,sans-serif;line-height:1.5}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:#12131d radial-gradient(ellipse at 50% 8%,#242432 0%,transparent 74%);color:#f5f2ff;font-family:"Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",system-ui,sans-serif;line-height:1.5}
 h1,h2,h3,h4,p{margin:0}
-button,input,select{font:inherit;color:inherit;margin:0}
+button,input{font:inherit;color:inherit;margin:0}
 button{background:none;border:0;padding:0;cursor:pointer}
 a{color:inherit;text-decoration:none}
-:where(a,button,input,select,summary,[tabindex]):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-[hidden]{display:none!important}
+:where(a,button,input,summary,[tabindex]):focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .mono{font-family:var(--mono)}
 svg.i{fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
 
 /* page */
-.top{border-bottom:1px solid #363644;background:#12131c}
+.top{flex-shrink:0;border-bottom:1px solid #363644;background:#12131c}
 .top .in{max-width:1440px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 16px;padding:8px 20px}
 .brand{display:flex;align-items:center;gap:12px;min-height:44px;border-radius:8px}
 .brand b{font-size:25px;line-height:1;font-weight:800;letter-spacing:-.065em}
 .brand span{display:none;border:1px solid #48415e;background:#242039;border-radius:4px;padding:4px 8px;font:12px var(--mono);letter-spacing:.13em;color:#d6c8f0}
 .src{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:14px;font-weight:600;color:#e1d8f0;transition:color .15s}
 .src:hover{color:#fff}.src svg{color:#c9b7f6}
-.src:hover u,.src:focus-visible u{text-decoration:underline;text-underline-offset:4px}
-.src u{text-decoration:none}
-main{max-width:1440px;margin:0 auto;padding:0 16px 32px}
-.hero{display:flex;align-items:flex-start;gap:12px;padding:20px 2px}
+.src u{text-decoration:none}.src:hover u,.src:focus-visible u{text-decoration:underline;text-underline-offset:4px}
+main{margin:0 auto;display:flex;min-width:0;width:100%;max-width:1440px;flex:1;flex-direction:column;padding:0 12px calc(5.125rem + env(safe-area-inset-bottom))}
+.hero{display:flex;flex-shrink:0;align-items:flex-start;gap:12px;padding:12px 2px}
 .hero>div{min-width:0}
-.eyebrow{display:flex;align-items:center;gap:8px;font:600 12px var(--mono);letter-spacing:.14em;color:#cbc2df}
-.eyebrow i{height:1px;width:20px;background:#a89fbf}
-h1{margin-top:8px;font-size:clamp(31px,5vw,52px);line-height:1.03;font-weight:800;letter-spacing:-.063em}
+.eyebrow{display:none;align-items:center;gap:8px;font:600 12px var(--mono);letter-spacing:.14em;color:#cbc2df}
+.eyebrow i{height:1px;width:20px;flex-shrink:0;background:#a89fbf}
+h1{font-size:clamp(26px,5vw,40px);line-height:1.03;font-weight:800;letter-spacing:-.055em}
 h1 span{color:#d0c3ed}
-.hero p{margin-top:8px;max-width:680px;font-size:14px;line-height:1.625;color:#d4cfdf}
+.hero p{margin-top:8px;max-width:680px;font-size:14px;line-height:1.375;color:#d4cfdf}
 .hero p strong{font-weight:600;color:#f2eafb}
-.logo{margin-top:16px;flex-shrink:0;width:48px;height:48px;object-fit:contain}
+.hero .long{display:none}
+.logo{margin-top:4px;flex-shrink:0;width:48px;height:48px;object-fit:contain}
 
 /* the case */
-.lab{position:relative;isolation:isolate;border-radius:21px;border:1px solid #d1cfdb;background:linear-gradient(170deg,#dbd9e2 0%,#bfbdc9 33%,#aba9b9 100%);padding:10px;box-shadow:0 7px 0 #636172,0 24px 55px #06060ab0,inset 0 1px 0 #fff9,inset 0 -2px 0 #77748670}
-.labbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-bottom:10px;padding:0 4px;color:#252231}
-.labbar h2{font:700 14px var(--mono);letter-spacing:.14em;text-transform:uppercase;color:#3c374a;text-shadow:0 1px 0 #ffffff80}
-.labbar .fill{flex:1;min-width:4px}
-.fastener{display:grid;place-items:center;width:12px;height:12px;flex-shrink:0;border-radius:50%;border:1px solid #787686;background:linear-gradient(to bottom right,#d7d5e0,#9694a4);box-shadow:0 1px 1px #46445165}
-.fastener i{height:1px;width:6px;transform:rotate(-45deg);background:#575564}
+.lab{position:relative;isolation:isolate;display:flex;flex:1;flex-direction:column;border-radius:28px;border:1px solid #dcd4e8;background:radial-gradient(ellipse at 0% 0%,#f7efff 0%,transparent 48%),radial-gradient(ellipse at 100% 22%,#e0f1e9 0%,transparent 37%),linear-gradient(155deg,#e7dff2 0%,#d4cbe2 58%,#b8aec9 100%),#cec4dd;padding:12px;box-shadow:0 3px 0 #9e91b0,0 7px 0 #655a79,0 22px 46px #08070bc0,inset 0 2px 0 #fff9,inset 0 -3px 0 #8a7f9c45}
+.lab .rim{position:absolute;inset:4px;z-index:-1;pointer-events:none;border-radius:23px;border:1px solid #fff7ff88}
+.lab .ear{display:none;position:absolute;top:-6px;z-index:-1;height:8px;width:15%;max-width:160px;pointer-events:none;border-radius:12px 12px 0 0}
+.lab .ear.l{left:48px;border:1px solid #c2a7ec;background:linear-gradient(to bottom,#d6bdf7,#8d6fbd)}
+.lab .ear.r{right:48px;border:1px solid #a9dccb;background:linear-gradient(to bottom,#c1ebde,#75a99a)}
+.labbar{position:relative;display:flex;flex-shrink:0;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;margin-bottom:10px;padding:0 10px;color:#252231}
+.labbar h2{font-size:16px;line-height:1.25;font-weight:900;letter-spacing:.11em;text-transform:uppercase;color:#3c374a;text-shadow:0 1px 0 #ffffffa0}
+.vent{display:none;position:absolute;left:50%;transform:translateX(-50%);align-items:center;gap:5px;pointer-events:none;border-radius:999px;background:#beb7cf;padding:6px 10px;box-shadow:inset 0 1px 2px #79718b75,0 1px 0 #f5f0fc}
+.vent i{height:10px;width:3px;transform:rotate(18deg);border-radius:999px;background:#696178;box-shadow:inset 0 1px 1px #464053,0 1px 0 #e8e2f3}
 .online{display:inline-flex;align-items:center;gap:8px;border-radius:6px;border:1px solid #777384;background:#252432;padding:4px 8px;font:12px var(--mono);letter-spacing:.025em;color:#e0dcec;box-shadow:inset 0 1px 3px #0c0b13,0 1px 0 #ffffff90}
 .dot{width:6px;height:6px;border-radius:50%;background:#898294;flex-shrink:0}
 .online.on .dot{background:#9bf6d6;box-shadow:0 0 7px #68f1bf}
 .online.boot .dot{background:#ffcd88;box-shadow:0 0 7px #ffb069}
-.grid{display:grid;grid-template-columns:minmax(0,1fr)}
-.panel{min-width:0;border-radius:12px;border:1px solid #11121b;background:#171822;box-shadow:0 0 0 1px #ffffff65,0 2px 3px #16152077,inset 0 1px 0 #ffffff12}
+.grid{display:grid;flex:1;grid-template-columns:minmax(0,1fr)}
+.panel{min-width:0;border-radius:17px;border:1px solid #100f18;background:#171822;box-shadow:0 0 0 2px #716a8250,0 2px 0 2px #ffffffa0,inset 0 1px 0 #ffffff15}
+.panel:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 
 /* section titles */
 .stitle{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
 .stitle>div{display:flex;align-items:center;gap:12px}
-.badge{display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;border-radius:12px;border:1px solid #49425f;background:#232038;color:#d8caff}
+.badge{display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;border-radius:10px;border:1px solid;box-shadow:inset 0 1px 0 #ffffffa0,0 2px 0 #10101a}
+.badge.term{border-color:#b79bea;background:#d8c6f8;color:#352547}
+.badge.shield{border-color:#79b9a8;background:#aee2d2;color:#193a34}
 .kicker{font:600 12px var(--mono);letter-spacing:.13em;color:#bcb2d9}
 h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 
@@ -81,21 +87,20 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .sep{height:20px;width:1px;background:#392d44}
 .rbtn{display:grid;place-items:center;width:44px;height:44px;border-radius:8px;color:#dac7ea}
 .rbtn:disabled{cursor:not-allowed;color:#8c7b9e}
-.rbtn span{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:1px solid #4f405b;background:#1f1828;box-shadow:inset 0 2px 4px #0c0812;transition:transform .15s,background .15s}
-.rbtn:disabled span{border-color:#3b3146}
-.rbtn:enabled:hover span{background:#392b46}.rbtn:enabled:active span{transform:scale(.95)}
+.rbtn span{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;border:1px solid #82709b;background:linear-gradient(to bottom,#6d587f,#413151);box-shadow:0 2px 0 #0b0911,inset 0 1px 0 #bda4db80;transition:transform .15s,filter .15s}
+.rbtn:disabled span{border-color:#3b3146;background:linear-gradient(to bottom,#2c2537,#201a2b)}
+.rbtn:enabled:hover span{filter:brightness(1.25)}.rbtn:enabled:active span{transform:translateY(1px)}
 .rsub{display:flex;flex-shrink:0;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;border-bottom:1px solid #29263a;background:#171724;padding:8px 16px}
 .rsub>span:first-child{font:14px var(--mono);color:#dacee5}
 .chip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;border:1px solid #634f6f;background:#302238;padding:2px 8px;font-size:12px;font-weight:600;color:#e5c9f2}
 .chip i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .chip.on{border-color:#366552;background:#193428;color:#8bf2c8}
 .chip.bad{border-color:#783e50;background:#3f2330;color:#ffaabc}
-.screen{position:relative;flex:1;min-height:216px;height:300px;padding:12px 16px}
+.screen{position:relative;flex:1;min-height:184px;height:max(200px,42dvh)}
 .xt{position:absolute;inset:12px 8px 12px 16px}
 .xt .xterm{height:100%}
 .xt .xterm-viewport{background:#10101a!important}
-.over{position:absolute;inset:0;padding:16px;font:14px/1.7 var(--mono);color:#e4d4ee;background:#10101a}
-.over[hidden]{display:none}
+.over{position:absolute;inset:0;padding:12px 16px;font:14px/1.7 var(--mono);color:#e4d4ee;background:#10101a}
 .over .sub{margin-top:4px;color:#cbb5da}
 .over progress{display:block;margin-top:12px;height:8px;width:100%;accent-color:#bd88f8}
 .over.bad{color:#ffaabc}
@@ -107,52 +112,59 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .on-btn span{display:grid;place-items:center;width:48px;height:48px;border-radius:50%;border:1px solid #6b5e7e;background:linear-gradient(to bottom,#2d2938,#181621);color:#decff0;box-shadow:0 0 0 4px #1b1923,0 0 0 5px #474052,0 5px 10px #08080d,inset 0 1px 0 #d9bcff3b;transition:transform .15s}
 .on-btn:hover span{border-color:#bfacd5;background:linear-gradient(to bottom,#3b3548,#181621)}
 .on-btn:active span{transform:scale(.95)}
-.rfoot{display:flex;flex-shrink:0;flex-wrap:wrap;align-items:center;gap:4px 12px;border-top:1px solid #343044;background:#1a1928;padding:8px 16px}
-.sel{position:relative;max-width:100%}
-.sel select{min-height:44px;width:176px;max-width:100%;appearance:none;border-radius:12px;border:1px solid #52496b;background:#272238;padding:8px 36px 8px 12px;font-size:14px;color:#f2eafd;color-scheme:dark}
-.sel select:enabled{cursor:pointer}.sel select:enabled:hover{background:#372c4c}
-.sel select:disabled{cursor:not-allowed;color:#c0b3d2}
-.sel svg{position:absolute;top:50%;right:12px;transform:translateY(-50%);color:#d1b5e6;pointer-events:none}
+.rfoot{position:relative;margin-top:auto;display:flex;flex-shrink:0;flex-wrap:wrap;align-items:center;gap:4px 12px;border-top:1px solid #343044;background:#1a1928;padding:8px 16px}
+.presets{width:208px;max-width:100%}
+.trigger{display:flex;min-height:44px;width:100%;align-items:center;justify-content:space-between;gap:8px;border-radius:10px;border:1px solid #a38bc6;background:#d8c6f8;padding:0 12px;text-align:left;font-size:14px;font-weight:600;color:#30223f;box-shadow:inset 0 1px 0 #ffffffa8,0 2px 0 #0d0c14}
+.trigger svg{transform:rotate(180deg)}
+.trigger:enabled:hover{background:#e5d5ff}
+.trigger:disabled{cursor:not-allowed;border-color:#564865;background:#30273c;color:#ded0ef;box-shadow:none}
+.menu{position:absolute;bottom:calc(100% + 4px);left:16px;z-index:30;width:22rem;max-width:calc(100% - 2rem);border-radius:16px;border:1px solid #ac94cc;background:#282038;padding:6px;color:#f4eafa;box-shadow:0 12px 28px #07060dcc,inset 0 1px 0 #e6ceff26}
+.menu .tip{position:absolute;bottom:-6px;left:24px;width:12px;height:12px;transform:rotate(45deg);pointer-events:none;border-right:1px solid #ac94cc;border-bottom:1px solid #ac94cc;background:#282038}
+.menu [role=menu]{position:relative;max-height:min(17rem,42dvh);overflow-y:auto;overscroll-behavior:contain;border-radius:12px;padding:2px}
+.menu button{display:flex;min-height:44px;width:100%;align-items:center;gap:12px;border-radius:8px;padding:8px 10px;text-align:left;font-size:14px;line-height:1.375}
+.menu button:hover{background:#3e3052}.menu button:focus{background:#46355d}.menu button:focus-visible{outline-offset:-2px}
+.menu .n{display:grid;place-items:center;width:24px;height:24px;flex-shrink:0;border-radius:4px;border:1px solid #685783;font:12px var(--mono);color:#e5cffb}
+.menu .t{min-width:0;flex:1;overflow-wrap:anywhere}
+.menu svg{color:#d4b6f6}
 .hint{font-size:14px;color:#c7b2d6}
 
 /* trust boundary */
-.pipe{position:relative;isolation:isolate;display:flex;min-width:0;flex-direction:column;align-items:center;justify-content:center;gap:10px;align-self:stretch;padding:16px 0}
-.pipe .lane{display:none;position:absolute;top:0;bottom:0;left:50%;z-index:-1;width:44px;transform:translateX(-50%);border-left:1px solid #8d8a9c;border-right:1px solid #8d8a9c;background:#9997a51f}
-.tag{border-radius:2px;background:#bcbbc7;padding:4px 6px;text-align:center;font:700 12px var(--mono);letter-spacing:.1em;color:#292735}
-.tube{position:relative;display:flex;height:66px;width:48px;align-items:center;justify-content:center}
-.tube .pipe-wall{position:absolute;height:100%;width:14px;border-radius:999px;border:1px solid #757284;background:#252433;box-shadow:inset 0 2px 4px #101018,0 1px 0 #e2dfe9}
-.tube .wire{position:absolute;height:100%;border-left:2px dashed #727183}
-.pipe.on .wire{border-left-style:solid;border-color:#a9a0c4}
-.pipe.ok .wire{border-color:#82d8b8;box-shadow:0 0 8px #80f5c175}
-.pipe.pulse .wire{border-color:#c6a9ff;box-shadow:0 0 8px #b389f9}
-.tube .plug{position:absolute;top:0;height:8px;width:12px;border-radius:2px;border:1px solid #80788f;background:#575463}
+.pipe{display:none;position:relative;isolation:isolate;min-width:0;flex-direction:column;align-items:center;justify-content:center;align-self:stretch}
+.pipe .lane{position:absolute;top:4px;bottom:4px;left:50%;z-index:-1;width:48px;transform:translateX(-50%);pointer-events:none;border-radius:999px;border:1px solid #a59bb6;background:repeating-linear-gradient(90deg,#ffffff42 0 1px,transparent 1px 5px),#b9afca;box-shadow:inset 0 2px 5px #82759068,0 1px 0 #eee9f5}
+.tube{position:relative;display:flex;height:48px;width:100%;align-items:center;justify-content:center}
+.tube .wall{position:absolute;height:14px;width:calc(100% + 14px);border-radius:999px;border:1px solid #757284;background:#252433;box-shadow:inset 0 2px 4px #101018,0 1px 0 #e2dfe9}
+.tube .wire{position:absolute;height:0;width:100%;border-top:2px dashed #727183}
+.pipe.on .wire{border-top-style:solid;border-top-color:#a9a0c4}
+.pipe.ok .wire{border-top-color:#82d8b8;box-shadow:0 0 8px #80f5c175}
+.pipe.pulse .wire{border-top-color:#c6a9ff;box-shadow:0 0 8px #b389f9}
+.tube .plug{position:absolute;left:-4px;height:20px;width:8px;border-radius:2px;border:1px solid #80788f;background:#575463}
 .pipe.on .plug{background:#ada4c3}
-.tube .chev{position:absolute;bottom:-2px;color:#9d98ad}
-.pipe.on .chev{color:#e2d9f7}
-.tube .lock{position:relative;z-index:1;display:grid;place-items:center;width:40px;height:40px;border-radius:9px;border:1px solid #655f76;background:linear-gradient(to bottom,#383349,#211e2e);color:#e0d7f3;box-shadow:0 0 0 3px #858192,inset 0 1px 0 #ffffff26}
-.pipe.ok .lock{border-color:#6cab96;color:#acf5d7}
-.pkt{position:absolute;z-index:2;width:10px;height:10px;border-radius:50%;box-shadow:0 0 12px currentColor}
-.pkt.go{background:#e8caff;color:#d8a6ff;animation:packet-y .52s linear both}
-.pkt.back{background:#ff9aab;color:#ff9aab;animation:return-y .36s ease-out both}
-.pstate{max-width:100%;border-radius:6px;border:1px solid #555065;background:#1d1c2a;padding:6px 8px;text-align:center;font-size:14px;font-weight:600;color:#c6bdd8;box-shadow:inset 0 1px 3px #101019,0 1px 0 #e3dfe9}
-.pnote{max-width:144px;border-radius:2px;background:#bcbbc7;padding:2px 8px;text-align:center;font-size:14px;line-height:1.375;color:#2f2c3c}
-.pmotion{display:none;border-radius:4px;background:#bcbbc7;padding:0 4px;text-align:center;font-size:14px;color:#2f2c3c}
+.tube .chev{display:none;position:absolute;right:0;transform:rotate(-90deg);color:#e2d9f7}
+.pipe.on .chev{display:block}
+.tube .lock{position:relative;z-index:1;display:grid;place-items:center;width:40px;height:40px;border-radius:7px;border:1px solid #555163;background:linear-gradient(to bottom,#383349,#211e2e);color:#9d98ad;box-shadow:0 0 0 3px #858078,inset 0 1px 0 #ffffff26}
+.pipe.on .lock{border-color:#655f76;color:#e0d7f3}
+.pipe.pulse .lock{border-color:#a68adc;color:#eadcff}
+.pipe.r-sent .lock{border-color:#6cab96;color:#acf5d7}
+.pipe.r-blocked .lock{border-color:#b26979;color:#ffacba}
+.pipe.r-failed .lock{border-color:#ab8355;color:#ffcd88}
+.pkt{position:absolute;z-index:2;display:grid;place-items:center;width:12px;height:12px;transform:rotate(45deg);border-radius:2px;border:1px solid currentColor;box-shadow:0 0 9px currentColor}
+.pkt i{width:4px;height:4px;background:currentColor}
+.pkt.go{background:#38284f;color:#e8caff;animation:packet-x .52s linear both}
+.pkt.back{background:#4a2532;color:#ff9aab;animation:return-x .36s ease-out both}
 @keyframes packet-x{from{left:0}to{left:calc(100% - 8px)}}
-@keyframes packet-y{from{top:0}to{top:calc(100% - 8px)}}
 @keyframes return-x{from{left:calc(100% - 8px);opacity:1}80%{opacity:1}to{left:0;opacity:0}}
-@keyframes return-y{from{top:calc(100% - 8px);opacity:1}80%{opacity:1}to{top:0;opacity:0}}
 
 /* gateway */
-.gate{background:linear-gradient(to bottom,#252333,#181824);padding:16px}
-.host{display:inline-flex;align-items:center;gap:6px;border-radius:999px;border:1px solid #514764;background:#282239;padding:4px 10px;font-size:12px;font-weight:600;color:#e3d6f6}
-.vault{flex-shrink:0;border-radius:12px;border:1px solid #514366;background:linear-gradient(to bottom right,#2d2340,#211c33);padding:12px}
+.gate{display:flex;flex-direction:column;background:linear-gradient(to bottom,#252333,#181824);padding:16px}
+.host{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:500;color:#e3d6f6}
+.vault{flex-shrink:0;border-radius:9px;border:1px solid #4d4a60;border-left:2px solid #8dc4b5;background:#212130;padding:12px;box-shadow:inset 0 1px 0 #ffffff0d}
 .vault .row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .vault label{display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:700}
 .vault label svg{color:#d3a8ff}
 .vault code{border-radius:4px;background:#352348;padding:2px 6px;font-family:var(--mono);color:#e2c7ff}
 .later{border-radius:999px;background:#473323;padding:2px 8px;font-size:12px;font-weight:700;color:#ffdaaa}
 .field{margin-top:4px;display:flex;align-items:center;gap:4px;border-radius:8px;border:1px solid #55476d;background:#151322;padding-left:8px}
-.field input{min-height:44px;min-width:0;flex:1;border:0;border-radius:4px;background:transparent;padding:0 4px;font:14px var(--mono);color:#f2e7fc}
+.field input{min-height:44px;min-width:0;flex:1;border:0;border-radius:4px;background:transparent;padding:0 4px;font:16px var(--mono);color:#f2e7fc}
 .eye{display:grid;place-items:center;min-height:44px;min-width:44px;border-radius:6px;color:#dfbff9}
 .eye:hover{background:#302940}
 .vault p{margin-top:4px;font-size:14px;line-height:1.625;color:#dac7e6}
@@ -162,11 +174,11 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .count{border-radius:999px;border:1px solid #4d3a60;padding:2px 8px;font:12px var(--mono);color:#d9c2ea}
 .clear{display:flex;min-height:44px;align-items:center;gap:6px;border-radius:6px;padding:0 8px;font-size:14px;color:#dcc4ee}
 .clear:hover{background:#30213d}.clear:disabled{color:#aa96b8;cursor:default;background:none}
-.log{max-height:200px;min-height:147px;overflow-y:auto;border-radius:12px;border:1px solid #3e374e;background:#11111d radial-gradient(#8378a31b 1px,transparent 1px);background-size:16px 16px}
-.empty{display:flex;min-height:147px;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:12px;text-align:center}
-.empty>span{display:grid;place-items:center;width:36px;height:36px;flex-shrink:0;border-radius:50%;border:1px solid #49365b;background:#20162b;color:#d1acee}
-.empty b{display:block;font-size:14px;font-weight:600;color:#e8dbf1}
-.empty small{display:block;font-size:14px;color:#c7b0d6}
+.log{flex:1;max-height:max(180px,38dvh);min-height:147px;overflow-y:auto;border-radius:12px;border:1px solid #3e374e;background:radial-gradient(#8378a31b 1px,transparent 1px),#11111d;background-size:16px 16px}
+.idle{position:relative;isolation:isolate;display:flex;min-height:100%;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:8px 12px;text-align:center}
+.idle svg{height:36px;width:100%;max-width:208px;flex-shrink:0}
+.idle b{font-size:14px;font-weight:600;color:#eee7f6}
+.idle small{font-size:14px;line-height:1.375;color:#c9bbd7}
 .entry{border-bottom:1px solid #332441;padding:12px}
 .entry:last-child{border-bottom:0}
 .entry>*+*{margin-top:4px}
@@ -181,46 +193,57 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .entry pre{margin:0;border-radius:4px;background:#251832;padding:8px;font:14px var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .r-sent{color:#76edc1}.r-plain{color:#d1baff}.r-blocked{color:#ff9aab}.r-failed{color:#f6c887}
 
+/* the tab bar on narrow screens */
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;border-top:1px solid #453c56;background:#171421;padding:8px 12px calc(.5rem + env(safe-area-inset-bottom));box-shadow:0 -8px 24px #0b09147a}
+.tabs [role=tablist]{margin:0 auto;display:grid;max-width:512px;grid-template-columns:1fr 1fr;gap:8px}
+.tab{position:relative;display:flex;min-height:48px;min-width:0;align-items:center;justify-content:center;gap:6px;border-radius:12px;border:1px solid transparent;padding:6px;font-size:14px;line-height:1.25;font-weight:600;color:#dad0e8}
+.tab:hover{background:#292237}
+.tab[aria-selected=true][data-view=terminal]{border-color:#d7bff7;background:#d7c3f5;color:#322545}
+.tab[aria-selected=true][data-view=gateway]{border-color:#9dd7c5;background:#b3e3d4;color:#193a33}
+.unread{display:grid;min-height:20px;min-width:20px;flex-shrink:0;place-items:center;border-radius:999px;background:#b3e3d4;padding:0 4px;font:12px var(--mono);color:#193a33}
+@media(max-width:1023.98px){
+  .grid>[data-panel]:not(.shown){display:none}
+  .hint.idle-hint{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+}
+
 @media(min-width:640px){
   .top .in{padding:8px 36px}
   .brand span{display:inline}
-  main{padding:0 36px 32px}
-  .hero{align-items:center;gap:32px;padding:20px 4px}
+  main{padding-left:36px;padding-right:36px}
+  .hero{align-items:center;gap:32px;padding:12px 4px}
   .logo{margin-top:0;width:80px;height:80px}
-  .lab{padding:14px}
+  .lab{border-radius:34px;padding:16px}
+  .lab .rim{border-radius:29px}
+  .lab .ear{display:block}
   .labbar{margin-bottom:12px}
-  .screen{padding:12px 20px}
+  .vent{display:flex}
 }
 @media(min-width:1024px){
+  .tabs{display:none}
   .top .in{padding:8px 40px}
   main{padding:0 40px 24px}
-  .hero{gap:clamp(2.5rem,4.5vw,4.5rem)}
-  h1{font-size:clamp(36px,3.75vw,54px)}
+  .hero{gap:clamp(2.5rem,4.5vw,4.5rem);padding:20px 4px}
+  .eyebrow{display:flex}
+  h1{margin-top:8px;font-size:clamp(36px,3.75vw,54px);letter-spacing:-.063em}
+  .hero p{line-height:1.625}
+  .hero .short{display:none}.hero .long{display:inline}
   .logo{width:96px;height:96px}
   .grid{grid-template-columns:minmax(0,1.14fr) 116px minmax(0,1fr);grid-template-rows:minmax(0,1fr);min-height:300px}
   .stitle{margin-bottom:8px;flex-shrink:0}
-  .screen{height:auto;min-height:0;padding:10px 20px}
-  .pipe{padding:0}
-  .pipe .lane{display:block}
-  .tube{height:48px;width:100%}
-  .tube .pipe-wall{height:14px;width:calc(100% + 14px)}
-  .tube .wire{height:0;width:100%;border-left:0;border-top:2px dashed #727183}
-  .pipe.on .wire{border-top-style:solid}
-  .pipe.on .wire{border-top-color:#a9a0c4}.pipe.ok .wire{border-top-color:#82d8b8}.pipe.pulse .wire{border-top-color:#c6a9ff}
-  .tube .plug{top:auto;left:-4px;height:20px;width:8px}
-  .tube .chev{right:0;bottom:auto;transform:rotate(-90deg)}
-  .pkt.go{animation-name:packet-x}.pkt.back{animation-name:return-x}
-  .gate{display:flex;min-height:0;flex-direction:column}
+  .screen{height:auto;min-height:0}
+  .over{padding:10px 20px}
+  .pipe{display:flex}
+  .gate{min-height:0}
   .vault{padding:8px 12px}
   .lhead{margin-top:0}
-  .log{min-height:0;max-height:none;flex:1}
-  .empty{min-height:100%;flex-direction:row;gap:12px;padding:8px 12px;text-align:left}
+  .log{min-height:0;max-height:none}
+  .idle svg{height:44px}
 }
 @media(min-width:1024px) and (min-height:620px){
-  body{height:100dvh;overflow:clip;display:flex;flex-direction:column}
-  main{display:flex;min-height:0;width:100%;flex:1;flex-direction:column}
-  .lab{display:flex;min-height:0;flex:1;flex-direction:column}
-  .grid{flex:1;min-height:0}
+  body{height:100dvh;overflow:clip}
+  main{min-height:0}
+  .lab{min-height:0}
+  .grid{min-height:0}
   .log{overscroll-behavior-y:contain}
 }
 @media(min-width:1280px){
@@ -229,7 +252,6 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}
   .pkt{display:none}
-  .pmotion{display:block}
 }
 </style>
 </head>
@@ -238,27 +260,33 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
   <a class="brand" href="./" aria-label="Nautra Playground home"><b>Nautra</b><span>PLAYGROUND</span></a>
   <a class="src" href="https://github.com/Aid-On/nautra" target="_blank" rel="noreferrer"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12m12-10v3a5 5 0 0 1-5 5H6m0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm12-14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg><u>Source code</u><svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
 </div></header>
+<nav class="tabs" aria-label="Mobile Lab navigation">
+  <div role="tablist" aria-label="Nautra Lab views">
+    <button class="tab" type="button" role="tab" id="tab-terminal" data-view="terminal" aria-controls="panel-terminal" aria-selected="true" tabindex="0"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg><span>Terminal</span></button>
+    <button class="tab" type="button" role="tab" id="tab-gateway" data-view="gateway" aria-controls="panel-gateway" aria-selected="false" tabindex="-1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg><span>Network Gateway</span><span class="unread" id="unread" aria-hidden="true" hidden></span><span class="sr-only" id="unreadText"></span></button>
+  </div>
+</nav>
+<span class="sr-only" role="status" id="unreadStatus"></span>
 <main>
   <section class="hero">
     <div>
       <div class="eyebrow"><i aria-hidden="true"></i> WEBASSEMBLY PLAYGROUND</div>
       <h1>Real keys stay <span>out of the runtime.</span></h1>
-      <p>Python runs in your browser on a <strong>~0.4 MB Wasm kernel</strong>, without a Linux kernel or virtual machine. Only the network gateway handles real keys.</p>
+      <p><span class="short">Python in your browser. Only the gateway handles real keys.</span><span class="long">Python runs in your browser on a <strong>~0.4 MB Wasm kernel</strong>, without a Linux kernel or virtual machine. Only the network gateway handles real keys.</span></p>
     </div>
     <img class="logo" src="nautra.png" alt="" aria-hidden="true">
   </section>
   <section class="lab" aria-labelledby="labname">
+    <div class="rim" aria-hidden="true"></div><div class="ear l" aria-hidden="true"></div><div class="ear r" aria-hidden="true"></div>
     <div class="labbar">
-      <span class="fastener" aria-hidden="true"><i></i></span>
       <h2 id="labname">Nautra Lab</h2>
-      <span class="fill" aria-hidden="true"></span>
+      <div class="vent" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
       <span class="online" id="online"><span class="dot" aria-hidden="true"></span><span id="onlineText">OFFLINE</span></span>
-      <span class="fastener" aria-hidden="true"><i></i></span>
     </div>
     <div class="grid">
-      <article class="panel runtime">
+      <article class="panel runtime shown" id="panel-terminal" data-panel="terminal">
         <div class="rhead"><div class="stitle">
-          <div><span class="badge"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg></span><div><div class="kicker">01 / SANDBOX</div><h3>Runtime</h3></div></div>
+          <div><span class="badge term"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg></span><div><div class="kicker">01 / SANDBOX</div><h3>Runtime</h3></div></div>
           <div class="power" id="power" role="group" aria-label="Runtime power controls">
             <span class="lamp" aria-hidden="true"><i></i><span id="lampText">OFF</span></span>
             <button class="pbtn" id="powerBtn" type="button" aria-label="Runtime power" aria-pressed="false" title="Power on"><span class="knob"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span></button>
@@ -276,35 +304,26 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
             <button class="on-btn" id="powerOn" type="button"><span><svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span>Power on</button>
           </div>
         </div>
-        <div class="rfoot">
-          <div class="sel">
-            <select id="presets" aria-label="Command presets" aria-describedby="hint" disabled>
-              <option value="" selected disabled>Choose a preset</option>
-              <option value='wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'>Send to httpbin.org</option>
-              <option value='wget -qO- --header "Authorization: Bearer $API_TOKEN" http://postman-echo.com/headers'>Try the same key on postman-echo.com</option>
-              <option value="python3 -c &quot;import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())&quot;">Send from Python · urllib</option>
-              <option value="python">Open the Python shell · &gt;&gt;&gt;</option>
-            </select>
-            <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        <div class="rfoot" id="rfoot">
+          <div class="presets" id="presets">
+            <button class="trigger" id="trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-describedby="hint" disabled>Choose a preset <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+            <div class="menu" id="menuBox" hidden><span class="tip" aria-hidden="true"></span><div role="menu" id="menu" aria-labelledby="trigger"></div></div>
           </div>
           <p class="hint" id="hint" aria-live="polite">Power on to use presets</p>
         </div>
       </article>
-      <div class="pipe" id="pipe">
+      <div class="pipe" id="pipe" role="group" aria-label="Trust boundary">
         <div class="lane" aria-hidden="true"></div>
-        <span class="tag">TRUST BOUNDARY</span>
-        <div class="tube" id="tube" role="img" aria-label="Disconnected">
-          <div class="pipe-wall"></div><div class="wire"></div><span class="plug"></span>
-          <svg class="i chev" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-          <span class="lock"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg></span>
+        <div class="tube" id="tube" aria-hidden="true">
+          <div class="wall"></div><div class="wire"></div><span class="plug"></span>
+          <svg class="i chev" width="16" height="16" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          <span class="lock"><svg class="i" width="16" height="16" viewBox="0 0 24 24"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg></span>
         </div>
-        <div class="pstate" id="pstate" role="status">Disconnected</div>
-        <p class="pnote">Real keys stay on the host side.</p>
-        <p class="pmotion">Motion off</p>
+        <span class="sr-only" role="status" id="pstate">Disconnected</span>
       </div>
-      <article class="panel gate">
+      <article class="panel gate" id="panel-gateway" data-panel="gateway">
         <div class="stitle">
-          <div><span class="badge"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg></span><div><div class="kicker">02 / EGRESS</div><h3>Network Gateway</h3></div></div>
+          <div><span class="badge shield"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg></span><div><div class="kicker">02 / EGRESS</div><h3>Network Gateway</h3></div></div>
           <span class="host"><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg> Host side</span>
         </div>
         <div class="vault">
@@ -322,15 +341,22 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 const $=(id)=>document.getElementById(id);
 const esc=(s)=>String(s).replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const svg=(d,n)=>`<svg class="i" width="${n}" height="${n}" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const LOG_ICON="M7 3h8l4 4v14H5V3h2Zm7 0v5h5M8 12h8m-8 4h6",CHEVRON="m6 9 6 6 6-6";
+const CHEVRON="m6 9 6 6 6-6",ARROW="M4 12h15m-6-6 6 6-6 6";
 const EYE="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z",HIDE="m3 3 18 18M10 6.2c.6-.1 1.3-.2 2-.2 6.4 0 10 6 10 6s-1.1 1.8-3.1 3.4M6.2 7.7C3.5 9.5 2 12 2 12s3.6 6 10 6c1.4 0 2.7-.3 3.8-.7";
 const PROMPT="~ # ";
+const presets=[
+  {title:"Send to httpbin.org",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'},
+  {title:"Try the same key on postman-echo.com",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://postman-echo.com/headers'},
+  {title:"Send from Python · urllib",cmd:`python3 -c "import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())"`},
+  {title:"Open the Python shell · >>>",cmd:"python"},
+];
 const outcomes={sent:{name:"Sent",description:"Key swapped and sent"},plain:{name:"Sent",description:"Sent without a key swap"},blocked:{name:"Blocked",description:"Blocked at the gateway"},failed:{name:"Not delivered",description:"Connection failed"}};
 const statusText={off:"Powered off",boot:"Starting",shell:"Ready",busy:"Running",python:"Python shell",exit:"Exited",failed:"Startup failed"};
+const wide=matchMedia("(min-width: 64rem)");
 
 // What the page shows follows one state. phase is the runtime's; typed is the line the user has
 // typed and not yet sent (the terminal edits only by Backspace); running is a line sent and no prompt back yet.
-const st={phase:"off",typed:"",running:false,pulse:0,last:null,entries:[],active:"",exitCode:0,progress:null,tail:""};
+const st={phase:"off",typed:"",running:false,pulse:0,last:null,entries:[],active:"",progress:null,tail:"",view:"terminal",seen:0,menu:false};
 const key=$("key");
 key.value="demo_"+crypto.randomUUID().replaceAll("-","").slice(0,18);
 let linux=null,current=null,seq=0;
@@ -351,28 +377,49 @@ function render(){
   $("standby").hidden=p!=="off";
   $("xt").style.visibility=p==="off"||p==="boot"||p==="failed"?"hidden":"visible";
   const usable=p==="shell"&&!st.typed&&!st.running;
-  $("presets").disabled=!usable;
-  $("hint").textContent=p==="boot"?"Waiting for startup":p==="busy"?"Running…":p==="python"?"Use exit() to return to the shell":p==="exit"?"Restart to use presets":p==="failed"?"Restart to try again":!powered?"Power on to use presets":st.typed?"Enter to run · Backspace to edit":"Choose a preset, or type a command";
-  const pipe=$("pipe"),pulse=st.pulse>0,last=st.last,sent=!pulse&&(last?.result==="sent"||last?.result==="plain");
-  pipe.className="pipe"+(connected?" on":"")+(sent?" ok":"")+(pulse?" pulse":"");
-  const ptext=!connected?"Disconnected":pulse?"Checking request":last?outcomes[last.result].description:"Connected";
-  $("tube").setAttribute("aria-label",ptext);
-  const ps=$("pstate");ps.textContent=ptext;
-  ps.className="pstate "+(!connected?"":pulse?"":last?"r-"+last.result:"r-sent");
-  ps.style.color=!connected?"#c6bdd8":pulse?"#e1c7ff":last?"":"#a8ead4";
+  if(!usable&&st.menu)closeMenu(false);
+  $("trigger").disabled=!usable;
+  const hint=$("hint");
+  hint.textContent=p==="boot"?"Waiting for startup":p==="busy"?"Running…":p==="python"?"Use exit() to return to the shell":p==="exit"?"Restart to use presets":p==="failed"?"Restart to try again":!powered?"Power on to use presets":st.typed?"Enter to run · Backspace to edit":"Choose a preset, or type a command";
+  hint.classList.toggle("idle-hint",usable);
+  const pulse=st.pulse>0,result=connected&&!pulse?st.last?.result:undefined;
+  $("pipe").className="pipe"+(connected?" on":"")+(pulse?" pulse":"")+(result?" r-"+result:"")+(result==="sent"?" ok":"");
+  $("pstate").textContent=!connected?"Disconnected":pulse?"Checking request":st.last?outcomes[st.last.result].description:"Connected";
   $("later").hidden=key.value===st.active;
   $("count").textContent=st.entries.length;$("clear").disabled=!st.entries.length;
+  if(!st.entries.length)renderIdle(connected,pulse);
+  // The tab bar: one panel at a time below 64rem, and a count of results not seen yet.
+  for(const t of document.querySelectorAll(".tab")){const on=t.dataset.view===st.view;t.setAttribute("aria-selected",String(on));t.tabIndex=on?0:-1}
+  const compact=!wide.matches;
+  for(const panel of document.querySelectorAll("[data-panel]")){
+    panel.classList.toggle("shown",panel.dataset.panel===st.view);
+    if(compact){panel.setAttribute("role","tabpanel");panel.setAttribute("aria-labelledby","tab-"+panel.dataset.panel);panel.tabIndex=0}
+    else{panel.removeAttribute("role");panel.removeAttribute("aria-labelledby");panel.removeAttribute("tabindex")}
+  }
+  const unread=st.view==="terminal"?st.entries.filter((e)=>e.id>st.seen).length:0;
+  $("unread").hidden=!unread;$("unread").textContent=unread>9?"9+":unread;
+  $("unreadText").textContent=unread?`, ${unread} new ${unread===1?"result":"results"}`:"";
+  $("unreadStatus").textContent=compact&&unread?`${unread} new ${unread===1?"result":"results"} in Network Gateway.`:"";
 }
 function setPhase(p){st.phase=p;render()}
 
 function packet(back){
   const t=$("tube");t.querySelectorAll(".pkt").forEach((e)=>e.remove());
-  const b=document.createElement("span");b.className="pkt "+(back?"back":"go");b.setAttribute("aria-hidden","true");t.appendChild(b);
+  const b=document.createElement("span");b.className="pkt "+(back?"back":"go");b.innerHTML="<i></i>";t.appendChild(b);
   b.addEventListener("animationend",()=>b.remove());
+}
+let idleShown="";
+function renderIdle(connected,pulse){
+  const mode=pulse?"pulse":connected?"on":"off";
+  if(idleShown===mode&&$("log").firstElementChild?.classList.contains("idle"))return;
+  idleShown=mode;
+  const line=pulse?"#d7b6ff":connected?"#9a87b6":"#5f586c",ring=connected?"#a79ab9":"#6f687c";
+  const [head,sub]=pulse?["Inspecting request…","Checking the destination."]:connected?["No requests yet","Run a command to see its route here."]:["Runtime disconnected","Power on the runtime to send a request."];
+  $("log").innerHTML=`<div class="idle"><svg aria-hidden="true" viewBox="0 0 216 54" fill="none"><path d="M1 13V1h12m190 0h12v12M1 41v12h12m190 0h12V41M108 2v50M8 27h200" stroke="#635575" stroke-dasharray="2 4"/><path d="M10 27h51l12-7 12 14 13-25 13 36 12-18h83" stroke="${line}" stroke-width="1.5" stroke-linejoin="round"/><circle cx="61" cy="27" r="2.3" fill="#171522" stroke="${ring}"/><circle cx="206" cy="27" r="2.3" fill="${pulse?"#e2c6ff":"#171522"}" stroke="${ring}"/></svg><b>${head}</b><small>${sub}</small></div>`;
 }
 function renderLog(){
   const log=$("log");
-  if(!st.entries.length){log.innerHTML=`<div class="empty"><span>${svg(LOG_ICON,17)}</span><div><b>No requests yet</b><small>Choose a preset and run it in the terminal.</small></div></div>`;return}
+  if(!st.entries.length){idleShown="";render();return}
   log.innerHTML=st.entries.map((e)=>`<div class="entry"><div class="eh"><strong class="r-${e.result}">${outcomes[e.result].name}</strong><time class="mono">${esc(e.time)}</time></div><p class="why">${esc(e.reason)}</p><p class="url">${esc(e.url)}</p>${e.sent?`<details><summary>${svg(CHEVRON,14)}Outgoing headers</summary><pre>${esc(e.sent)}</pre></details>`:""}</div>`).join("");
   log.scrollTop=0;
 }
@@ -385,15 +432,13 @@ function record(m){
   if(result==="blocked")packet(true);
 }
 
-const layersOnce={};
 async function layers(onBytes){
-  const got=await Promise.all([0,1,2,3].map(async(n)=>{
+  return Promise.all([0,1,2,3].map(async(n)=>{
     const r=await fetch(`layer${n}.tar.gz`);if(!r.ok)throw new Error("the image's files could not be fetched");
-    const size=Number(r.headers.get("content-length"))||0;onBytes(0,size);
+    onBytes(0,Number(r.headers.get("content-length"))||0);
     const counted=r.body.pipeThrough(new TransformStream({transform(chunk,c){onBytes(chunk.byteLength,0);c.enqueue(chunk)}}));
     return {name:`layer${n}.tar`,data:new Uint8Array(await new Response(counted.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer())};
   }));
-  return got;
 }
 const xterm=()=>new Promise((ok,no)=>{if(window.Terminal)return ok();const s=document.createElement("script");s.src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js";s.onload=()=>{const f=document.createElement("script");f.src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.min.js";f.onload=ok;f.onerror=no;document.head.appendChild(f)};s.onerror=no;document.head.appendChild(s)});
 const linuxLine="nautra run --linux --secret API_TOKEN@httpbin.org --allow-net postman-echo.com linux";
@@ -411,7 +456,7 @@ function powerOff(){stop();setPhase("off")}
 async function boot(){
   stop();
   const me={};current=me;
-  st.entries=[];renderLog();
+  st.entries=[];st.seen=0;renderLog();
   st.progress=null;setPhase("boot");
   const value=key.value;st.active=value;
   if(/[\r\n]/.test(value)||value.length>256||!value){$("failed").textContent="Startup failed: Use a single-line demo key of up to 256 characters.";setPhase("failed");return}
@@ -448,10 +493,10 @@ async function boot(){
       connect:(conn)=>{if(current!==me)return proxy(conn);st.pulse++;st.last=null;render();packet(false);return proxy(conn).finally(()=>{if(current===me){st.pulse=Math.max(0,st.pulse-1);render()}})},
       write:(t)=>{term.write(t);if(current===me)heard(t)}});
     if(current!==me){vm.stop();term.dispose();return}
-    vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235mShell exited (code ${code}). Press the power button to start a new session.\x1b[0m\r\n`);st.exitCode=code;st.running=false;st.typed="";setPhase("exit")});
+    vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235mShell exited (code ${code}). Press the power button to start a new session.\x1b[0m\r\n`);st.running=false;st.typed="";setPhase("exit")});
     if(st.phase==="boot")setPhase("busy");
     term.open(box);fit.fit();
-    const observer=new ResizeObserver(()=>fit.fit());observer.observe(box);
+    const observer=new ResizeObserver(()=>{if(box.clientWidth&&box.clientHeight)fit.fit()});observer.observe(box);
     linux={vm,term,observer};
     term.onData((d)=>{
       if(!(st.phase==="shell"||st.phase==="python"||st.phase==="busy"))return;
@@ -466,18 +511,47 @@ async function boot(){
   }catch(e){if(current!==me)return;stop();$("failed").textContent="Startup failed: "+(e?.message??e);setPhase("failed")}
 }
 
+// The preset menu: a button that opens a list above it; arrows, Home and End move, Escape and Tab close.
+const menu=$("menu");
+menu.innerHTML=presets.map((p,i)=>`<button type="button" role="menuitem" tabindex="-1" data-i="${i}"><span class="n" aria-hidden="true">0${i+1}</span><span class="t">${esc(p.title)}</span>${svg(ARROW,14)}</button>`).join("");
+const items=[...menu.querySelectorAll("button")];
+function openMenu(at){st.menu=true;$("menuBox").hidden=false;$("trigger").setAttribute("aria-expanded","true");$("trigger").setAttribute("aria-controls","menu");items[at]?.focus()}
+function closeMenu(focus){st.menu=false;$("menuBox").hidden=true;$("trigger").setAttribute("aria-expanded","false");$("trigger").removeAttribute("aria-controls");if(focus)$("trigger").focus({preventScroll:true})}
+$("trigger").addEventListener("click",()=>st.menu?closeMenu(false):openMenu(0));
+$("trigger").addEventListener("keydown",(e)=>{if(e.key==="ArrowDown"||e.key==="ArrowUp"){e.preventDefault();openMenu(e.key==="ArrowUp"?items.length-1:0)}});
+menu.addEventListener("keydown",(e)=>{
+  const at=items.indexOf(document.activeElement),last=items.length-1;
+  if(e.key==="Escape"||e.key==="Tab"){if(e.key==="Escape")e.preventDefault();closeMenu(true);return}
+  const next=e.key==="Home"?0:e.key==="End"?last:e.key==="ArrowDown"?(at+1)%items.length:e.key==="ArrowUp"?(at<=0?last:at-1):-1;
+  if(next<0)return;e.preventDefault();items[next].focus();
+});
+menu.addEventListener("click",(e)=>{const b=e.target.closest("button[data-i]");if(!b)return;closeMenu(false);loadPreset(presets[Number(b.dataset.i)].cmd)});
+document.addEventListener("pointerdown",(e)=>{if(st.menu&&!$("presets").contains(e.target))closeMenu(false)},true);
+$("presets").addEventListener("focusout",(e)=>{if(st.menu&&!$("presets").contains(e.relatedTarget))closeMenu(false)});
+function loadPreset(cmd){
+  if(!linux||st.phase!=="shell"||st.typed||st.running)return;
+  st.typed=cmd;linux.vm.write(cmd);render();linux.term.focus();
+}
+
+// The tab bar: switching marks every result so far as seen.
+function switchView(next){if(next===st.view)return;if(st.entries.length)st.seen=st.entries[0].id;st.view=next;render();if(next==="terminal")linux?.term.focus()}
+for(const t of document.querySelectorAll(".tab")){
+  t.addEventListener("click",()=>switchView(t.dataset.view));
+  t.addEventListener("keydown",(e)=>{
+    const views=["terminal","gateway"],i=views.indexOf(t.dataset.view);
+    const next=e.key==="Home"?0:e.key==="End"?1:e.key==="ArrowLeft"||e.key==="ArrowRight"?1-i:-1;
+    if(next<0)return;e.preventDefault();switchView(views[next]);$("tab-"+views[next]).focus({preventScroll:true});
+  });
+}
+wide.addEventListener("change",render);
+
 $("powerBtn").addEventListener("click",()=>{const p=st.phase;if(p==="shell"||p==="busy"||p==="python"||p==="boot")powerOff();else boot()});
 $("powerOn").addEventListener("click",boot);
 $("restart").addEventListener("click",boot);
-$("presets").addEventListener("change",(e)=>{
-  const cmd=e.target.value;e.target.value="";
-  if(!cmd||!linux||st.phase!=="shell"||st.typed||st.running)return;
-  st.typed=cmd;linux.vm.write(cmd);render();linux.term.focus();
-});
 $("eye").addEventListener("click",()=>{const show=key.type==="password";key.type=show?"text":"password";$("eye").setAttribute("aria-pressed",String(show));$("eye").setAttribute("aria-label",show?"Hide key":"Show key");$("eyePath").setAttribute("d",show?HIDE:EYE)});
 key.addEventListener("input",render);
 $("clear").addEventListener("click",()=>{st.entries=[];st.last=null;renderLog();render()});
-renderLog();render();boot();
+render();boot();
 }</script>
 </body>
 </html>
