@@ -569,7 +569,9 @@ the directory it was made in. It holds what the workload received, so it is as
 private as the run was; it never holds a secret, because request headers are
 not recorded. Under `--record`, a streamed response reaches the workload all
 at once. The clock and random numbers are not recorded, so a workload whose
-requests depend on them will leave its record.
+requests depend on them will leave its record. A run of a
+Linux image is recorded whole, those included, and replayed without sending or
+writing anything ([how](docs/manuals/record-replay.md#a-linux-image)).
 
 ## Background runs
 

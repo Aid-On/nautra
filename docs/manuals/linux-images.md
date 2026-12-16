@@ -187,7 +187,9 @@ hour.
 - x86-64 images, systemd, and anything that mounts, loads a module or makes a
   namespace.
 - A Java virtual machine has not been made to work.
-- `--record` and `--fuel` are refused.
+- `--fuel` is refused, and so is `--record` with `--warm`, with a published
+  port or with tools. [Any other run](record-replay.md#a-linux-image) can be
+  recorded and replayed.
 - `nautra inspect` cannot say what a Linux image may reach. The grants are
   the only bound.
 

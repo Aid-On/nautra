@@ -44,7 +44,7 @@ with nothing, and each grant opens one thing:
                                  HTTP service, the port it binds for one that listens itself
       --linux                    IMAGE is a Linux image (linux/arm64), run on nautra's
                                  kernel in Wasm under the same grants; slower, and
-                                 without --record and --fuel
+                                 without --fuel
   -i, --interactive              this terminal's stdin
   -m, --memory SIZE              a memory ceiling (64m, 1g)
       --timeout DURATION         a deadline (500ms, 30s, 2m)
@@ -66,7 +66,8 @@ About the run itself:
                                  when an image that names a registry is fetched
                                  (missing: when it is not stored, as without this)
   -q, --quiet                    do not say that an image is being pulled
-      --record FILE              also write the run's exchanges to FILE
+      --record FILE              also write the run's exchanges to FILE; with --linux,
+                                 everything the program is told
       --resume FILE              continue a recorded run that stopped
 
 The line is Docker's, where Docker has the word. One-letter options go

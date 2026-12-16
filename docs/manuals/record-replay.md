@@ -56,6 +56,37 @@ record is in:
 | `stopped after N exchange(s)` | it can be resumed |
 | `stopped with an exchange in flight` | it cannot be resumed past that point |
 
+## A Linux image
+
+A run of a Linux image (`--linux`) is recorded whole: every answer of the
+clock, every random number, what came from the network, standard input,
+signals and shared directories, and where its threads took turns.
+
+```text
+$ nautra run --linux --record run.record docker.io/library/python:3.13-alpine \
+    python3 -c 'import time; print(time.time(), {"a", "b", "c"})'
+1797400000.5194323 {'b', 'c', 'a'}
+
+$ nautra replay run.record
+1797400000.5194323 {'b', 'c', 'a'}
+nautra: the run matches its record: nothing sent, nothing written
+```
+
+The replay makes the same system calls in the same order, and checks its
+output, its exit code, and what it would have sent or written against the
+record. It connects nowhere, and leaves a shared directory as it is.
+
+- The record is refused before the program starts if it was changed or cut
+  short, if the run was stopped, or if nautra's kernel, the kind of processor
+  (arm64, x86-64), the image or the line is another. That shows damage, not who
+  made the record: whoever changes one can also make it whole again.
+- It holds the files of each shared directory, as they were when the run
+  started, and everything the program read from the network. A secret's value is
+  not in it.
+- Recording takes about 1% more time. A replay takes two to three times as long
+  as the run.
+- It cannot be resumed, and `--warm`, `-p` and tools cannot be recorded.
+
 ## What a record is tied to
 
 - **The exact binary.** The record holds the binary's digest, and is not
@@ -73,7 +104,7 @@ as private as the run was.
 It never holds a secret. Request headers are not recorded, and a secret is
 only ever on a header.
 
-The clock and random numbers are not recorded. A workload whose requests
+For a Wasm workload, the clock and random numbers are not recorded. One whose requests
 depend on them will leave its record on replay.
 
 Under `--record`, a streamed response reaches the workload all at once.

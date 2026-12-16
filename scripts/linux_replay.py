@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""A Linux run recorded and replayed (ADR-0015).
+"""A Linux run recorded and replayed with --record and replay (ADR-0015).
 
     python3 scripts/linux_replay.py target/nautra [--runs N]
 
 Needs openssl and mirror.gcr.io, for python:3.13-alpine."""
-import ast, hashlib, http.server, os, pathlib, secrets, shutil, signal, ssl, subprocess, sys, tempfile, threading, time
+import ast, hashlib, http.server, json, os, pathlib, secrets, shutil, signal, ssl, subprocess, sys, tempfile, threading, time
 
 nautra = pathlib.Path(sys.argv[1]).resolve()
 runs = int(sys.argv[sys.argv.index("--runs") + 1]) if "--runs" in sys.argv else 1
@@ -44,10 +44,18 @@ def line(code, *options):
     return [str(nautra), "run", "--linux", "-q", *options, IMAGE, "python3", "-c", code]
 
 
-def run(code, *options, way="later run", **env):
+def run(code, *options, way="later run", record=None, replay=None, **env):
     if way == "first run":
         forget()
-    return subprocess.run(line(code, *options), env={**os.environ, "NAUTRA_HOME": str(home), **WAYS[way], **env}, capture_output=True, timeout=900, stdin=subprocess.DEVNULL)
+    words = [str(nautra), "replay", str(replay)] if replay else line(code, *(["--record", str(record)] if record else []), *options)
+    return subprocess.run(words, env={**os.environ, "NAUTRA_HOME": str(home), **WAYS[way], **env}, capture_output=True, timeout=900, stdin=subprocess.DEVNULL)
+
+
+MATCHES = b"nautra: the run matches its record: nothing sent, nothing written\n"
+
+
+def matched(done):
+    return done.returncode, done.stdout, done.stderr.replace(MATCHES, b"") if done.stderr.endswith(MATCHES) else b"it does not say that it matches: " + done.stderr
 
 
 def seen(done):
@@ -104,21 +112,21 @@ for name, code in {"set order": ORDER, "three threads": THREADS}.items():
     for way in WAYS:
         for k in range(runs):
             tape = work / f"{name}-{way}-{k}".replace(" ", "-")
-            first = run(code, way=way, NAUTRA_KERNEL_RECORD=str(tape), **TRACED)
+            first = run(code, way=way, record=tape, **TRACED)
             outputs.add(first.stdout)
             tapes[name] = tape
             for again in WAYS:
-                second = run(code, way=again, NAUTRA_KERNEL_REPLAY=str(tape), **TRACED)
-                expect(f"{name}, recorded by {way}, replayed by {again}: every call, the output and the exit code", seen(first) == seen(second) and first.returncode == (7 if code is ORDER else 0), (first.returncode, second.returncode, second.stderr))
+                second = run(code, way=again, replay=tape, **TRACED)
+                expect(f"{name}, recorded by {way}, replayed by {again}: every call, the output and the exit code", seen(first) == matched(second) and first.returncode == (7 if code is ORDER else 0), (first.returncode, second.returncode, second.stderr))
     expect(f"{name}: the recordings differ from one another", len(outputs) > 1, len(outputs))
 
 tape = tapes["set order"]
 good = tape.read_bytes()
 expect("a record is readable by its owner alone", tape.stat().st_mode & 0o777 == 0o600, oct(tape.stat().st_mode))
-again = run(ORDER, NAUTRA_KERNEL_RECORD=str(tape))
+again = run(ORDER, record=tape)
 expect("a record is never written over", again.returncode == 125 and tape.read_bytes() == good, seen(again))
-quiet = run(ORDER, NAUTRA_KERNEL_REPLAY=str(tape))
-expect("a traced record replays untraced", quiet.returncode == 7 and quiet.stderr.startswith(b"{") and quiet.stderr.count(b"\n") == 1, seen(quiet))
+quiet = run(ORDER, replay=tape)
+expect("a traced record replays untraced", quiet.returncode == 7 and quiet.stderr.startswith(b"{") and quiet.stderr.count(b"\n") == 2, seen(quiet))
 
 hurt = work / "hurt"
 for name, data in {
@@ -130,7 +138,7 @@ for name, data in {
     "nothing in it": b"",
 }.items():
     hurt.write_bytes(data)
-    done = run(ORDER, NAUTRA_KERNEL_REPLAY=str(hurt))
+    done = run(ORDER, replay=hurt)
     expect(f"a record with {name} is refused before the program starts", done.returncode == 125 and done.stdout == b"" and done.stderr.count(b"\n") == 1, seen(done))
 
 
@@ -146,8 +154,12 @@ def number(data, at):
             return at, (value >> 1) ^ -(value & 1)
 
 
+def resealed(data):
+    return data + hashlib.sha256(data).digest()
+
+
 def without_a_slice(data):
-    at = data.index(b"\n", data.index(b"\n") + 1) + 1
+    at = data.index(b"\n") + 1
     while data[at] != 3:
         if data[at] == 1:
             at, _ = number(data, at + 2)
@@ -165,26 +177,45 @@ def without_a_slice(data):
 
 body = good[:-32]
 for name, data in {"a slice end": without_a_slice(body), "the output's digest": body[:-96] + bytes([body[-96] ^ 1]) + body[-95:]}.items():
-    hurt.write_bytes(data + hashlib.sha256(data).digest())
-    done = run(ORDER, NAUTRA_KERNEL_REPLAY=str(hurt))
+    hurt.write_bytes(resealed(data))
+    done = run(ORDER, replay=hurt)
     expect(f"a record made again without {name} ends with exit code 3", done.returncode == 3 and b"the run left its record" in done.stderr and b"backtrace" not in done.stderr, seen(done))
 
-for name, done in {
-    "command": run("print(1)", NAUTRA_KERNEL_REPLAY=str(tape)),
-    "environment": run(ORDER, "-e", "A=1", NAUTRA_KERNEL_REPLAY=str(tape)),
-    "memory": run(ORDER, "--memory", "512m", NAUTRA_KERNEL_REPLAY=str(tape)),
+head, rest = body.split(b"\n", 1)
+header = json.loads(head)
+at = header["run"].index(IMAGE)
+for name, changed in {
+    "command": {"run": header["run"][:-1] + ["print(1)"]},
+    "environment": {"run": ["-e", "A=1"] + header["run"]},
+    "memory": {"run": ["-m", "512m"] + header["run"]},
+    "image": {"run": header["run"][:at] + ["mirror.gcr.io/library/python:3.12-alpine"] + header["run"][at + 1 :]},
+    "kernel": {"kernel": "0" * 64},
+    "kind of processor": {"processor": "another"},
+    "format": {"record": 3},
 }.items():
-    expect(f"a record is refused with another {name}", done.returncode == 125 and b"another image, command or settings" in done.stderr, seen(done))
+    hurt.write_bytes(resealed(json.dumps({**header, **changed}).encode() + b"\n" + rest))
+    done = run(ORDER, replay=hurt)
+    expect(f"a record is refused with another {name}", done.returncode == 125 and done.stdout == b"" and (b"it was made with another" in done.stderr or name == "format"), seen(done))
+
+told = subprocess.run([str(nautra), "inspect", str(tape)], capture_output=True, text=True).stdout
+expect("inspect says what a record is", "finished, exit code 7" in told and header["kernel"] in told and IMAGE in told, told)
+hurt.write_bytes(good[:-1])
+told = subprocess.run([str(nautra), "inspect", str(hurt)], capture_output=True, text=True).stdout
+expect("inspect says that a record is not whole", "not whole" in told, told)
+done = subprocess.run([str(nautra), "run", "--resume", str(tape)], capture_output=True, text=True, env={**os.environ, "NAUTRA_HOME": str(home)})
+expect("a Linux run is not resumed", done.returncode == 125 and "cannot be resumed yet" in done.stderr, (done.returncode, done.stderr))
+warm = run(ORDER, "--warm", record=work / "warm")
+expect("a run with --warm is not recorded", warm.returncode == 125 and b"--warm" in warm.stderr and not (work / "warm").exists(), seen(warm))
 
 for name, options in {"a published port": ["-p", "127.0.0.1:18080:80"]}.items():
     none = work / "none"
-    done = run(ORDER, *options, NAUTRA_KERNEL_RECORD=str(none))
-    expect(f"a run with {name} is not recorded", done.returncode == 125 and b"cannot be recorded or replayed yet" in done.stderr and not none.exists(), seen(done))
+    done = run(ORDER, *options, record=none)
+    expect(f"a run with {name} is not recorded", done.returncode == 125 and b"a record cannot replay" in done.stderr and not none.exists(), seen(done))
 
 
 def recorded(name, code, *options, feed=None, env=None, before_replay=None):
     tape = work / f"tape-{name}".replace(" ", "-")
-    going = subprocess.Popen(line(code, *options), env={**os.environ, **TRACED, "NAUTRA_HOME": str(home), "NAUTRA_KERNEL_RECORD": str(tape), **(env or {})}, stdin=subprocess.PIPE if feed else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(work / "said", "wb"))
+    going = subprocess.Popen(line(code, "--record", str(tape), *options), env={**os.environ, **TRACED, "NAUTRA_HOME": str(home), **(env or {})}, stdin=subprocess.PIPE if feed else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=open(work / "said", "wb"))
     first = feed(going) if feed else b""
     out, _ = going.communicate(timeout=300)
     out, err = first + out, (work / "said").read_bytes()
@@ -192,8 +223,8 @@ def recorded(name, code, *options, feed=None, env=None, before_replay=None):
     if before_replay:
         before_replay()
     for way in WAYS:
-        again = run(code, *options, way=way, NAUTRA_KERNEL_REPLAY=str(tape), **TRACED, **(env or {}))
-        expect(f"{name}, replayed by {way}: every call, the output and the exit code", seen(again) == (going.returncode, out, err), (again.returncode, again.stdout, again.stderr))
+        again = run(code, *options, way=way, replay=tape, **TRACED, **(env or {}))
+        expect(f"{name}, replayed by {way}: every call, the output and the exit code", matched(again) == (going.returncode, out, err), (again.returncode, again.stdout, again.stderr))
     return out, tape
 
 
@@ -297,20 +328,28 @@ def gone():
 out, tape = recorded("a network", FETCH, *GRANTS, env=net, before_replay=gone)
 expect("a network: the replay sent nothing", len(asked) == 3, asked)
 expect("a network: the record and the output do not hold the key", real.encode() not in tape.read_bytes() and real.encode() not in out and out.count(b"50") >= 3, out)
-other = run(FETCH, *GRANTS, NAUTRA_KERNEL_REPLAY=str(tape), **{**net, "API_KEY": "another"})
-expect("a network: the key's value is not needed to replay", other.returncode == 0 and other.stdout == out, seen(other))
+other = run(FETCH, replay=tape, **{k: v for k, v in net.items() if k != "API_KEY"})
+expect("a network: no key is needed to replay", matched(other)[:2] == (0, out), seen(other))
+
+audit = work / "refused.jsonl"
+REFUSED = "import socket\ntry: socket.create_connection(('192.0.2.1', 9), 5)\nexcept OSError as error: print('refused', error.errno)"
+made = run(REFUSED, "--audit", str(audit), record=work / "refused")
+said = audit.read_text()
+again = run(REFUSED, replay=work / "refused")
+expect("a refused connection: it is in the audit when recorded", made.stdout.startswith(b"refused") and "192.0.2.1" in said, (seen(made), said))
+expect("a refused connection: the replay is refused the same and adds nothing to the audit", matched(again)[:2] == (0, made.stdout) and audit.read_text() == said, (seen(again), audit.read_text()))
 
 
 def stopped(name, *options, after=None):
     part = work / name
-    begun = subprocess.Popen(line("import time\nprint('up', flush=True)\ntime.sleep(60)", *options), env={**os.environ, "NAUTRA_HOME": str(home), "NAUTRA_KERNEL_RECORD": str(part)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    begun = subprocess.Popen(line("import time\nprint('up', flush=True)\ntime.sleep(60)", "--record", str(part), *options), env={**os.environ, "NAUTRA_HOME": str(home)}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL)
     begun.stdout.readline()
     if after:
         begun.send_signal(after)
     _, said = begun.communicate(timeout=120)
     if after != signal.SIGKILL:
         expect(f"a run stopped by {name} says its record is not whole", b"cannot be replayed" in said, said)
-    done = run("import time\nprint('up', flush=True)\ntime.sleep(60)", *options, NAUTRA_KERNEL_REPLAY=str(part))
+    done = run("import time\nprint('up', flush=True)\ntime.sleep(60)", *options, replay=part)
     expect(f"the record of a run stopped by {name} is refused", done.returncode == 125 and done.stdout == b"", seen(done))
 
 

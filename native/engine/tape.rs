@@ -35,7 +35,7 @@ const ASKED: [(&str, Option<(usize, Option<usize>)>); 14] = [
     ("input_ready", None),
     ("signalled", None),
 ];
-const MAGIC: &[u8] = b"nautra-linux-record-1\n";
+const FORMAT: i64 = 2;
 const SEAL: usize = 32;
 const ROOM: usize = 1 << 16;
 const CLOCKS: usize = 4;
@@ -157,26 +157,21 @@ fn header(request: &Value, kernel: &[u8]) -> Value {
 
 impl Tape {
     pub(super) fn of(request: &Value, kernel: &[u8], captured: bool) -> Result<Self, String> {
-        let named = |name: &str| std::env::var(name).ok().filter(|path| !path.is_empty());
-        let (record, replay) = (named("NAUTRA_KERNEL_RECORD"), named("NAUTRA_KERNEL_REPLAY"));
-        if record.is_none() && replay.is_none() {
-            return Ok(Tape::Off);
-        }
-        if record.is_some() && replay.is_some() {
-            return Err("NAUTRA_KERNEL_RECORD and NAUTRA_KERNEL_REPLAY cannot both be set".into());
-        }
+        let asked = &request["linux_record"];
+        let Some(path) = asked["path"].as_str().filter(|path| !path.is_empty()) else { return Ok(Tape::Off) };
         if let Some(what) = unrecordable(request, captured) {
             return Err(format!("{what} cannot be recorded or replayed yet"));
         }
-        let header = header(request, kernel);
-        if let Some(path) = replay {
-            let bytes = std::fs::read(&path).map_err(|error| format!("cannot read the record {path}: {error}"))?;
+        let mut header = header(request, kernel);
+        if asked["mode"] == json!("replay") {
+            let bytes = std::fs::read(path).map_err(|error| format!("cannot read the record {path}: {error}"))?;
             return Reader::of(&bytes, &header).map(Tape::Reading).map_err(|reason| format!("the record {path}: {reason}"));
         }
-        let path = record.unwrap_or_default();
-        let file = super::files::append(&path, true).map_err(|error| format!("cannot start the record {path}: {error}"))?;
-        let mut held = MAGIC.to_vec();
-        held.extend_from_slice(format!("{header}\n").as_bytes());
+        let file = super::files::append(path, true).map_err(|error| format!("cannot start the record {path}: {error}"))?;
+        header["record"] = json!(FORMAT);
+        header["run"] = asked["run"].clone();
+        header["cwd"] = asked["cwd"].clone();
+        let held = format!("{header}\n").into_bytes();
         Ok(Tape::Writing(Writer { file, held, last: [0; CLOCKS], failed: None, seal: Context::new(&SHA256), heard: Heard::new() }))
     }
 
@@ -296,7 +291,7 @@ impl Writer {
         if let (Some(exit), None) = (exit, &self.failed) {
             let end = std::mem::replace(&mut self.heard, Heard::new()).at(exit);
             self.held.push(END);
-            put(&mut self.held, end.exit);
+            self.held.extend_from_slice(&end.exit.to_le_bytes());
             self.held.extend_from_slice(&end.out);
             self.held.extend_from_slice(&end.err);
             self.held.extend_from_slice(&end.did);
@@ -315,18 +310,18 @@ impl Writer {
 
 impl Reader {
     fn of(bytes: &[u8], now: &Value) -> Result<Self, String> {
-        if !bytes.starts_with(MAGIC) {
-            return Err("this is not a record of a Linux run".into());
-        }
         let cut = || "it is not whole: the run did not end, or the file was changed".to_string();
         let (body, seal) = bytes.len().checked_sub(SEAL).and_then(|at| bytes.split_at_checked(at)).ok_or_else(cut)?;
         if digest(&SHA256, body).as_ref() != seal {
             return Err(cut());
         }
-        let mut rest = body.strip_prefix(MAGIC).ok_or_else(cut)?;
+        let mut rest = body;
         let line = rest.iter().position(|&byte| byte == b'\n').ok_or_else(cut)?;
         let then: Value = serde_json::from_slice(&rest[..line]).map_err(|_| cut())?;
         rest = &rest[line + 1..];
+        if then["record"] != json!(FORMAT) {
+            return Err("it is not a record of a Linux run".into());
+        }
         for (name, what) in [("kernel", "nautra's kernel"), ("processor", "kind of processor"), ("start", "image, command or settings")] {
             if then[name] != now[name] {
                 return Err(format!("it was made with another {what}"));
@@ -366,7 +361,9 @@ impl Reader {
                     rest = &rest[len..];
                 }
                 END => {
-                    let exit = take(&mut rest).ok_or_else(cut)?;
+                    let (exit, after) = rest.split_first_chunk::<8>().ok_or_else(cut)?;
+                    let exit = i64::from_le_bytes(*exit);
+                    rest = after;
                     let sums: [u8; 96] = rest.try_into().map_err(|_| cut())?;
                     let (mut out, mut err, mut did) = ([0; 32], [0; 32], [0; 32]);
                     out.copy_from_slice(&sums[..32]);
