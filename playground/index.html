@@ -149,6 +149,11 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .menu button.attack .n{border-color:#8a4b5c;color:#ffb3c0}
 .menu svg{color:#d4b6f6}
 .hint{font-size:14px;color:#c7b2d6}
+.enter{display:none;flex-shrink:0;margin-left:auto;width:64px;height:64px;place-items:center;border-radius:50%;border:1px solid #6c5a88;background:linear-gradient(to bottom,#51406c,#332747);color:#f1e6ff;box-shadow:inset 0 1px 0 #e6ceff4d,0 5px 0 #17111f,0 8px 14px #07060d99;touch-action:manipulation;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.enter.ready{border-color:#e2c8ff;background:linear-gradient(to bottom,#c99bff,#8a55e0);color:#1c1028;box-shadow:inset 0 1px 0 #ffffff8c,0 5px 0 #452a75,0 0 18px #b77dff73}
+.enter:enabled:active{transform:translateY(4px);box-shadow:inset 0 1px 0 #e6ceff4d,0 1px 0 #17111f}
+.enter:disabled{cursor:not-allowed;opacity:.45}
+@media(max-width:1023.98px),(pointer:coarse){.enter{display:grid}.hint{order:1;flex-basis:100%}}
 
 /* trust boundary */
 .pipe{display:none;position:relative;isolation:isolate;min-width:0;flex-direction:column;align-items:center;justify-content:center;align-self:stretch}
@@ -343,6 +348,7 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
             <div class="menu" id="menuBox" hidden><span class="tip" aria-hidden="true"></span><div role="menu" id="menu" aria-labelledby="trigger"></div></div>
           </div>
           <p class="hint" id="hint" aria-live="polite">Power on to use presets</p>
+          <button class="enter" id="enter" type="button" aria-label="Enter" title="Enter" disabled><svg class="i" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6a3 3 0 0 1-3 3H5m5-5-5 5 5 5"/></svg></button>
         </div>
       </article>
       <div class="pipe" id="pipe" role="group" data-t-aria="boundary" aria-label="Trust boundary">
@@ -451,6 +457,7 @@ const presets=[
   {title:"p8",cmd:`python3 -c "import socket, os; s = socket.create_connection(('1.1.1.1', 443), timeout=5); s.send(os.environ['API_TOKEN'].encode())"`,attack:true},
 ];
 const wide=matchMedia("(min-width: 64rem)");
+const byTouch=matchMedia("(max-width: 1023.98px), (pointer: coarse)");
 
 // What the page shows follows one state. phase is the runtime's; typed is the line the user has
 // typed and not yet sent (the terminal edits only by Backspace); running is a line sent and no prompt back yet.
@@ -474,12 +481,13 @@ function render(){
   $("failed").hidden=p!=="failed";
   $("standby").hidden=p!=="off";
   $("xt").style.visibility=p==="off"||p==="boot"||p==="failed"?"hidden":"visible";
-  const usable=p==="shell"&&!st.typed&&!st.running;
+  const usable=p==="shell"&&!st.running;
   if(!usable&&st.menu)closeMenu(false);
   $("trigger").disabled=!usable;
+  $("enter").disabled=!connected;$("enter").classList.toggle("ready",connected&&!!st.typed);
   const hint=$("hint");
   hint.textContent=T(p==="boot"?"h_boot":p==="busy"?"h_busy":p==="python"?"h_python":p==="exit"?"h_exit":p==="failed"?"h_failed":!powered?"h_off":st.typed?"h_typed":"h_idle");
-  hint.classList.toggle("idle-hint",usable);
+  hint.classList.toggle("idle-hint",usable&&!st.typed);
   const pulse=st.pulse>0,result=connected&&!pulse?st.last?.result:undefined;
   $("pipe").className="pipe"+(connected?" on":"")+(pulse?" pulse":"")+(result?" r-"+result:"")+(result==="sent"?" ok":"");
   $("pstate").textContent=T(!connected?"disconnected":pulse?"checking":st.last?"o_"+st.last.result+"_d":"connected");
@@ -602,12 +610,13 @@ async function boot(){
     vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235m${T("exited",{code})}\x1b[0m\r\n`);st.running=false;st.typed="";setPhase("exit")});
     if(st.phase==="boot")setPhase("busy");
     term.open(box);fit.fit();
+    // Backspace goes back over the end of a line that wrapped.
+    term.write("\x1b[?45h");
     // xterm asks for no capitals and no correction, which not every phone keyboard heeds. The
     // e-mail keyboard is one for Latin letters that starts with a small one, and it has a space key.
     term.textarea?.setAttribute("inputmode","email");
     const observer=new ResizeObserver(()=>{if(box.clientWidth&&box.clientHeight)fit.fit()});observer.observe(box);
-    linux={vm,term,observer};
-    term.onData((d)=>{
+    const send=(d)=>{
       if(!(st.phase==="shell"||st.phase==="python"||st.phase==="busy"))return;
       for(const ch of d){
         if(ch==="\r"||ch==="\n"){st.typed="";st.running=true}
@@ -615,7 +624,9 @@ async function boot(){
         else if(ch>=" ")st.typed+=ch;
       }
       vm.write(d);render();
-    });
+    };
+    linux={vm,term,observer,send};
+    term.onData(send);
     term.focus();
   }catch(e){if(current!==me)return;stop();$("failed").textContent=T("failedAs",{why:e?.message??e});setPhase("failed")}
 }
@@ -648,9 +659,16 @@ addEventListener("resize",()=>{if(st.menu)placeMenu()});
 addEventListener("scroll",()=>{if(st.menu)placeMenu()},true);
 document.addEventListener("pointerdown",(e)=>{if(st.menu&&!$("presets").contains(e.target))closeMenu(false)},true);
 $("presets").addEventListener("focusout",(e)=>{if(st.menu&&!$("presets").contains(e.relatedTarget))closeMenu(false)});
+// The Enter button; the keyboard, when it is up, stays up.
+$("enter").addEventListener("pointerdown",(e)=>e.preventDefault());
+$("enter").addEventListener("mousedown",(e)=>e.preventDefault());
+$("enter").addEventListener("click",()=>linux?.send("\r"));
 function loadPreset(cmd){
-  if(!linux||st.phase!=="shell"||st.typed||st.running)return;
-  st.typed=cmd;linux.vm.write(cmd);render();linux.term.focus();
+  if(!linux||st.phase!=="shell"||st.running)return;
+  // A line not yet sent gives way to the preset.
+  linux.vm.write("\x7f".repeat([...st.typed].length)+cmd);st.typed=cmd;render();
+  // Where the Enter button shows, a preset runs without calling up the phone's keyboard.
+  if(byTouch.matches)$("enter").focus({preventScroll:true});else linux.term.focus();
 }
 
 // The tab bar: switching marks every result so far as seen.
