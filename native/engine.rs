@@ -462,6 +462,9 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     }
     let deadline = Deadline::arm(limits.timeout_ms);
     let kept = request["compiled"].as_str().filter(|dir| !dir.is_empty()).map(std::path::Path::new);
+    if request["bundle_in_place"] == json!(true) {
+        translated::BUNDLE_IN_PLACE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
