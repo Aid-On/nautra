@@ -12,6 +12,7 @@ import self.pool
 import self.procfs
 import self.socks
 import self.state
+import self.tape
 import self.user
 import self.vfs
 import datetime
@@ -27,6 +28,8 @@ let START = 67108864
 var MEMORY: Map[Int, Bytes] = map.new()
 
 fn slice() -> Int = 200000
+
+fn unending() -> Int = int.bshl(1, 40)
 
 effect fn say(text: String) -> Unit = match io.stderr() {
   ok(h) => io.write(h, bytes.from_string("nautra: ${text}\n")) ?? (),
@@ -781,6 +784,9 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var left = slice()
   var result: Option[Int] = none
   var turns = 0
+  var bursts = 0
+  var goal = tape.slice_next()
+  let replaying = goal >= 0
   let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
   state.silence(keep_to != "")
   let counting = env.get("NAUTRA_KERNEL_STATS") != none
@@ -860,12 +866,21 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
         let code = state.take_code(held)
         let before = code.ran + code.stepped
         let begin = datetime.monotonic_ns()
-        let after = jit.burst(m, regs, left, code)
-        left = left - (after.ran + after.stepped - before) - 1
+        let last = replaying and bursts == int.bshr(goal, 24)
+        let budget = if not replaying then left else if last then int.band(goal, 16777215) else unending()
+        let after = jit.burst(m, regs, budget, last, code)
+        let used = after.ran + after.stepped - before
+        left = left - used - 1
         state.put_code(held, after)
         clock()!
         state.put_proc({ ...state.us(), spent: state.us().spent + state.mono() - begin })
         let why = cpu.stop(regs)
+        if why == cpu.slice_over() or last then {
+          let _ = tape.slice_ended(if why == cpu.slice_over() then bursts else -1 - bursts, used)
+          bursts = 0
+          goal = tape.slice_next()
+        }
+        else bursts = bursts + 1
         if why == cpu.system_call() then {
           cpu.resume(regs)
           let nr = cpu.x(regs, 8)

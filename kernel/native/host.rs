@@ -76,6 +76,30 @@ pub fn nk_vacate(_m: &[u8], _from: i64, _to: i64) -> i64 {
     0
 }
 
+pub fn nk_slice_ended(_bursts: i64, _ran: i64) -> i64 {
+    0
+}
+
+pub fn nk_slice_next() -> i64 {
+    -1
+}
+
+pub fn nk_tell(_size: i64, _data: &[u8]) -> i64 {
+    0
+}
+
+pub fn nk_told_size() -> i64 {
+    -1
+}
+
+pub fn nk_told(_buffer: &[u8]) -> i64 {
+    0
+}
+
+pub fn nk_shown(_stream: i64, _data: &[u8]) -> i64 {
+    0
+}
+
 pub fn nk_signalled() -> i64 {
     0
 }

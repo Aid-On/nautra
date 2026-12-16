@@ -66,14 +66,16 @@ The seed is for nautra's own checks, and is not offered to users here.
 
 ## 4. The place is the kernel's imports
 
-`kernel.wasm` has 43 imports. Each is put in one class:
+Each import of `kernel.wasm` is put in one class:
 
 | Class | Imports | On replay |
 | --- | --- | --- |
 | input | the clock, random bytes, `input`, `input_ready`, `signalled`, and what every `net_*` returns | answered from the record |
-| start | arguments, environment, files of a shared directory | compared with the record by digest |
+| start | arguments, environment | compared with the record by digest |
+| shared directory | its names and files, and errors of writing to it | answered from the record |
 | image | `layer_*` | the same image, by digest |
 | output | standard output and error, what `net_send` is given, changes to a shared directory, the exit code | compared with the record, and not sent or written |
+| audit | `net_refused`: what the kernel refused, for `--audit` | not written again; the kernel does not use the answer |
 | engine | `load`, `enter`, `clear`, `drop`, `vacate` | done again; must not change a result |
 
 CI fails for an import that is in no class. A source of difference cannot then
@@ -109,6 +111,13 @@ A replay that asks for something other than what the record has next ends with
 exit code 3, as it does for a Wasm workload. It never goes on with an answer it
 made up.
 
+That it replays does not show that a record is the one that was made. One slice
+end moved by one instruction is another run that could have happened, and it
+replayed to the end. So a record carries a digest of all of itself, and of the
+output it ends with; one that was changed is refused before the program starts.
+Somebody who changes a record can also write its digest again. Only a receipt
+signed when the run ended says otherwise (step 4).
+
 ## 6. What a record holds
 
 Everything the program was told: what it read from the network and standard
@@ -118,11 +127,16 @@ workload's record, which has no random bytes.
 - A secret given with `--secret` is put on the request outside the guest, so it
   is not in the kernel's inputs. A check holds this: a run with a known secret,
   and a search of its record.
-- Files of a shared directory are named by digest and their bytes are kept
-  beside the record. The kernel already reads them once, when the run starts
-  (ADR-0013 §8), so nothing has to be caught later.
-- The record is encrypted where it is kept. Where its key lives is settled
-  before step 2.
+- The files of a shared directory are in the record, whole. The kernel already
+  reads them once, when the run starts (ADR-0013 §8), so nothing has to be
+  caught later. A large directory makes a large record.
+- The record is not encrypted where it is made. It is a file only its owner can
+  read, as private as the run was, like a Wasm workload's record. A key kept
+  beside it for the same user would be read by whoever reads the record. What
+  this leaves open is a copy of the disk or a backup, which is for the system's
+  own disk encryption.
+- A record that is handed to somebody is encrypted to their public key. That
+  comes with the receipt, in step 4.
 
 A receipt of a run names the image, the grants, the kernel, the record and the
 output, each by digest, and contains none of them. Somebody with the record can

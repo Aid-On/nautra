@@ -383,7 +383,7 @@ fn clone_tree(_: &Path, _: &Path) -> bool {
 pub(super) fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
     match caller.get_export("memory") {
         Some(Extern::Memory(memory)) => Ok(memory),
-        _ => Err(Error::msg("the kernel exports no memory")),
+        _ => caller.data().memory.ok_or_else(|| Error::msg("the kernel exports no memory")),
     }
 }
 

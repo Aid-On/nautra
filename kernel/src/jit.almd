@@ -78,15 +78,17 @@ fn touched(j: Jit, lo: Int, hi: Int) -> Jit = if not j.on then j else {
   }
 }
 
-fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, j: Jit) -> Jit = {
+fn burst(mut m: Bytes, mut regs: Bytes, budget: Int, exact: Bool, j: Jit) -> Jit = {
   bytes.copy_from(m, regs, 0, 0, cpu.size())
   cpu.release(m)
-  let after = run(m, budget, j)
+  let after = run(m, budget, if exact then margin() else 0, j)
   bytes.copy_from(regs, m, 0, 0, cpu.size())
   after
 }
 
-fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
+fn margin() -> Int = 2048
+
+fn run(mut m: Bytes, budget: Int, short: Int, j: Jit) -> Jit = {
   var left = budget
   var on = j.on
   var heat = heat_of(j.space)
@@ -104,7 +106,7 @@ fn run(mut m: Bytes, budget: Int, j: Jit) -> Jit = {
     let here = cpu.pc(m)
     let fresh_head = here != expect
     let asks = on and fresh_head and (map.contains(done, here) or not map.contains(heat, here))
-    let ran = if asks then enter(j.space, m, m, j.cache, left) else 0
+    let ran = if asks and left > short then enter(j.space, m, m, j.cache, left - short) else 0
     if ran < 0 then on = false
     else if ran > 0 then {
       cpu.put(m, cpu.at_count(), cpu.word(m, cpu.at_count()) + ran)

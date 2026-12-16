@@ -1,0 +1,64 @@
+@extern(rs, "host", "nk_slice_ended")
+@extern(wasm, "nautra_kernel", "slice_ended")
+fn slice_ended(bursts: Int, ran: Int) -> Int
+
+@extern(rs, "host", "nk_slice_next")
+@extern(wasm, "nautra_kernel", "slice_next")
+fn slice_next() -> Int
+
+@extern(rs, "host", "nk_tell")
+@extern(wasm, "nautra_kernel", "tell")
+fn host_tell(size: Int, data: Bytes) -> Int
+
+@extern(rs, "host", "nk_told_size")
+@extern(wasm, "nautra_kernel", "told_size")
+fn host_told_size() -> Int
+
+@extern(rs, "host", "nk_told")
+@extern(wasm, "nautra_kernel", "told")
+fn host_told(buffer: Bytes) -> Int
+
+@extern(rs, "host", "nk_shown")
+@extern(wasm, "nautra_kernel", "shown")
+fn host_shown(stream: Int, data: Bytes) -> Int
+
+fn replaying() -> Bool = slice_next() >= 0
+
+fn tell(data: Option[Bytes]) -> Unit = {
+  let _ = match data {
+    some(b) => host_tell(bytes.len(b), b),
+    none => host_tell(-1, bytes.new()),
+  }
+}
+
+fn told() -> Option[Bytes] = {
+  let size = host_told_size()
+  let buffer = bytes.zeros(int.max(size, 0))
+  let _ = host_told(buffer)
+  if size < 0 then none else some(buffer)
+}
+
+fn shown(data: Bytes) -> Unit = {
+  let _ = host_shown(0, data)
+}
+
+fn said(stream: Int, data: Bytes) -> Unit = {
+  let _ = host_shown(stream, data)
+}
+
+fn joined(all: List[String]) -> Bytes = bytes.from_string(all |> list.map((s) => s + "\u{0}") |> list.join(""))
+
+fn parted(data: Bytes) -> List[String] = {
+  let all = string.split(bytes.to_string_lossy(data), "\u{0}")
+  list.take(all, list.len(all) - 1)
+}
+
+fn told_names() -> List[String] = match told() {
+  some(b) => parted(b),
+  none => [],
+}
+
+test "names come back as they were told" {
+  assert_eq(parted(joined([])), [])
+  assert_eq(parted(joined(["d a", "", "f b\nc"])), ["d a", "", "f b\nc"])
+}

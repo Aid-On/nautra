@@ -130,6 +130,8 @@ jobs:
       - run: python3 scripts/linux_guest.py target/nautra
       - name: The same with the key put in the guest has to fail
         run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
+      - name: A Linux run recorded and replayed
+        run: python3 scripts/linux_replay.py target/nautra
 
   kernel:
     runs-on: ubuntu-24.04

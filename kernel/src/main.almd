@@ -3,6 +3,7 @@ import self.nodes
 import self.pool
 import self.sched
 import self.state
+import self.tape
 import self.vfs
 import env
 import fs
@@ -113,16 +114,33 @@ fn groups_of(w: Who) -> List[Int] =
 fn mode_for(data: Bytes) -> Int =
   if bytes.slice(data, 0, 2) == bytes.from_string("#!") or bytes.slice(data, 0, 4) == bytes.from_string("\u{7f}ELF") then 493 else 420
 
+effect fn listed(host: String) -> List[String] =
+  if tape.replaying() then tape.told_names()
+  else {
+    let all = (fs.list_dir(host) ?? []) |> list.map((name) => (if fs.is_dir(host + "/" + name) then "d" else "f") + name)
+    tape.tell(some(tape.joined(all)))
+    all
+  }
+
+effect fn read_in(from: String) -> Option[Bytes] =
+  if tape.replaying() then tape.told()
+  else {
+    let data = fs.read_bytes(from)?
+    tape.tell(data)
+    data
+  }
+
 effect fn copied_in(host: String, dir: Int) -> Unit =
-  for name in fs.list_dir(host) ?? [] {
+  for entry in listed(host)! {
+    let name = string.slice(entry, 1, string.len(entry))
     let from = host + "/" + name
-    if fs.is_dir(from) then copied_in(from, vfs.put_in(dir, name, nodes.blank(nodes.directory(), 493)))!
-    else match fs.read_bytes(from) {
-      ok(data) => {
+    if string.starts_with(entry, "d") then copied_in(from, vfs.put_in(dir, name, nodes.blank(nodes.directory(), 493)))!
+    else match read_in(from)! {
+      some(data) => {
         let layer = nodes.add_layer_bytes(data)
         let _ = vfs.put_in(dir, name, { ...nodes.blank(nodes.regular(), mode_for(data)), size: bytes.len(data), layer: layer, base: bytes.len(data) })
       },
-      err(_) => (),
+      none => (),
     }
   }
 
