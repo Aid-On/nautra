@@ -69,7 +69,53 @@ local effect fn config_doc(store_dir: String, m: oci.Manifest) -> Value =
 
 local effect fn pull_into(store_dir: String, r: reference.Reference, wanted: String, quiet: Bool) -> oci.Descriptor = {
   if not quiet then eprintln("pulling ${reference.key(r)}")
-  registry.pull(store_dir, r, wanted)!
+  let stored = registry.pull(store_dir, r, wanted)!
+  if wanted == linux.ARCHITECTURE then translate_ahead(store_dir, stored.digest, quiet)!
+  stored
+}
+
+local let AHEAD_MS = 30000
+
+local fn ahead_dir(store_dir: String, digest: String) -> String =
+  path.join(path.join(store_dir, "translated"), string.strip_prefix(digest, "sha256:") ?? digest)
+
+local effect fn translate_ahead(store_dir: String, digest: String, quiet: Bool) -> Unit = {
+  let off = env.get("NAUTRA_TRANSLATE_AHEAD") == some("0")
+  if off or store.compiled_dir()! == "" or fs.is_dir(ahead_dir(store_dir, digest)) then () else {
+    if not quiet then eprintln("translating ahead")
+    match process.start(process.ProcessCommand { cmd: process.current_exe()!, args: ["__ahead", store_dir, digest], timeout_ms: AHEAD_MS }) {
+      ok(child) => {
+        let _ = process.wait(child)
+      },
+      err(_) => (),
+    }
+  }
+}
+
+local effect fn ahead(store_dir: String, digest: String) -> Int = {
+  let dir = ahead_dir(store_dir, digest)
+  let making = "${dir}.making"
+  let _ = fs.remove_all(making)
+  fs.mkdir_p(making)!
+  let manifest = store.read_manifest(store_dir, digest)!
+  let launch = linux.launch(config_doc(store_dir, manifest)!, [])!
+  let env_pairs = launch.env |> list.map((e) => (e.name, e.value))
+  let request = linux.on_kernel(store_dir, manifest, launch, env_pairs, grants.nothing(), [], [], true, digest, true)!
+  let ahead_request = value.merge(request, value.object([("compiled", value.string(making)), ("bundle_in_place", value.bool(true))]))
+  let _ = engine.run(ahead_request)
+  let _ = engine.run(ahead_request)
+  let _ = engine.nt_bundle("${path.join(making, "translated-5")}\n0\n0")
+  fs.rename(making, dir)!
+  0
+}
+
+local effect fn seed_ahead(store_dir: String, digest: String) -> Unit = {
+  let compiled = store.compiled_dir()!
+  let from = ahead_dir(store_dir, digest)
+  let mark = path.join(path.join(compiled, "seeded"), string.strip_prefix(digest, "sha256:") ?? digest)
+  if compiled != "" and fs.is_dir(from) and not fs.is_file(mark) then {
+    let _ = engine.nt_seed("${from}\n${compiled}\n${mark}")
+  }
 }
 
 // Whether a word names a file here rather than an image: one written as a
@@ -288,9 +334,10 @@ local effect fn prepare_linux(asked: grants.RunLine, mode: String, written: List
   let line = { ...asked, grants: published(asked.grants, false)! }
   guard not is_file_word(line.image)! else err("--linux runs an image by its name, and '${line.image}' is a file")!
   let (secrets, auths) = credentials(line, mode != "replay")!
-  let (store_dir, _, manifest, launch, _) = linux_image(line)!
+  let (store_dir, digest, manifest, launch, _) = linux_image(line)!
+  seed_ahead(store_dir, digest)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))] + (if mode == "" then [] else [("linux_record", value.object([
+  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image, false)!)!, value.object([("compiled", value.string(store.compiled_dir()!))] + (if mode == "" then [] else [("linux_record", value.object([
     ("path", value.string(line.grants.record)),
     ("mode", value.string(mode)),
     ("run", value.array(written |> list.map(value.string))),
@@ -1730,7 +1777,10 @@ local effect fn cmd_rmi(args: List[String]) -> Int = {
       let digest = (store.resolve(store_dir, key)! |> option.map((d) => d.digest)) ?? ""
       let _ = store.remove_ref(store_dir, key)!
       println("Untagged: ${key}")
-      if not list.any(store.list_refs(store_dir)!, ((_, d)) => d.digest == digest) then println("Deleted: ${digest}")
+      if not list.any(store.list_refs(store_dir)!, ((_, d)) => d.digest == digest) then {
+        let _ = fs.remove_all(ahead_dir(store_dir, digest))
+        println("Deleted: ${digest}")
+      }
     }
   }
   if not has(w, ["--no-prune"]) then {
@@ -1924,6 +1974,7 @@ local effect fn dispatch(args: List[String]) -> Int = {
       let _ = engine.nt_bundle(said |> list.join("\n"))
       0
     },
+    "__ahead" => ahead(list.get(said, 0) ?? "", list.get(said, 1) ?? "")!,
     "version" | "--version" | "-v" | "-V" => {
       println("nautra ${help.VERSION}")
       0

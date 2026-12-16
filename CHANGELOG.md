@@ -16,6 +16,44 @@ Releases before this file was started are described on the
   ([ADR-0015](docs/adr/0015-a-linux-run-that-can-be-replayed.md)). Not with
   `--warm`, `-p` or tools.
 
+## 0.8.0 — 2026-12-16
+
+### Added
+
+- Pulling a Linux image runs the image's own command twice ahead, with no
+  grants, no network and stdin closed, for at most 30 seconds, and keeps the
+  code those runs translated. The first run of the image starts from it
+  instead of translating everything again. `NAUTRA_TRANSLATE_AHEAD=0` turns
+  this off.
+- Under `--linux`, what the kernel or the host refuses before a connection
+  is made is now in the `--audit` file, as
+  [the audit record](docs/reference/audit-record.md) says every decision at a
+  run's boundary is: a name no grant answers (`lookup`, `deny`), a TCP
+  connection or a UDP datagram to an address no granted name stands for
+  (`socket`, `deny`, the address), and a granted name on a port no grant
+  names, or any connection of a run with no network grant (`socket`, `deny`,
+  the `name` and port). Before, these left no line (#92).
+
+### Changed
+
+- `--warm` keeps a guest that has a file mapped shared for reading alone.
+  glibc maps `gconv-modules.cache` that way once Python reads text, so on a
+  Debian-based image such as `python:3.13-slim` `--warm` kept no Python at
+  all and ran the program twice. Only a shared mapping that can be written to
+  still stops a guest from being kept.
+- Translated code runs a call and its return inside one region: a region
+  carries up to eight far blocks, and follows a far call to its return before
+  other far calls. Loops that call small library functions for every byte
+  leave their region far less often.
+- Translated code is kept without waiting for the disk: each kept region
+  ends with the SHA-256 of its contents and is used only when they agree, and
+  the index is written once when the run ends. On macOS a first run waited
+  about half its time on flushes.
+- Built with Almide 0.72.0-rc1. The Nautrafile, `nautra.toml` and `.wasm`
+  files are read in Almide, and `run -d`, the audit, the record, a run's log
+  and `run.json` are started and written through Almide's standard library
+  (ADR-0006 stages 1 and 2, in part). Nothing a person uses changes.
+
 ## 0.7.2 — 2026-12-15
 
 ### Fixed
