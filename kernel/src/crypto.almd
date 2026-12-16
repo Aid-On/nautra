@@ -157,7 +157,8 @@ fn of_words(ws: List[Int]) -> Bytes = {
 
 fn schedule0(regs: Bytes, d: Int, n: Int) -> Bytes = {
   let t = [word_of(regs, d, 1), word_of(regs, d, 2), word_of(regs, d, 3), word_of(regs, n, 0)]
-  of_words(list.range(0, 4) |> list.map((e) => add32(small_sigma0(list.get(t, e) ?? 0), word_of(regs, d, e))))
+  let w = [word_of(regs, d, 0), word_of(regs, d, 1), word_of(regs, d, 2), word_of(regs, d, 3)]
+  of_words(list.range(0, 4) |> list.map((e) => add32(small_sigma0(list.get(t, e) ?? 0), list.get(w, e) ?? 0)))
 }
 
 fn schedule1(regs: Bytes, d: Int, n: Int, mm: Int) -> Bytes = {
