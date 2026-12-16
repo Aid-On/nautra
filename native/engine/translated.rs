@@ -234,10 +234,7 @@ struct Space {
     placed: HashSet<u64>,
     tried: HashSet<i64>,
     bundled: HashSet<i64>,
-    asked: Fast<i64, u32>,
 }
-
-const BUNDLE_AFTER: u32 = 4;
 
 #[derive(Default)]
 pub(super) struct Translated {
@@ -990,6 +987,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
     let space = caller.data().translated.space;
     let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
     seeded();
+    bundled(caller, memory, &dir, shard_of(pc), guest).await?;
     if caller.data().translated.slot(space, pc).is_some() {
         return Ok(true);
     }
@@ -997,22 +995,10 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
         return Ok(false);
     }
     probe(0);
-    let sh = shard_of(pc);
-    shard(&mut caller.data_mut().translated, &dir, sh);
+    shard(&mut caller.data_mut().translated, &dir, shard_of(pc));
     if !caller.data().translated.all_heads.has(pc) {
         probe(1);
         return Ok(false);
-    }
-    let asked = {
-        let count = caller.data_mut().translated.spaces.entry(space).or_default().asked.entry(sh).or_insert(0);
-        *count += 1;
-        *count
-    };
-    if asked >= BUNDLE_AFTER {
-        bundled(caller, memory, &dir, sh, guest).await?;
-        if caller.data().translated.slot(space, pc).is_some() {
-            return Ok(true);
-        }
     }
     let candidates: Vec<Known> = shard(&mut caller.data_mut().translated, &dir, shard_of(pc)).iter().filter(|known| known.heads().any(|head| head == pc)).cloned().collect();
     if candidates.is_empty() {
