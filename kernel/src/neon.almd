@@ -318,7 +318,8 @@ fn high_narrow(mut regs: Bytes, i: Int, flags: Int, eb: Int, minus: Bool) -> Int
   let mm = bits.field(i, 16, 5)
   let d = bits.field(i, 0, 5)
   let lanes = 8 / eb
-  var out = if q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+  var out = bytes.zeros(16)
+  if q == 1 then bytes.copy_from(out, regs, 0, vat(d), 16)
   for k in list.range(0, lanes) {
     let a = get(regs, n, wide, k)
     let b = get(regs, mm, wide, k)
