@@ -395,6 +395,15 @@ drawn = [run("--warm", "-i", image, *tool, stdin=say("print(random.random())"))[
 expect("what it draws at random is its run's own", len(set(drawn)) == 3 and "" not in drawn, drawn)
 code, out, err, _ = run("--warm", "-i", "-v", f"{work / 'in'}:/in:ro", image, *tool, stdin=say("print(open('/in/note').read()); sys.exit(5)"))
 expect("it has its run's directories, and an exit code", (code, out) == (5, "from the host\n"), (code, out, err))
+# glibc maps gconv-modules.cache shared and for reading alone once Python
+# has read some text: a Debian image's Python is kept all the same.
+slim = "mirror.gcr.io/library/python:3.13-slim"
+text = "import json, sys; json.loads('[1]'); exec(sys.stdin.read())"
+run("--warm", "-i", slim, "python3", "-c", text, stdin="print(6 * 7)")
+code, out, err, _ = run("--warm", "-i", slim, "python3", "-c", text, stdin="print(6 * 7)")
+expect("a program with a file mapped shared for reading is kept", (code, out, err) == (0, "42\n", ""), (code, out, err))
+code, out, err, _ = run("--warm", "-i", slim, "python3", "-c", "import mmap, sys; m = mmap.mmap(-1, 4096, flags=mmap.MAP_SHARED); exec(sys.stdin.read())", stdin="print(6 * 7)")
+expect("one with memory it can write mapped shared is run all the same, and that is said", (code, out) == (0, "42\n") and "shared memory mapped" in err, (code, out, err))
 code, out, err, _ = run("--warm", "-i", image, "echo", "never reads")
 expect("one that does not wait for input is run all the same, and that is said", (code, out) == (0, "never reads\n") and "ended before it waited" in err, (code, out, err))
 kept_dir = home / "cache/linux/kept"
