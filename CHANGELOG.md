@@ -3,7 +3,7 @@
 What a person using nautra would notice, newest first. A change that breaks
 a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
-[releases page](https://github.com/Aid-On/nautra/releases).
+[releases page](https://github.com/nautrahq/nautra/releases).
 
 ## 0.8.0 — 2026-12-16
 

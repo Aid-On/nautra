@@ -2,7 +2,7 @@
 
 Report a vulnerability privately through GitHub:
 **Security → Report a vulnerability** on this repository
-(<https://github.com/Aid-On/nautra/security/advisories/new>).
+(<https://github.com/nautrahq/nautra/security/advisories/new>).
 
 Please do not open a public issue for a vulnerability.
 
@@ -21,4 +21,4 @@ what it holds to the public internet, and that is what the grant says.
 ## Supported versions
 
 Nautra is a pre-release, and a fix is made in the newest release only.
-[Releases](https://github.com/Aid-On/nautra/releases) lists them.
+[Releases](https://github.com/nautrahq/nautra/releases) lists them.

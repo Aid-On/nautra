@@ -8,7 +8,7 @@
 <p align="center"><strong>WebAssembly のワークロードをビルドし、配布し、実行する。渡した権限だけで。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Aid-On/nautra/actions/workflows/ci.yml"><img src="https://github.com/Aid-On/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/nautrahq/nautra/actions/workflows/ci.yml"><img src="https://github.com/nautrahq/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-6447f0.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-pre--release-c679fc.svg" alt="Status: pre-release">
 </p>
@@ -22,7 +22,7 @@
   <a href="#イメージ">イメージ</a> ·
   <a href="#レジストリ">レジストリ</a> ·
   <a href="#現状">現状</a> ·
-  <a href="https://aid-on.github.io/nautra/">ドキュメント</a> ·
+  <a href="https://nautrahq.github.io/nautra/">ドキュメント</a> ·
   <a href="./docs/adr/">設計</a> ·
   <a href="./LICENSE">ライセンス</a>
 </p>
@@ -50,16 +50,16 @@ Nautra は、Linux コンテナに対するコンテナエンジンの役割を�
 
 開発元は [Aid-On](https://github.com/Aid-On) です。[Almide](https://github.com/almide/almide) で書かれ、[wasmtime](https://wasmtime.dev) の上で動きます。Nautra は [Porta](https://github.com/almide/porta) から派生しました。Porta はホストのカーネルでネイティブプロセスを閉じ込めます。Nautra が扱う単位は Wasm バイナリです。
 
-このページは要約です。詳しくはドキュメント（英語）にあります。サイトは **<https://aid-on.github.io/nautra/>**、元の Markdown は [docs/](docs/README.md) です。[クイックスタート](docs/get-started/quickstart.md)、[Docker から来た人向けの対応表](docs/guides/coming-from-docker.md)、Go や Rust での[ワークロードの作り方](docs/guides/workloads.md)、コマンドとファイルごとの[リファレンス](docs/reference/cli/README.md)があります。[examples/](examples/README.md) には Go と Rust で書いた例があります（フィルタ、画像変換、組み込みデータベース、HTTP サービス、エージェント用のツール）。データベースの例には、WASI 向けにビルドした SQLite と DuckDB そのものも含まれます。
+このページは要約です。詳しくはドキュメント（英語）にあります。サイトは **<https://nautrahq.github.io/nautra/>**、元の Markdown は [docs/](docs/README.md) です。[クイックスタート](docs/get-started/quickstart.md)、[Docker から来た人向けの対応表](docs/guides/coming-from-docker.md)、Go や Rust での[ワークロードの作り方](docs/guides/workloads.md)、コマンドとファイルごとの[リファレンス](docs/reference/cli/README.md)があります。[examples/](examples/README.md) には Go と Rust で書いた例があります（フィルタ、画像変換、組み込みデータベース、HTTP サービス、エージェント用のツール）。データベースの例には、WASI 向けにビルドした SQLite と DuckDB そのものも含まれます。
 
 ## クイックスタート
 
 リリースを使うか、ソースからビルドします。
 
-**リリース。** [Releases](https://github.com/Aid-On/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。次のスクリプトは、このマシン向けのアーカイブをダウンロードし、チェックサムの一覧と照合してから、`nautra` を `~/.local/bin` に置きます。
+**リリース。** [Releases](https://github.com/nautrahq/nautra/releases) に `nautra-linux-x86_64`、`nautra-linux-aarch64`、`nautra-macos-aarch64` のアーカイブとチェックサムの一覧があります。中のバイナリ 1 つがインストールのすべてです。次のスクリプトは、このマシン向けのアーカイブをダウンロードし、チェックサムの一覧と照合してから、`nautra` を `~/.local/bin` に置きます。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.8.0
+curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sh -s -- 0.8.0
 ```
 
 Linux のバイナリは静的リンクで、動かすシステムのライブラリを必要としません。同じバイナリを入れたコンテナイメージが linux/amd64 と linux/arm64 向けにあります。
@@ -75,7 +75,7 @@ docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.8.0 run /w/hello.wasm
 **ソースから。** Rust 1.97 以降が必要です。
 
 ```bash
-git clone https://github.com/Aid-On/nautra && cd nautra
+git clone https://github.com/nautrahq/nautra && cd nautra
 bash scripts/install-almide.sh                       # 固定した Almide コンパイラを入れる
 .tools/almide/almide build src/main.almd -o target/nautra
 bash scripts/build-examples.sh                       # サンプルを target/wasm にビルドする

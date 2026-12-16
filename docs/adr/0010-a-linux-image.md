@@ -1,6 +1,6 @@
 # ADR-0010: A Linux image runs under the same grants
 
-Status: superseded by [ADR-0013](0013-nautra-is-the-kernel.md), 2026-12-13: every Linux image runs on nautra's own kernel, and the path below was removed. Issue: [#59](https://github.com/Aid-On/nautra/issues/59)
+Status: superseded by [ADR-0013](0013-nautra-is-the-kernel.md), 2026-12-13: every Linux image runs on nautra's own kernel, and the path below was removed. Issue: [#59](https://github.com/nautrahq/nautra/issues/59)
 
 Most software is built for Linux, and nautra runs only what has a Wasm
 build. A Linux kernel compiled to Wasm
@@ -17,7 +17,7 @@ nautra run --linux --secret API_KEY@api.example.com docker.io/library/python:3.1
 
 nautra boots it, but never in the process that holds a run's secrets: it
 starts itself again as `nautra __linux`, which runs
-[nautra-linux](https://github.com/Aid-On/nautra-linux). That is a project of
+[nautra-linux](https://github.com/nautrahq/nautra-linux). That is a project of
 its own and an Almide package that nautra depends on, so it is built into
 nautra's binary: one file to install, one release, and one wasmtime. It began
 as [unkernel-rs](https://github.com/NJannasch/unkernel-rs) 0.11.3, by Nils

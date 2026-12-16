@@ -6,6 +6,7 @@
 | `nautra-logo-horizontal.png`, `nautra-logo-horizontal-dark.png` | Symbol and wordmark, transparent. |
 | `nautra-cover.png`, `nautra-cover-dark.png` | README header, 1440×606. |
 | `nautra-ogp.png` | Social preview, 1280×640. |
+| `nautra-avatar.png` | The picture of the GitHub organization, opaque, 512×512. |
 | `source/nautra-symbol-source.png` | The original artwork everything else is derived from. |
 
 The `-dark` variants are for dark backgrounds: the deepest purple becomes

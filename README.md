@@ -8,7 +8,7 @@
 <p align="center"><strong>Build, ship and run WebAssembly workloads — with exactly what you grant them.</strong></p>
 
 <p align="center">
-  <a href="https://github.com/Aid-On/nautra/actions/workflows/ci.yml"><img src="https://github.com/Aid-On/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/nautrahq/nautra/actions/workflows/ci.yml"><img src="https://github.com/nautrahq/nautra/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="./LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-6447f0.svg" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/status-pre--release-c679fc.svg" alt="Status: pre-release">
 </p>
@@ -22,7 +22,7 @@
   <a href="#images">Images</a> ·
   <a href="#registries">Registries</a> ·
   <a href="#project-status">Status</a> ·
-  <a href="https://aid-on.github.io/nautra/">Docs</a> ·
+  <a href="https://nautrahq.github.io/nautra/">Docs</a> ·
   <a href="./docs/adr/">Design</a> ·
   <a href="./LICENSE">Licence</a>
 </p>
@@ -58,7 +58,7 @@ It grew out of [Porta](https://github.com/almide/porta), which confines native
 processes with the host kernel; Nautra's unit is the Wasm binary.
 
 This page is the short version. The documentation, at
-**<https://aid-on.github.io/nautra/>** and in [docs/](docs/README.md), has the
+**<https://nautrahq.github.io/nautra/>** and in [docs/](docs/README.md), has the
 rest: a [quick start](docs/get-started/quickstart.md), a page for people
 [coming from Docker](docs/guides/coming-from-docker.md), how to
 [build a workload](docs/guides/workloads.md) in Go or Rust, and a
@@ -71,14 +71,14 @@ among them, compiled for WASI), an HTTP service, and tools for an agent.
 
 Take a release, or build from source.
 
-**A release.** [Releases](https://github.com/Aid-On/nautra/releases) carry
+**A release.** [Releases](https://github.com/nautrahq/nautra/releases) carry
 `nautra-linux-x86_64`, `nautra-linux-aarch64` and `nautra-macos-aarch64`
 archives with a checksum list; the binary inside is the whole install. The
 script downloads the one for this machine, checks it against the list, and
 puts `nautra` in `~/.local/bin`:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.8.0
+curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sh -s -- 0.8.0
 ```
 
 The Linux binaries are linked statically and need nothing of the system they
@@ -100,7 +100,7 @@ integration suite on its own platform, and nothing more is claimed.
 **From source.** You need Rust 1.97 or newer.
 
 ```bash
-git clone https://github.com/Aid-On/nautra && cd nautra
+git clone https://github.com/nautrahq/nautra && cd nautra
 bash scripts/install-almide.sh                       # the pinned Almide compiler
 .tools/almide/almide build src/main.almd -o target/nautra
 bash scripts/build-examples.sh                       # example guests, to target/wasm

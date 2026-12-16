@@ -8,6 +8,7 @@ Outputs, next to this file:
     nautra-logo-horizontal.png / -dark.png      symbol + wordmark, transparent
     nautra-cover.png / -dark.png                README header, 1440x606
     nautra-ogp.png                              social preview, 1280x640
+    nautra-avatar.png                           GitHub organization picture, 512x512
 """
 from pathlib import Path
 
@@ -160,6 +161,15 @@ def card(symbol, size, dark, tagline=None, fill=0.8):
     return im.convert("RGB").resize(size, Image.LANCZOS)
 
 
+def avatar(symbol):
+    """The symbol on PAPER, opaque: a transparent one sinks into a dark page."""
+    im = Image.new("RGBA", (1024, 1024), PAPER)
+    k = 1024 * 0.74 / max(symbol.size)
+    sym = symbol.resize((round(symbol.width * k), round(symbol.height * k)), Image.LANCZOS)
+    im.alpha_composite(sym, ((1024 - sym.width) // 2, (1024 - sym.height) // 2))
+    return im.convert("RGB").resize((512, 512), Image.LANCZOS)
+
+
 def main():
     src = Image.open(SOURCE).convert("RGB")
     for dark in (False, True):
@@ -173,6 +183,7 @@ def main():
             card(symbol, (1280, 640), False,
                  "Build, ship and run WebAssembly workloads", fill=0.78).save(
                 HERE / "nautra-ogp.png", optimize=True)
+            avatar(symbol).save(HERE / "nautra-avatar.png", optimize=True)
 
 
 if __name__ == "__main__":
