@@ -331,6 +331,14 @@ expect("a network: the record and the output do not hold the key", real.encode()
 other = run(FETCH, replay=tape, **{k: v for k, v in net.items() if k != "API_KEY"})
 expect("a network: no key is needed to replay", matched(other)[:2] == (0, out), seen(other))
 
+audit = work / "refused.jsonl"
+REFUSED = "import socket\ntry: socket.create_connection(('192.0.2.1', 9), 5)\nexcept OSError as error: print('refused', error.errno)"
+made = run(REFUSED, "--audit", str(audit), record=work / "refused")
+said = audit.read_text()
+again = run(REFUSED, replay=work / "refused")
+expect("a refused connection: it is in the audit when recorded", made.stdout.startswith(b"refused") and "192.0.2.1" in said, (seen(made), said))
+expect("a refused connection: the replay is refused the same and adds nothing to the audit", matched(again)[:2] == (0, made.stdout) and audit.read_text() == said, (seen(again), audit.read_text()))
+
 
 def stopped(name, *options, after=None):
     part = work / name
