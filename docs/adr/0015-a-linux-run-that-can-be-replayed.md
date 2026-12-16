@@ -101,9 +101,11 @@ code is interpreted or translated.
 
 - **The same kernel**, by digest. Another version refuses the record and says
   which version made it. What a fixed bug changes is not emulated.
-- **The same kind of processor.** Wasm leaves the bits of a NaN open, nautra
-  does not ask the engine to fix them, and x86-64 and arm64 have not been
-  compared. The promise widens when they have.
+- **Any kind of processor.** A record made on arm64 replays on x86-64, and the
+  other way round. Wasm leaves the bits of a NaN open, but the translator and
+  the interpreter settle them as arm64 does (ADR-0013 §8). CI exchanges records
+  of both kinds of machine, full of NaNs, for each to replay
+  (`scripts/replay_elsewhere.py`).
 - **Not the same speed**, and not the translator's own counts.
 
 A replay that asks for something other than what the record has next ends with

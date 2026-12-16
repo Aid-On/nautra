@@ -189,7 +189,6 @@ for name, changed in {
     "memory": {"run": ["-m", "512m"] + header["run"]},
     "image": {"run": header["run"][:at] + ["mirror.gcr.io/library/python:3.12-alpine"] + header["run"][at + 1 :]},
     "kernel": {"kernel": "0" * 64},
-    "kind of processor": {"processor": "another"},
     "format": {"record": 3},
 }.items():
     hurt.write_bytes(resealed(json.dumps({**header, **changed}).encode() + b"\n" + rest))
