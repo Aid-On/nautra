@@ -77,9 +77,10 @@ output, its exit code, and what it would have sent or written against the
 record. It connects nowhere, and leaves a shared directory as it is.
 
 - The record is refused before the program starts if it was changed or cut
-  short, if the run was stopped, or if nautra's kernel, the kind of processor
-  (arm64, x86-64), the image or the line is another. That shows damage, not who
-  made the record: whoever changes one can also make it whole again.
+  short, if the run was stopped, or if nautra's kernel, the image or the line is
+  another. A record made on arm64 is replayed on x86-64, and the other way
+  round. A refusal shows damage, not who made the record: whoever changes one
+  can also make it whole again.
 - It holds the files of each shared directory, as they were when the run
   started, and everything the program read from the network. A secret's value is
   not in it.

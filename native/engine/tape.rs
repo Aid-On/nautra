@@ -322,7 +322,7 @@ impl Reader {
         if then["record"] != json!(FORMAT) {
             return Err("it is not a record of a Linux run".into());
         }
-        for (name, what) in [("kernel", "nautra's kernel"), ("processor", "kind of processor"), ("start", "image, command or settings")] {
+        for (name, what) in [("kernel", "nautra's kernel"), ("start", "image, command or settings")] {
             if then[name] != now[name] {
                 return Err(format!("it was made with another {what}"));
             }

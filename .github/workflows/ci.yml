@@ -112,7 +112,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: Rust 1.97 or newer
@@ -132,6 +132,39 @@ jobs:
         run: "! LEAK=1 python3 scripts/linux_guest.py target/nautra"
       - name: A Linux run recorded and replayed
         run: python3 scripts/linux_replay.py target/nautra
+      - name: Records for the other architecture to replay
+        run: python3 scripts/replay_elsewhere.py make target/nautra records
+      - uses: actions/upload-artifact@v4
+        with:
+          name: records-${{ runner.arch }}
+          path: records
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nautra-${{ runner.arch }}
+          path: target/nautra
+
+  # A run recorded on x86-64 is the same run on arm64, and the other way round.
+  replay-elsewhere:
+    needs: linux-guest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, here: X64, there: ARM64 }
+          - { os: ubuntu-24.04-arm, here: ARM64, there: X64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: nautra-${{ matrix.here }}
+          path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: records-${{ matrix.there }}
+          path: records
+      - run: chmod +x target/nautra && python3 scripts/replay_elsewhere.py follow target/nautra records
 
   kernel:
     runs-on: ubuntu-24.04
