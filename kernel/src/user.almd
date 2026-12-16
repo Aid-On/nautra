@@ -18,6 +18,33 @@ fn clear(mut m: Bytes, from: Int, to: Int) -> Unit = {
   }
 }
 
+// Every read and write of a guest's memory made for a system call goes through these, so how
+// that memory is kept (one flat block today, a table of pages next, ADR-0013 §3) changes here alone.
+fn at_u8(m: Bytes, a: Int) -> Int = bytes.get_u8(m, a) ?? 0
+
+fn at_u16(m: Bytes, a: Int) -> Int = bytes.get_u16_le(m, a) ?? 0
+
+fn at_u32(m: Bytes, a: Int) -> Int = bytes.get_u32_le(m, a) ?? 0
+
+fn at_i64(m: Bytes, a: Int) -> Int = bytes.get_i64_le(m, a) ?? 0
+
+fn set_u8(mut m: Bytes, a: Int, v: Int) -> Unit = bytes.put_u8(m, a, v)
+
+fn set_u16(mut m: Bytes, a: Int, v: Int) -> Unit = bytes.put_u16_le(m, a, v)
+
+fn set_u32(mut m: Bytes, a: Int, v: Int) -> Unit = bytes.put_u32_le(m, a, v)
+
+fn set_i64(mut m: Bytes, a: Int, v: Int) -> Unit = bytes.put_i64_le(m, a, v)
+
+// The guest's bytes from a up to end, as bytes of the kernel's own.
+fn span(m: Bytes, a: Int, end: Int) -> Bytes = bytes.slice(m, a, end)
+
+// n bytes of src from from, written to the guest at a.
+fn copy_in(mut m: Bytes, a: Int, src: Bytes, from: Int, n: Int) -> Unit = bytes.copy_from(m, src, a, from, n)
+
+// n bytes of the guest at a, written to dst at at.
+fn copy_out(mut dst: Bytes, at: Int, m: Bytes, a: Int, n: Int) -> Unit = bytes.copy_from(dst, m, at, a, n)
+
 fn cstring(m: Bytes, a: Int) -> Option[String] = match text_at(m, a, 4096) {
   some(b) => some(bytes.to_string_lossy(b)),
   none => none,
