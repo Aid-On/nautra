@@ -6,6 +6,8 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 
 const site = resolve(process.argv[2] ?? "site/public/playground");
+// "unchained" runs it the way WebKit does: no tail call from one translated region to the next.
+const chain = process.argv[3] !== "unchained";
 const prompt = "~ # ";
 const limit = 120000;
 
@@ -39,6 +41,7 @@ async function answer({ name, port, read, write }) {
 const vm = await createLinux({
   layers,
   memoryMiB: 256,
+  chain,
   args: ["/bin/sh", "-i"],
   names: ["api.test"],
   env: ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "TERM=dumb", "LANG=C.UTF-8", `PS1=${prompt}`],

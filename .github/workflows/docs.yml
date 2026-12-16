@@ -69,7 +69,9 @@ jobs:
         with:
           node-version: 26
       - name: The playground's Linux starts, and its shell answers
-        run: node scripts/playground_starts.mjs site/dist/playground
+        run: |
+          node scripts/playground_starts.mjs site/dist/playground
+          node scripts/playground_starts.mjs site/dist/playground unchained
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:
