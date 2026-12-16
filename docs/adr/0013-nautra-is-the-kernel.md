@@ -227,3 +227,66 @@ With translation turned off, `python3 -c pass` takes 6206 ms for 81.7 million
 instructions, about 76 ns an instruction; go-linux runs the whole start in
 383 ms. Closing that needs the interpreter several times faster (#120);
 shipping translations with an image (#121) alone does not reach it.
+
+## 10. Where it stands (2026-12-17)
+
+Measured on an Apple M4 Pro with a CI-built binary of main (5bd3c4b, Almide
+0.72.0-rc3), `nautra run --linux python:3.13-alpine …` from start to end,
+alternating with each of the others, 21 times each: the median in ms, every
+output checked against go-linux's. A first run is one with no translated code
+in the cache, which is emptied before each; later runs keep theirs. The image
+was pulled once beforehand, as any run pulls it. unkernel is nautra 0.5.0 with
+nautra-linux 0.13.0 and its own cache kept; go-linux is v0.1.1 called as a
+library, with and without its JIT.
+
+| Work | nautra, first run | nautra, later runs | unkernel | go-linux | go-linux, JIT |
+| --- | --- | --- | --- | --- | --- |
+| `echo x` | 26 | 19 | 40 | 58 | 64 |
+| `python3 -c pass` | 306 | 208 | 341 | 368 | 435 |
+| JSON round trips | 1527 | 941 | 1990 | 2623 | 2696 |
+| a loop of 1,000,000 | 2099 | 1936 | 3449 | 5507 | 4251 |
+| SHA-256 of 64 MB | 2009 | 1944 | 2724 | 11639 | 2349 |
+
+nautra is faster than each of the others in all five, on its first run as on
+later ones. The translator and the interpreter agree on all 325,443 lines of
+`lines.txt` and 739,434 of `mlines.txt` (jitcheck, differ 0), and the CI jobs
+`kernel` and `kernel-cpu` pass on the same commit.
+
+What closed the first run, in order of what it gave:
+
+- **Translating ahead at pull (#156).** When a Linux image is pulled, nautra
+  runs the image's own command twice, with no grants, no network and stdin
+  closed, for at most 30 seconds; the kernel ends the run when no thread can
+  run (`--until-idle`). The code those runs translated, compiled and bundled,
+  is kept beside the image in the store, and a run whose cache has none starts
+  from it: on macOS the tree is cloned in one `clonefile` call, on a thread the
+  run waits for only where kept code is first used. A first `run` that pulls
+  the image, translates ahead and runs took 10 to 16 s in all on the same
+  machine, once. `NAUTRA_TRANSLATE_AHEAD=0` skips it.
+- **Kept code sealed instead of synced (#152).** Each kept file carries its
+  SHA-256 and is checked when it is loaded, so it is written without
+  `F_FULLFSYNC`, which held the first run on macOS for about a second.
+- **A faster interpreter (Almide 0.72.0-rc3, almide/almide#5461, #163).** A
+  `mut` buffer handed down a chain of calls is no longer copy-checked at each
+  hand-off when every caller hands it over privately. The kernel's
+  interpreter hands its register file through four or five calls per
+  instruction; 30 million arm64 instructions went from 2.02 s to 1.13 s.
+- **Less fixed cost per run (#175).** On macOS the host gave vacated guest
+  memory back by writing zeros over it, which touched 256 MiB for `echo x`;
+  it now maps fresh pages over it, and `echo x` holds 29 MB instead of
+  296 MB. The end of a run no longer waits for compiles that are still
+  running: their Wasm is kept, and the bundling child compiles it. A block is
+  translated after 150 runs on an ordinary run and after 50 on the run at
+  pull, whose code every first run starts from.
+
+Tried and left out, because measured they did not help: placing the
+interpreter (and so musl) at one address in every program so its translations
+are shared, loading a shard's bundle only after a few of its heads are asked
+for, and translating ahead at a lower threshold (more code to load made the
+first `python3 -c pass` slower, 307 → 472 ms).
+
+What a first run still pays is the code the image's own command never ran:
+`python3 -c pass` translates the compiler's path that the command's empty
+input does not reach. Translations keyed by a file's contents and offset
+rather than by address would let one translation of a library serve every
+program and every image that loads it.
