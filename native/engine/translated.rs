@@ -365,6 +365,18 @@ fn private_dir(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
 }
 
+#[cfg(target_os = "macos")]
+fn clone_tree(from: &Path, to: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(a), Ok(b)) = (std::ffi::CString::new(from.as_os_str().as_bytes()), std::ffi::CString::new(to.as_os_str().as_bytes())) else { return false };
+    unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_tree(_: &Path, _: &Path) -> bool {
+    false
+}
+
 pub(super) fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
     match caller.get_export("memory") {
         Some(Extern::Memory(memory)) => Ok(memory),
@@ -758,7 +770,15 @@ fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known
 
 pub(super) fn seed(from: &Path, to: &Path) {
     let (from, to) = (from.join("translated-5"), to.join("translated-5"));
-    let names = |dir: &Path| -> Vec<String> {
+    if !to.exists() {
+        if let Some(parent) = to.parent() {
+            private_dir(parent);
+        }
+        if clone_tree(&from, &to) {
+            return;
+        }
+    }
+    let names =|dir: &Path| -> Vec<String> {
         std::fs::read_dir(dir)
             .map(|entries| entries.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect())
             .unwrap_or_default()
