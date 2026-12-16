@@ -112,14 +112,14 @@ impl Code for Sealed {
 }
 
 fn sealed(mut data: Vec<u8>) -> Vec<u8> {
-    let seal = Sha256::digest(&data);
-    data.extend_from_slice(&seal);
+    let seal = ring::digest::digest(&ring::digest::SHA256, &data);
+    data.extend_from_slice(seal.as_ref());
     data
 }
 
 fn unsealed(mut data: Vec<u8>) -> Option<Vec<u8>> {
     let body = data.len().checked_sub(32)?;
-    if Sha256::digest(&data[..body]).as_slice() != &data[body..] {
+    if ring::digest::digest(&ring::digest::SHA256, &data[..body]).as_ref() != &data[body..] {
         return None;
     }
     data.truncate(body);
@@ -146,7 +146,7 @@ fn file_for<C: Code>(dir: &Path, engine: &Engine, bytes: &[u8]) -> PathBuf {
     let mut made_by = Sha256::new();
     std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
     let engine_id = hex(&made_by.finalize()[..8]);
-    dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&Sha256::digest(bytes))))
+    dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&mark(bytes))))
 }
 
 pub(super) fn kept_mapped(dir: &Path, engine: &Engine, digest: &str) -> Option<Module> {
@@ -174,7 +174,9 @@ pub(super) fn kept_sealed(dir: &Path, engine: &Engine, digest: &str) -> Option<S
 pub(super) type Mark = [u8; 32];
 
 pub(super) fn mark(bytes: &[u8]) -> Mark {
-    Sha256::digest(bytes).into()
+    let mut out = [0; 32];
+    out.copy_from_slice(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref());
+    out
 }
 
 pub(super) fn written(mark: &Mark) -> String {
