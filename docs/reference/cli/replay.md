@@ -9,8 +9,10 @@ Usage: nautra replay FILE
 
 Runs a recorded run again from FILE (written by `run --record FILE`). Every
 exchange is answered from the record: nothing is sent, no tool is started,
-no secret is needed. Exit code 3 if the workload asks for anything the
-record does not have next. Run it from the directory the record was made in.
+no secret is needed. A run of a Linux image is replayed whole, its clock and
+random numbers too, and writes to no shared directory. Exit code 3 if the
+workload asks for anything the record does not have next. Run it from the
+directory the record was made in.
 ```
 
 ## Examples

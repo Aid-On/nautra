@@ -3,6 +3,7 @@
 
 import env
 import fs
+import hash
 import hex
 import io
 import json
@@ -282,14 +283,19 @@ local effect fn linux_name(line: grants.RunLine) -> String = {
   path.basename((reference.parse(line.image) |> result.map_err((e) => "'${line.image}': ${e}")!).repository)
 }
 
-local effect fn prepare_linux(asked: grants.RunLine) -> Value = {
+local effect fn prepare_linux(asked: grants.RunLine, mode: String, written: List[String]) -> Value = {
   grants.fits_linux(asked)!
   let line = { ...asked, grants: published(asked.grants, false)! }
   guard not is_file_word(line.image)! else err("--linux runs an image by its name, and '${line.image}' is a file")!
-  let (secrets, auths) = credentials(line, true)!
+  let (secrets, auths) = credentials(line, mode != "replay")!
   let (store_dir, _, manifest, launch, _) = linux_image(line)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image)!)!, value.object([("compiled", value.string(store.compiled_dir()!))] + (if mode == "" then [] else [("linux_record", value.object([
+    ("path", value.string(line.grants.record)),
+    ("mode", value.string(mode)),
+    ("run", value.array(written |> list.map(value.string))),
+    ("cwd", value.string(env.cwd()!)),
+  ]))])))
 }
 
 
@@ -317,7 +323,7 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
   for mount in written_as.grants.mounts {
     guard fs.is_dir(mount.host) else err("cannot mount '${mount.host}': it is not a directory")!
   }
-  guard not written_as.grants.linux else prepare_linux(written_as)!
+  guard not written_as.grants.linux else prepare_linux(written_as, mode, written)!
   guard not written_as.grants.warm else err("--warm is for a Linux image: write --linux with it")!
   let target = locate(written_as)!
   let argv = [target.name] + (if list.is_empty(written_as.args) then target.config.args else written_as.args)
@@ -502,6 +508,8 @@ local effect fn run_given(line: grants.RunLine, composed: compose.Composition?, 
   })!
   if outcome.error != "" then {
     eprintln("nautra: ${outcome.error}")
+  } else if mode == "replay" and line.grants.linux then {
+    eprintln("nautra: the run matches its record: nothing sent, nothing written")
   } else if mode == "replay" then {
     eprintln("nautra: the run matches its record: ${outcome.replayed} exchange(s) replayed, nothing sent")
   } else if mode == "resume" then {
@@ -528,14 +536,30 @@ fn written_line(args: List[String]) -> List[String] = {
 
 // The first line of a record, when the file is one.
 local effect fn record_header(file: String) -> Value? = {
-  let first = fs.read_text(file)? |> option.flat_map((text) => list.first(string.lines(text)))
-  first |> option.flat_map((line) => json.parse(line)?) |> option.filter((doc) => value.get_int(doc, "record") == some(1))
+  let data = fs.read_bytes(file)?
+  let first = data |> option.flat_map((all) => list.first(string.lines(bytes.to_string_lossy(bytes.slice(all, 0, int.min(bytes.len(all), MOST_HEADER))))))
+  first |> option.flat_map((line) => json.parse(line)?) |> option.filter((doc) => list.contains([some(1), some(LINUX_RECORD)], value.get_int(doc, "record")))
+}
+
+local let MOST_HEADER = 4194304
+
+local let LINUX_RECORD = 2
+
+local fn is_linux_record(header: Value) -> Bool = value.get_int(header, "record") == some(LINUX_RECORD)
+
+local let RECORD_END = 137
+
+local fn linux_end(all: Bytes) -> Int? = {
+  let n = bytes.len(all)
+  if n < RECORD_END or hash.sha256_hex(bytes.slice(all, 0, n - 32)) != hex.encode(bytes.slice(all, n - 32, n)) then none
+  else bytes.get_i64_le(all, n - RECORD_END + 1)
 }
 
 // Runs again the line a record was made with, following the record:
 // "replay" answers every exchange from it, "resume" continues after it.
 local effect fn follow_record(file: String, mode: String) -> Int = {
   let header = record_header(file)! |> option.to_result("${file} is not a nautra record")!
+  guard mode == "replay" or not is_linux_record(header) else err("a recorded run of a Linux image cannot be resumed yet; `nautra replay ${file}` runs it again")!
   let written = (value.get_array(header, "run") ?? []) |> list.filter_map((arg) => value.as_string(arg)?)
   let made_in = value.get_string(header, "cwd") ?? ""
   guard made_in == "" or made_in == env.cwd()! else err("this run was recorded in ${made_in}; run this from there, so its paths mean the same")!
@@ -1485,6 +1509,33 @@ local fn texts(items: List[String]) -> Value = value.array(items |> list.map((it
 // as one JSON object.
 type View = { lines: List[String], doc: Value }
 
+local effect fn linux_record_view(file: String, header: Value) -> View = {
+  let all = fs.read_bytes(file)!
+  let exit = linux_end(all)
+  let said = (name: String) => image.printable(value.get_string(header, name) ?? "?")
+  let written = (value.get_array(header, "run") ?? []) |> list.filter_map((arg) => value.as_string(arg)?)
+  View {
+    lines: [
+      "record    ${file}",
+      "kernel    sha256:${said("kernel")}",
+      "processor ${said("processor")}",
+      "run       ${image.printable(list.join(written, " "))}",
+      "in        ${said("cwd")}",
+      "size      ${bytes.len(all)} bytes",
+      "state     ${match exit { some(code) => "finished, exit code ${code}", none => "not whole: the run did not end, or the file was changed; it cannot be replayed" }}",
+    ],
+    doc: value.object([
+      ("record", value.string(file)),
+      ("kernel", value.string("sha256:${said("kernel")}")),
+      ("processor", value.string(said("processor"))),
+      ("run", texts(written)),
+      ("cwd", value.string(said("cwd"))),
+      ("size", value.int(bytes.len(all))),
+      ("state", value.string(if option.is_some(exit) then "finished" else "not whole")),
+    ] + (match exit { some(code) => [("exit_code", value.int(code))], none => [] })),
+  }
+}
+
 // What a record holds, read without running anything: the workload, the
 // line it was run with, and how far the run got.
 local effect fn record_view(file: String) -> View = {
@@ -1634,8 +1685,8 @@ local effect fn cmd_inspect(args: List[String]) -> Int = {
   }
   // A record is a file that says it is one, however it is named; a .wasm
   // file is one written as a file; any other word is an image or a run.
-  let record = fs.is_file(text) and option.is_some(record_header(text)!)
-  let view = if record then record_view(text)!
+  let header = if fs.is_file(text) then record_header(text)! else none
+  let view = if option.is_some(header) then (if is_linux_record(header ?? value.null()) then linux_record_view(text, header ?? value.null())! else record_view(text)!)
     else if is_file_word(text)! then file_view(text)!
     else named_view(text)!
   println(if wanted then json.stringify(view.doc) else list.join(view.lines, "\n"))

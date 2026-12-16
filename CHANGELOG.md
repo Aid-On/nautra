@@ -5,6 +5,17 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/Aid-On/nautra/releases).
 
+## Unreleased
+
+### Added
+
+- `--record` with `--linux`. A run of a Linux image is recorded whole, its
+  clock, random numbers, network, input, signals, shared directories and the
+  turns of its threads, and `nautra replay` makes the same run again from the
+  record, sending and writing nothing
+  ([ADR-0015](docs/adr/0015-a-linux-run-that-can-be-replayed.md)). Not with
+  `--warm`, `-p` or tools.
+
 ## 0.7.2 — 2026-12-15
 
 ### Fixed

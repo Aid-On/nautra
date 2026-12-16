@@ -36,7 +36,7 @@ let GRANTS = list.join([
   "                                 HTTP service, the port it binds for one that listens itself",
   "      --linux                    IMAGE is a Linux image (linux/arm64), run on nautra's",
   "                                 kernel in Wasm under the same grants; slower, and",
-  "                                 without --record and --fuel",
+  "                                 without --fuel",
   "  -i, --interactive              this terminal's stdin",
   "  -m, --memory SIZE              a memory ceiling (64m, 1g)",
   "      --timeout DURATION         a deadline (500ms, 30s, 2m)",
@@ -136,7 +136,8 @@ fn of(command: String) -> String? = match command {
                                    when an image that names a registry is fetched
                                    (missing: when it is not stored, as without this)
     -q, --quiet                    do not say that an image is being pulled
-        --record FILE              also write the run's exchanges to FILE
+        --record FILE              also write the run's exchanges to FILE; with --linux,
+                                   everything the program is told
         --resume FILE              continue a recorded run that stopped
 
   The line is Docker's, where Docker has the word. One-letter options go
@@ -158,8 +159,10 @@ fn of(command: String) -> String? = match command {
 
   Runs a recorded run again from FILE (written by `run --record FILE`). Every
   exchange is answered from the record: nothing is sent, no tool is started,
-  no secret is needed. Exit code 3 if the workload asks for anything the
-  record does not have next. Run it from the directory the record was made in.
+  no secret is needed. A run of a Linux image is replayed whole, its clock and
+  random numbers too, and writes to no shared directory. Exit code 3 if the
+  workload asks for anything the record does not have next. Run it from the
+  directory the record was made in.
   """),
   "build" => some("""
   Usage: nautra build [-q] [-t NAME]… [-f Nautrafile] [PATH]

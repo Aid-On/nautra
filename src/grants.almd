@@ -607,7 +607,7 @@ fn fits_linux(line: RunLine) -> Unit! = {
   let g = line.grants
   guard not g.warm or list.is_empty(g.ports) else err("--warm: the program is started before there is a run, so it cannot listen on a published port")
   guard g.fuel == 0 else err("--linux: --fuel counts a Wasm workload's work, and a Linux image has none to count; use --timeout")
-  guard g.record == "" else err("--linux: a run of a Linux image cannot be recorded yet")
+  guard not g.warm or g.record == "" else err("--warm: the program is started before there is a run, so the run cannot be recorded from its start")
   guard not g.declared_only else err("--linux: a Linux image declares nothing to hold the run to")
   guard not g.warm or list.is_empty(g.secrets) else err("--warm: the program is started before there is a run, so it cannot hold a run's secret")
   ok(())
@@ -627,7 +627,8 @@ test "a Linux image takes its command from the line, and not what it cannot have
   assert_eq(line.args, ["sh", "-c", "id"])
   assert_eq(fits_linux(line), ok(()))
   assert_eq(list.sort(reached_ports(line.grants)), [443, 8443])
-  for refused in [["--linux", "--warm", "-p", "80:80", "./a.disk", "sh"], ["--linux", "--fuel", "9", "./a.disk", "sh"], ["--linux", "--record", "r", "./a.disk", "sh"], ["--linux", "--declared-only", "./a.disk", "sh"]] {
+  assert_eq(fits_linux(parse_run(["--linux", "--record", "r", "./a.disk", "sh"])!), ok(()))
+  for refused in [["--linux", "--warm", "-p", "80:80", "./a.disk", "sh"], ["--linux", "--fuel", "9", "./a.disk", "sh"], ["--linux", "--warm", "--record", "r", "./a.disk", "sh"], ["--linux", "--declared-only", "./a.disk", "sh"]] {
     assert(result.is_err(fits_linux(parse_run(refused)!)))
   }
   assert(not nothing().linux)
