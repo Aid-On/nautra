@@ -602,6 +602,9 @@ async function boot(){
     vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235m${T("exited",{code})}\x1b[0m\r\n`);st.running=false;st.typed="";setPhase("exit")});
     if(st.phase==="boot")setPhase("busy");
     term.open(box);fit.fit();
+    // xterm asks for no capitals and no correction, which not every phone keyboard heeds. The
+    // e-mail keyboard is one for Latin letters that starts with a small one, and it has a space key.
+    term.textarea?.setAttribute("inputmode","email");
     const observer=new ResizeObserver(()=>{if(box.clientWidth&&box.clientHeight)fit.fit()});observer.observe(box);
     linux={vm,term,observer};
     term.onData((d)=>{
