@@ -172,6 +172,13 @@ pub fn nt_bundle(request: &str) -> String {
     }
 }
 
+pub fn nt_seed(request: &str) -> String {
+    let words: Vec<&str> = request.split('\n').collect();
+    let (Some(from), Some(to), Some(mark)) = (words.first(), words.get(1), words.get(2)) else { return "usage".into() };
+    translated::seed_later(from.into(), to.into(), mark.into());
+    String::new()
+}
+
 static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
 static KERNEL_CODE: &[u8] = include_bytes!("engine/kernel.cwasm");
 
@@ -482,6 +489,9 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     }
     let deadline = Deadline::arm(limits.timeout_ms);
     let kept = request["compiled"].as_str().filter(|dir| !dir.is_empty()).map(std::path::Path::new);
+    if request["bundle_in_place"] == json!(true) {
+        translated::BUNDLE_IN_PLACE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
@@ -497,7 +507,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
                 None
             };
             let input = kernel_input::Input::of(request, capture.map(|capture| capture.stdin.as_slice()));
-            match kernel_net::KernelNet::of(gate, input, request) {
+            match kernel_net::KernelNet::of(gate, audit.clone(), input, request) {
                 Ok(net) => Some(net),
                 Err(reason) => return refused(reason),
             }

@@ -117,7 +117,8 @@ fn half_lanes(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   let n = bits.field(i, 5, 5)
   let d = bits.field(i, 0, 5)
   let narrow = bits.field(i, 12, 5) == 22
-  var out = if narrow and q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+  var out = bytes.zeros(16)
+  if narrow and q == 1 then bytes.copy_from(out, regs, 0, vat(d), 16)
   for k in list.range(0, 4) {
     if narrow then put_lane(out, 2, q * 4 + k, to_half(doubled(lane(regs, n, 4, k))))
     else put_lane(out, 4, k, halved(from_half(lane(regs, n, 2, q * 4 + k))))
@@ -438,7 +439,8 @@ fn precision(mut regs: Bytes, i: Int, flags: Int) -> Int = {
   if bits.bit(i, 22) == 0 and u == 0 then half_lanes(regs, i, flags)
   else if bits.bit(i, 22) == 0 or (u == 1 and opcode == 23) then -1
   else if opcode == 22 then {
-    var out = if q == 1 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+    var out = bytes.zeros(16)
+    if q == 1 then bytes.copy_from(out, regs, 0, vat(d), 16)
     for k in list.range(0, 2) {
       let raw_lane = lane(regs, n, 8, k)
       let v = float.from_bits(raw_lane)
@@ -1067,7 +1069,8 @@ fn more_shift(mut regs: Bytes, i: Int, flags: Int, q: Int, single: Bool) -> Int 
   else if narrowing then {
     let half = if single then 1 else 8 / eb
     let from = if q == 1 and not single then half else 0
-    var out = if from > 0 then bytes.slice(regs, vat(d), vat(d) + 16) else bytes.zeros(16)
+    var out = bytes.zeros(16)
+    if from > 0 then bytes.copy_from(out, regs, 0, vat(d), 16)
     let source_signed = (opcode == 16 or opcode == 17) and u == 1 or (opcode >= 18 and u == 0)
     let sign = if source_signed then 0 else 1
     for k in list.range(0, half) {
