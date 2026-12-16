@@ -70,10 +70,53 @@ function pipe() {
 
 // WebKit up to iOS 27.2 kills the page on a tail call from one Wasm instance to another
 // (bugs.webkit.org/show_bug.cgi?id=325447), which is how one translated region goes on to the
-// next. There, find answers that it knows no next region, and enter's loop goes on instead.
+// next. There, a region is told that there is no next one, and returns to the loop below, which
+// calls it: a plain call between instances is safe.
 // Every browser on iOS is WebKit; only Chromium's also say Chrome.
 const agent = globalThis.navigator?.userAgent ?? "";
 const tailCalls = !(/AppleWebKit\//.test(agent) && !/Chrom(e|ium)\//.test(agent));
+
+// The loop, in Wasm: going back to JavaScript after every region is several times slower.
+//   none(pc) = -1                    what a region is given for find
+//   go(mem, size, regs, budget, done, cache, slot):
+//     loop
+//       total = code[slot](mem, size, regs, budget, done)
+//       if total <= done, return done;  done = total
+//       if done >= budget or regs.stop, return done
+//       slot = the cache's answer for regs.pc, or find(regs.pc);  if slot < 0, return done
+const uleb = (n) => (n < 128 ? [n] : [(n & 127) | 128, ...uleb(n >> 7)]);
+const section = (id, body) => [id, ...uleb(body.length), ...body];
+const named = (s) => [s.length, ...enc.encode(s)];
+const func = (locals, body) => [...uleb(locals.length + body.length + 1), ...locals, ...body, 0x0b];
+const I32 = 0x7f, I64 = 0x7e;
+const get = (n) => [0x20, n], set = (n) => [0x21, n], tee = (n) => [0x22, n];
+const load = (offset) => [0x29, 3, ...uleb(offset)];
+const leave = [0x04, 0x40, ...get(4), 0x0f, 0x0b]; // if: return done
+const LOOP = new Uint8Array([
+  0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  ...section(1, [3, 0x60, 5, I32, I64, I32, I64, I64, 1, I64, 0x60, 1, I64, 1, I32, 0x60, 7, I32, I64, I32, I64, I64, I32, I32, 1, I64]),
+  ...section(2, [3, ...named("env"), ...named("memory"), 2, 0, 0, ...named("env"), ...named("code"), 1, 0x70, 0, 0, ...named("env"), ...named("find"), 0, 1]),
+  ...section(3, [2, 1, 2]),
+  ...section(7, [2, ...named("none"), 0, 1, ...named("go"), 0, 2]),
+  ...section(10, [2,
+    ...func([0], [0x41, 0x7f]),
+    ...func([3, 1, I64, 1, I64, 1, I32], [
+      0x03, 0x40,
+      ...get(0), ...get(1), ...get(2), ...get(3), ...get(4), ...get(6), 0x11, 0, 0, ...set(7),
+      ...get(7), ...get(4), 0x57, ...leave,
+      ...get(7), ...set(4),
+      ...get(4), ...get(3), 0x59, ...leave,
+      ...get(2), ...load(AT_STOP), 0x50, 0x45, ...leave,
+      ...get(2), ...load(AT_PC), ...set(8),
+      ...get(5), 0x04, 0x40,
+      ...get(5), ...get(8), 0x42, 2, 0x88, 0xa7, 0x41, ...[0xff, 0xff, 3], 0x71, 0x41, 4, 0x74, 0x6a, ...tee(9),
+      ...load(0), ...get(8), 0x51, 0x04, 0x40,
+      ...get(9), ...load(8), 0xa7, ...set(6), 0x0c, 2,
+      0x0b, 0x0b,
+      ...get(8), 0x10, 0, ...tee(6), 0x41, 0, 0x48, ...leave,
+      0x0c, 0, 0x0b, 0x00,
+    ])]),
+]);
 
 export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, refused = () => {}, kernel = "kernel.wasm", memoryMiB = 64, translate = true, chain = tailCalls }) {
   const module = await WebAssembly.compileStreaming(fetch(kernel));
@@ -205,6 +248,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
   };
 
   let translating = translate;
+  let between = null; // the loop's none and go, where regions do not chain
   const jit = {
     pages: new Set(),
     table: new WebAssembly.Table({ element: "anyfunc", initial: 0 }),
@@ -218,7 +262,6 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       if (jit.cache) u8().fill(0, jit.cache, jit.cache + CACHE_SLOTS * 16);
     },
     find: (pc) => {
-      if (!chain) return -1;
       const slot = jit.entries.get(`${jit.space}:${pc}`);
       if (slot === undefined) return -1;
       if (jit.cache) {
@@ -246,7 +289,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       let count = 0;
       for (let k = 1; k < pairs.length; k += 2) count = Math.max(count, Number(pairs[k]) + 1);
       try {
-        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: jit.find, crypto: unsigned((op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m)) } });
+        const { instance } = await WebAssembly.instantiate(wasm, { env: { memory, code: jit.table, find: between ? between.none : jit.find, crypto: unsigned((op, rb, d, n, m) => sealed(op, u8().subarray(rb + 512, rb + 1024), d, n, m)) } });
         const first = jit.table.grow(count);
         for (let k = 0; k < count; k++) {
           const run = instance.exports[String(k)];
@@ -274,7 +317,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     enter: (space, mem, regs, cache, budget) => {
       if (!translating) return -1n;
       const area = block(cache);
-      if (chain && area.len >= CACHE_SLOTS * 16) {
+      if (area.len >= CACHE_SLOTS * 16) {
         if (jit.cache !== area.base || jit.space !== space) {
           jit.cache = area.base;
           jit.space = space;
@@ -285,14 +328,14 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       const g = block(mem);
       const r = block(regs);
       if (r.len < 1024) return 0n;
-      dv().setUint32(r.base + AT_CACHE, jit.cache, true);
+      dv().setUint32(r.base + AT_CACHE, between ? 0 : jit.cache, true);
       let done = 0n;
       while (done < budget) {
         if (dv().getBigInt64(r.base + AT_STOP, true) !== 0n) break;
         const slot = jit.entries.get(`${space}:${dv().getBigInt64(r.base + AT_PC, true)}`);
         const run = slot === undefined ? null : jit.runs[slot];
         if (!run) break;
-        const total = run(g.base, BigInt(g.len), r.base, budget, done);
+        const total = between ? between.go(g.base, BigInt(g.len), r.base, budget, done, jit.cache, slot) : run(g.base, BigInt(g.len), r.base, budget, done);
         if (total <= done) break;
         done = total;
       }
@@ -407,6 +450,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
 
   const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: all(wasi), nautra_kernel: all(nautra_kernel) });
   memory = instance.exports.memory;
+  if (!chain) between = (await WebAssembly.instantiate(LOOP, { env: { memory, code: jit.table, find: jit.find } })).instance.exports;
   let line = "";
   let ended = false;
   const done = WebAssembly.promising(instance.exports._start)()

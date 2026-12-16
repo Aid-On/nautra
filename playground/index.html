@@ -474,7 +474,7 @@ const byTouch=matchMedia("(max-width: 1023.98px), (pointer: coarse)");
 
 // What the page shows follows one state. phase is the runtime's; typed is the line the user has
 // typed and not yet sent (the terminal edits only by Backspace); running is a line sent and no prompt back yet.
-const st={phase:"off",typed:"",running:false,pulse:0,last:null,entries:[],active:"",progress:null,tail:"",view:"terminal",seen:0,menu:false};
+const st={phase:"off",typed:"",running:false,pulse:0,last:null,entries:[],active:"",progress:null,tail:"",view:"terminal",seen:0,menu:false,next:""};
 const key=$("key");
 // xterm moves the text by the finger's every step and stops with it; where the phone scrolls, it is kept out of it.
 const touch=matchMedia("(pointer: coarse)");
@@ -498,13 +498,13 @@ function render(){
   $("failed").hidden=p!=="failed";
   $("standby").hidden=p!=="off";
   $("xt").style.visibility=p==="off"||p==="boot"||p==="failed"?"hidden":"visible";
-  const usable=p==="shell"&&!st.running;
+  const usable=(p==="shell"||p==="python")&&!st.running;
   if(!usable&&st.menu)closeMenu(false);
   $("trigger").disabled=!usable;
   $("enter").disabled=!connected;$("enter").classList.toggle("ready",connected&&!!st.typed);
   const hint=$("hint");
   hint.textContent=T(p==="boot"?"h_boot":p==="busy"?"h_busy":p==="python"?"h_python":p==="exit"?"h_exit":p==="failed"?"h_failed":!powered?"h_off":st.typed?"h_typed":"h_idle");
-  hint.classList.toggle("idle-hint",usable&&!st.typed);
+  hint.classList.toggle("idle-hint",p==="shell"&&usable&&!st.typed);
   const pulse=st.pulse>0,result=connected&&!pulse?st.last?.result:undefined;
   $("pipe").className="pipe"+(connected?" on":"")+(pulse?" pulse":"")+(result?" r-"+result:"")+(result==="sent"?" ok":"");
   $("pstate").textContent=T(!connected?"disconnected":pulse?"checking":st.last?"o_"+st.last.result+"_d":"connected");
@@ -571,7 +571,7 @@ function stop(){
   current=null;
   if(linux){linux.vm.stop();linux.term.dispose();linux.observer.disconnect();linux=null}
   $("xt").innerHTML="";
-  st.typed="";st.running=false;st.pulse=0;st.last=null;st.tail="";
+  st.typed="";st.running=false;st.pulse=0;st.last=null;st.tail="";st.next="";
 }
 function powerOff(){stop();setPhase("off")}
 
@@ -608,7 +608,11 @@ async function boot(){
       st.tail=(st.tail+t).slice(-40);
       const atShell=st.tail.endsWith(PROMPT),atPython=/(>>>|\.\.\.) $/.test(st.tail);
       if(!ready){if(atShell){ready=true;st.running=true;vm.write('echo "API_TOKEN=$API_TOKEN"\r')}return}
-      if(atShell||atPython){st.running=false;st.typed="";setPhase(atShell?"shell":"python")}
+      if(atShell||atPython){
+        st.running=false;st.typed="";setPhase(atShell?"shell":"python");
+        // A preset chosen in Python waited for the shell; it goes in once this prompt is written.
+        if(atShell&&st.next){const cmd=st.next;st.next="";setTimeout(()=>{if(current===me)loadPreset(cmd)})}
+      }
       else if(st.running&&st.phase!=="busy")setPhase("busy");
     };
     // The kernel refuses a name or an address no grant answers before any connection; it says so, and it goes in the log.
@@ -681,7 +685,14 @@ $("enter").addEventListener("pointerdown",(e)=>e.preventDefault());
 $("enter").addEventListener("mousedown",(e)=>e.preventDefault());
 $("enter").addEventListener("click",()=>linux?.send("\r"));
 function loadPreset(cmd){
-  if(!linux||st.phase!=="shell"||st.running)return;
+  if(!linux||st.running)return;
+  // The presets are the shell's: leave Python first. An open block ends at an empty line.
+  if(st.phase==="python"){
+    const open=st.tail.endsWith("... ");
+    st.next=cmd;linux.send("\x7f".repeat([...st.typed].length)+(open?"\r":"")+"exit()\r");
+    return;
+  }
+  if(st.phase!=="shell")return;
   // A line not yet sent gives way to the preset.
   linux.term.scrollToBottom();
   linux.vm.write("\x7f".repeat([...st.typed].length)+cmd);st.typed=cmd;render();
