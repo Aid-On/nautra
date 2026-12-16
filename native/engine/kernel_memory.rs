@@ -22,7 +22,26 @@ fn given_back(range: &mut [u8]) -> (usize, usize) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
+fn given_back(range: &mut [u8]) -> (usize, usize) {
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(65536);
+    let at = range.as_ptr() as usize;
+    let from = at.next_multiple_of(page) - at;
+    let to = ((at + range.len()) / page * page).saturating_sub(at);
+    if from >= to {
+        return (0, 0);
+    }
+    let inner = &mut range[from..to];
+    let wanted = inner.as_mut_ptr().cast::<libc::c_void>();
+    let got = unsafe { libc::mmap(wanted, inner.len(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
+    if got == wanted {
+        (from, to)
+    } else {
+        (0, 0)
+    }
+}
+
+#[cfg(not(unix))]
 fn given_back(_range: &mut [u8]) -> (usize, usize) {
     (0, 0)
 }

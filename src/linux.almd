@@ -89,6 +89,10 @@ local let GUEST_MEMORY = 1073741824
 
 local let KERNEL_SETTINGS = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_JIT", "NAUTRA_KERNEL_HOT", "NAUTRA_KERNEL_STATS"]
 
+local let HOT_AHEAD = "50"
+
+local let HOT_RUN = "150"
+
 fn kernel_names(g: grants.Grants) -> List[String] =
   (g.net + (g.secrets |> list.flat_map((s) => s.hosts)) + (g.auths |> list.map((a) => a.host)) + (g.only |> list.map((o) => o.host)))
     |> list.map((rule) => if rule.host == grants.PUBLIC or rule.host == "*" then "*" else rule.host)
@@ -141,7 +145,11 @@ effect fn on_kernel(store_dir: String, m: oci.Manifest, launch: Launch, env_pair
   let started = (env_pairs |> list.flat_map(((name, text)) => ["--env", "${name}=${text}"]))
     + (if launch.user == "" then [] else ["--user", launch.user])
     + (if launch.workdir == "" then [] else ["--workdir", launch.workdir])
-  let own = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
+  let asked = KERNEL_SETTINGS |> list.filter_map((name) => env.get(name) |> option.map((text) => (name, text)))
+  let own = match env.get("NAUTRA_KERNEL_HOT") {
+    some(_) => asked,
+    none => asked + [("NAUTRA_KERNEL_HOT", if until_idle then HOT_AHEAD else HOT_RUN)],
+  }
   let layers_mount = grants.Mount { host: dir, guest: LAYERS, readonly: true, staged: false }
   let kept_dir = path.join(disks()!, "kept")
   let (kept, why) = if g.warm then kept_guest(kernel, kept_dir, layers_mount, layered + started, launch.args, own)! else ("", "")

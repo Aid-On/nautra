@@ -149,6 +149,13 @@ fn file_for<C: Code>(dir: &Path, engine: &Engine, bytes: &[u8]) -> PathBuf {
     dir.join(format!("{}-{}-{engine_id}.cwasm", C::KIND, hex(&mark(bytes))))
 }
 
+pub(super) fn has_sealed(dir: &Path, engine: &Engine, digest: &str) -> bool {
+    let mut made_by = Sha256::new();
+    std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
+    let engine_id = hex(&made_by.finalize()[..8]);
+    dir.join(format!("{}-{digest}-{engine_id}.cwasm", Sealed::KIND)).is_file()
+}
+
 pub(super) fn kept_mapped(dir: &Path, engine: &Engine, digest: &str) -> Option<Module> {
     let mut made_by = Sha256::new();
     std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
