@@ -66,7 +66,7 @@ The seed is for nautra's own checks, and is not offered to users here.
 
 ## 4. The place is the kernel's imports
 
-`kernel.wasm` has 43 imports. Each is put in one class:
+Each import of `kernel.wasm` is put in one class:
 
 | Class | Imports | On replay |
 | --- | --- | --- |
@@ -75,6 +75,7 @@ The seed is for nautra's own checks, and is not offered to users here.
 | shared directory | its names and files, and errors of writing to it | answered from the record |
 | image | `layer_*` | the same image, by digest |
 | output | standard output and error, what `net_send` is given, changes to a shared directory, the exit code | compared with the record, and not sent or written |
+| audit | `net_refused`: what the kernel refused, for `--audit` | not written again; the kernel does not use the answer |
 | engine | `load`, `enter`, `clear`, `drop`, `vacate` | done again; must not change a result |
 
 CI fails for an import that is in no class. A source of difference cannot then

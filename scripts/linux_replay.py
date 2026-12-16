@@ -68,6 +68,7 @@ CLASSES = {
     "shared directories, through tell and told": "fd_read fd_close fd_prestat_get fd_prestat_dir_name path_open fd_filestat_get path_filestat_get fd_readdir path_create_directory path_remove_directory path_unlink_file path_rename",
     "image": "layer_open layer_size layer_read",
     "output": "fd_write proc_exit exit",
+    "audit": "net_refused",
     "engine": "load enter clear drop vacate",
     "record": "slice_ended slice_next tell told_size told shown",
 }
@@ -328,6 +329,14 @@ expect("a network: the replay sent nothing", len(asked) == 3, asked)
 expect("a network: the record and the output do not hold the key", real.encode() not in tape.read_bytes() and real.encode() not in out and out.count(b"50") >= 3, out)
 other = run(FETCH, replay=tape, **{k: v for k, v in net.items() if k != "API_KEY"})
 expect("a network: no key is needed to replay", matched(other)[:2] == (0, out), seen(other))
+
+audit = work / "refused.jsonl"
+REFUSED = "import socket\ntry: socket.create_connection(('192.0.2.1', 9), 5)\nexcept OSError as error: print('refused', error.errno)"
+made = run(REFUSED, "--audit", str(audit), record=work / "refused")
+said = audit.read_text()
+again = run(REFUSED, replay=work / "refused")
+expect("a refused connection: it is in the audit when recorded", made.stdout.startswith(b"refused") and "192.0.2.1" in said, (seen(made), said))
+expect("a refused connection: the replay is refused the same and adds nothing to the audit", matched(again)[:2] == (0, made.stdout) and audit.read_text() == said, (seen(again), audit.read_text()))
 
 
 def stopped(name, *options, after=None):
