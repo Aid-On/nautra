@@ -113,9 +113,7 @@ local effect fn seed_ahead(store_dir: String, digest: String) -> Unit = {
   let from = ahead_dir(store_dir, digest)
   let mark = path.join(path.join(compiled, "seeded"), string.strip_prefix(digest, "sha256:") ?? digest)
   if compiled != "" and fs.is_dir(from) and not fs.is_file(mark) then {
-    let _ = engine.nt_seed("${from}\n${compiled}")
-    fs.mkdir_p(path.join(compiled, "seeded"))!
-    fs.write_text(mark, "")!
+    let _ = engine.nt_seed("${from}\n${compiled}\n${mark}")
   }
 }
 
