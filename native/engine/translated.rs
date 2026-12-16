@@ -91,13 +91,14 @@ struct Waiting {
     made: Receiver<Result<Module, String>>,
 }
 
-type Job = Box<dyn FnOnce() + Send>;
+type Job = Box<dyn FnOnce(bool) + Send>;
 
 #[derive(Default)]
 struct Queue {
     urgent: std::collections::VecDeque<Job>,
     later: std::collections::VecDeque<Job>,
     closed: bool,
+    left: bool,
     running: usize,
 }
 
@@ -127,19 +128,32 @@ impl Pool {
         ready.notify_one();
     }
 
-    fn finish(&mut self) {
-        let (lock, ready) = &*self.shared;
-        if let Ok(mut queue) = lock.lock() {
-            queue.closed = true;
-            ready.notify_all();
-            while !self.workers.is_empty() && (queue.running > 0 || !queue.urgent.is_empty() || !queue.later.is_empty()) {
-                queue = match ready.wait(queue) {
-                    Ok(queue) => queue,
-                    Err(_) => break,
-                };
-            }
+    fn finish(&mut self, wait: bool) -> bool {
+        if self.workers.is_empty() {
+            return false;
         }
         self.workers.clear();
+        let (lock, ready) = &*self.shared;
+        let Ok(mut queue) = lock.lock() else { return true };
+        queue.closed = true;
+        ready.notify_all();
+        if wait {
+            while queue.running > 0 || !queue.urgent.is_empty() || !queue.later.is_empty() {
+                queue = match ready.wait(queue) {
+                    Ok(queue) => queue,
+                    Err(_) => return true,
+                };
+            }
+            return false;
+        }
+        queue.left = true;
+        let mut queued: Vec<Job> = queue.urgent.drain(..).chain(queue.later.drain(..)).collect();
+        let behind = queue.running > 0 || !queued.is_empty();
+        drop(queue);
+        for job in queued.drain(..) {
+            job(false);
+        }
+        behind
     }
 }
 
@@ -147,12 +161,12 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
     let (lock, ready) = shared;
     let mut used = false;
     loop {
-        let job = {
+        let (job, whole) = {
             let Ok(mut queue) = lock.lock() else { return };
             loop {
                 if let Some(job) = queue.urgent.pop_back().or_else(|| queue.later.pop_front()) {
                     queue.running += 1;
-                    break job;
+                    break (job, !queue.left);
                 }
                 if queue.closed {
                     return;
@@ -174,7 +188,7 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             }
         };
         let running = Running(shared);
-        job();
+        job(whole);
         drop(running);
         used = true;
     }
@@ -324,11 +338,12 @@ impl Drop for Translated {
         }
         super::stamp("drop-begin");
         seeded();
-        self.pool.finish();
+        let in_place = BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed);
+        let behind = self.pool.finish(in_place);
         super::stamp("pool-finished");
         self.write_down();
         super::stamp("written");
-        if self.wants_bundles && !BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) {
+        if (self.wants_bundles || behind) && !in_place {
             super::stamp("spawn-bundle");
             if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
                 let _ = std::process::Command::new(me)
@@ -870,6 +885,21 @@ fn seed(from: &Path, to: &Path) {
     }
 }
 
+fn compile_left(dir: &Path, engine: &wasmtime::Engine) {
+    let Ok(entries) = std::fs::read_dir(dir.join("wasm")) else { return };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let Ok(name) = entry.file_name().into_string() else { continue };
+        if name.starts_with('.') || compiled::has_sealed(dir, engine, &name) {
+            continue;
+        }
+        let Ok(wasm) = std::fs::read(entry.path()) else { continue };
+        if compiled::written(&compiled::mark(&wasm)) != name {
+            continue;
+        }
+        let _ = compiled::code::<compiled::Sealed>(Some(dir), engine, &wasm);
+    }
+}
+
 pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
     let index = dir.join("index");
     let lock = index.join(".bundling");
@@ -881,6 +911,7 @@ pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
     if std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).is_err() {
         return;
     }
+    compile_left(dir, engine);
     let shards: Vec<i64> = std::fs::read_dir(&index)
         .map(|entries| entries.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_str().and_then(|n| i64::from_str_radix(n, 16).ok())).collect())
         .unwrap_or_default();
@@ -1079,10 +1110,13 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 let kept = caller.data().translated.kept.clone();
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
-                let job: Job = Box::new(move || {
+                let job: Job = Box::new(move |whole| {
                     if let Some(dir) = &kept {
                         private_dir(dir);
                         keep_wasm(dir, &compiled::written(&digest), &wasm);
+                    }
+                    if !whole {
+                        return;
                     }
                     let begun = std::time::Instant::now();
                     let made = compiled::code::<compiled::Sealed>(kept.as_deref(), &engine, &wasm).map(|sealed| sealed.0).map_err(|error| error.to_string());

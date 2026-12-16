@@ -914,12 +914,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
         Ok(deadline.hold(start.call_async(&mut store, ())).await)
     });
     stamp("guest-done");
-    if std::env::var_os("NAUTRA_EXIT_LEAVE").is_some() {
-        drop(std::mem::take(&mut store.data_mut().translated));
-        std::mem::forget(store);
-    } else {
-        drop(store);
-    }
+    drop(store);
     stamp("store-dropped");
     ended
 }
