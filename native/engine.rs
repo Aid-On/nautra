@@ -481,7 +481,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
             None
         };
         let layers = if kernel { kernel_layers::Layers::of(request) } else { Default::default() };
-        let tape = match if kernel { tape::Tape::of_environment() } else { Ok(Default::default()) } {
+        let tape = match if kernel { tape::Tape::of(request, &bytes, capture.is_some()) } else { Ok(Default::default()) } {
             Ok(tape) => tape,
             Err(reason) => return refused(reason),
         };
@@ -907,7 +907,12 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
         let start = instance
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
-        Ok(deadline.hold(start.call_async(&mut store, ())).await)
+        let ended = deadline.hold(start.call_async(&mut store, ())).await;
+        let code = match &ended {
+            Ok(()) => Some(0),
+            Err(error) => error.downcast_ref::<I32Exit>().map(|exit| i64::from(exit.0)),
+        };
+        Ok(std::mem::take(&mut store.data_mut().tape).finished(code).and(ended))
     })
 }
 
@@ -1006,6 +1011,9 @@ fn exit_report(result: Result<(), Error>, limits: &Limits) -> Value {
     // proc_exit arrives as an error but is an ordinary exit with its own code.
     if let Some(exit) = error.downcast_ref::<I32Exit>() {
         return json!({ "exit_code": exit.0 });
+    }
+    if let Some(left) = error.downcast_ref::<tape::Left>() {
+        return json!({ "exit_code": EXIT_LEFT_RECORD, "error": left.to_string() });
     }
     match error.downcast_ref::<Trap>() {
         Some(Trap::Interrupt) => json!({

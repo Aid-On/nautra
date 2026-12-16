@@ -109,6 +109,13 @@ A replay that asks for something other than what the record has next ends with
 exit code 3, as it does for a Wasm workload. It never goes on with an answer it
 made up.
 
+That it replays does not show that a record is the one that was made. One slice
+end moved by one instruction is another run that could have happened, and it
+replayed to the end. So a record carries a digest of all of itself, and of the
+output it ends with; one that was changed is refused before the program starts.
+Somebody who changes a record can also write its digest again. Only a receipt
+signed when the run ended says otherwise (step 4).
+
 ## 6. What a record holds
 
 Everything the program was told: what it read from the network and standard
