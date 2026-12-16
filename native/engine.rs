@@ -470,7 +470,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
                 None
             };
             let input = kernel_input::Input::of(request, capture.map(|capture| capture.stdin.as_slice()));
-            match kernel_net::KernelNet::of(gate, input, request) {
+            match kernel_net::KernelNet::of(gate, audit.clone(), input, request) {
                 Ok(net) => Some(net),
                 Err(reason) => return refused(reason),
             }
