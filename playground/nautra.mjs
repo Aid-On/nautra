@@ -378,6 +378,8 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       return BigInt(got.length);
     },
     signalled: () => 0n,
+    slice_ended: () => 0n,
+    slice_next: () => -1n,
     input_ready: () => (stdin.waiting || stdin.done ? 1n : 0n),
     layer_open: () => -1n,
     layer_size: () => -1n,

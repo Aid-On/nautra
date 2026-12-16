@@ -72,6 +72,14 @@ pub fn nk_vacate(_m: &[u8], _from: i64, _to: i64) -> i64 {
     0
 }
 
+pub fn nk_slice_ended(_bursts: i64, _ran: i64) -> i64 {
+    0
+}
+
+pub fn nk_slice_next() -> i64 {
+    -1
+}
+
 pub fn nk_signalled() -> i64 {
     0
 }
