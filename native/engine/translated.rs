@@ -291,6 +291,8 @@ impl Translated {
 
 pub(super) static PROBE: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
+pub(super) static BUNDLE_IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn probe(i: usize) {
     PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -303,7 +305,7 @@ impl Drop for Translated {
         }
         self.pool.finish();
         self.write_down();
-        if self.wants_bundles {
+        if self.wants_bundles && !BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) {
             if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
                 let _ = std::process::Command::new(me)
                     .arg("__bundle")
