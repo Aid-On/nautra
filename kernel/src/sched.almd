@@ -261,7 +261,7 @@ fn futex(mut m: Bytes, mut regs: Bytes, a0: Int, a1: Int, a2: Int, a3: Int, a4: 
         3 => int.band(old, int.bnot(arg)),
         _ => int.bxor(old, arg),
       }
-      bytes.put_u32_le(m, a4, int.band(new, 4294967295))
+      user.set_u32(m, a4, int.band(new, 4294967295))
       let one = futex_wake(maps.place_of(a0), user.signed(a2), all_bits())
       let yes = match cmp {
         0 => old == against,
@@ -450,7 +450,7 @@ fn wait_four(mut m: Bytes, want: Int, status_at: Int, options: Int, usage_at: In
   else {
     let e = reaped(user.signed(want), true, int.band(options, 2) != 0, int.band(options, 8) != 0, false)
     if e.pid != 0 then {
-      if status_at != 0 then bytes.put_u32_le(m, status_at, e.word)
+      if status_at != 0 then user.set_u32(m, status_at, e.word)
       if usage_at != 0 then {
         let _ = user.give(m, usage_at, bytes.zeros(144))
       }
@@ -552,7 +552,7 @@ fn framed(mut m: Bytes, mut regs: Bytes, sig: Int, a: state.Action, what: state.
     bytes.copy_from(f, regs, 608, cpu.at_v(), 512)
     bytes.put_i64_le(f, 4696, cpu.x(regs, 29))
     bytes.put_i64_le(f, 4704, cpu.x(regs, 30))
-    bytes.copy_from(m, f, at, 0, frame_size())
+    user.copy_in(m, at, f, 0, frame_size())
     cpu.set_x(regs, 0, sig)
     cpu.set_x(regs, 1, at)
     cpu.set_x(regs, 2, at + 128)

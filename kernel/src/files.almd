@@ -144,7 +144,7 @@ effect fn read_some(d: Int, mut m: Bytes, buf: Int, count: Int, at: Int) -> Int 
   else if v.kind == state.text_kind() then {
     let from = if at >= 0 then at else v.at
     let n = int.max(int.min(count, bytes.len(v.text) - from), 0)
-    bytes.copy_from(m, v.text, buf, from, n)
+    user.copy_in(m, buf, v.text, from, n)
     if at < 0 then moved(d, from + n)
     n
   }
@@ -156,19 +156,19 @@ effect fn read_some(d: Int, mut m: Bytes, buf: Int, count: Int, at: Int) -> Int 
         ok(h) => io.read(h, count) ?? bytes.new(),
         err(_) => bytes.new(),
       }
-      bytes.copy_from(m, got, buf, 0, bytes.len(got))
+      user.copy_in(m, buf, got, 0, bytes.len(got))
       bytes.len(got)
     }
   }
   else if v.kind == state.stdout_kind() or v.kind == state.stderr_kind() then -9
   else if v.kind == state.null_kind() then 0
   else if v.kind == state.zero_kind() or v.kind == state.full_kind() then {
-    bytes.copy_from(m, bytes.zeros(count), buf, 0, count)
+    user.copy_in(m, buf, bytes.zeros(count), 0, count)
     count
   }
   else if v.kind == state.random_kind() then {
     let n = int.min(count, 33554431)
-    bytes.copy_from(m, random.bytes(n), buf, 0, n)
+    user.copy_in(m, buf, random.bytes(n), 0, n)
     n
   }
   else if v.kind == state.pipe_kind() then (if reads(v) then pipe_read(v, m, buf, count) else -9)
@@ -189,7 +189,7 @@ fn pipe_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
   else if had == 0 then (if p.writers <= 0 then 0 else -11)
   else {
     let n = int.min(count, had)
-    bytes.copy_from(m, p.data, buf, 0, n)
+    user.copy_in(m, buf, p.data, 0, n)
     state.put_pipe(v.id, { ...p, data: if n == had then bytes.new() else bytes.slice(p.data, n, had) })
     state.went(state.object(v))
     n
@@ -202,7 +202,7 @@ fn event_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
   else if had == 0 then -11
   else {
     let single = int.band(v.flags, 1048576) != 0
-    bytes.put_i64_le(m, buf, if single then 1 else had)
+    user.set_i64(m, buf, if single then 1 else had)
     state.put_count(v.id, if single then had - 1 else 0)
     state.went(state.object(v))
     8
@@ -215,7 +215,7 @@ fn timer_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
   if count < 8 then -22
   else if t.late == 0 then -11
   else {
-    bytes.put_i64_le(m, buf, t.late)
+    user.set_i64(m, buf, t.late)
     state.put_timer(v.id, { ...t, late: 0 })
     8
   }
@@ -242,7 +242,7 @@ fn notice_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
       let one = list.get(left, 0) ?? bytes.new()
       if at + bytes.len(one) > count then full = true
       else {
-        bytes.copy_from(m, one, buf + at, 0, bytes.len(one))
+        user.copy_in(m, buf + at, one, 0, bytes.len(one))
         at = at + bytes.len(one)
         left = list.drop(left, 1)
       }
@@ -265,12 +265,12 @@ fn signal_read(v: state.Desc, mut m: Bytes, buf: Int, count: Int) -> Int = {
     let what = state.info(if from_thread != 0 then t.tid else p.pid, sig)
     if from_thread != 0 then state.put_thread({ ...t, pending: int.band(t.pending, int.bnot(state.sig_bit(sig))) })
     else state.put_proc({ ...p, pending: int.band(p.pending, int.bnot(state.sig_bit(sig))) })
-    bytes.copy_from(m, bytes.zeros(128), buf, 0, 128)
-    bytes.put_u32_le(m, buf, sig)
-    bytes.put_u32_le(m, buf + 8, int.band(what.code, 4294967295))
-    bytes.put_u32_le(m, buf + 12, what.pid)
-    bytes.put_u32_le(m, buf + 16, what.uid)
-    bytes.put_u32_le(m, buf + 40, int.band(what.value, 4294967295))
+    user.copy_in(m, buf, bytes.zeros(128), 0, 128)
+    user.set_u32(m, buf, sig)
+    user.set_u32(m, buf + 8, int.band(what.code, 4294967295))
+    user.set_u32(m, buf + 12, what.pid)
+    user.set_u32(m, buf + 16, what.uid)
+    user.set_u32(m, buf + 40, int.band(what.value, 4294967295))
     128
   }
 }

@@ -106,7 +106,7 @@ fn read_master(n: Int, mut m: Bytes, at: Int, count: Int) -> Int = {
   if bytes.len(p.shown) == 0 then (if p.slaves <= 0 then -5 else -11)
   else {
     let k = int.min(count, bytes.len(p.shown))
-    bytes.copy_from(m, p.shown, at, 0, k)
+    user.copy_in(m, at, p.shown, 0, k)
     PTYS[n] = { ...p, shown: bytes.slice(p.shown, k, bytes.len(p.shown)) }
     state.went(slave(n))
     k
@@ -125,7 +125,7 @@ fn read_slave(n: Int, mut m: Bytes, at: Int, count: Int) -> Int = {
   else {
     let most = if flag(p, 12, 2) then line_end(p.typed, 0) else bytes.len(p.typed)
     let k = int.min(count, most)
-    bytes.copy_from(m, p.typed, at, 0, k)
+    user.copy_in(m, at, p.typed, 0, k)
     PTYS[n] = { ...p, typed: bytes.slice(p.typed, k, bytes.len(p.typed)) }
     k
   }

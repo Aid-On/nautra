@@ -35,7 +35,7 @@ fn stored(m: Bytes, r: state.Region) -> Unit =
     if ino == 0 then {
       var b = state.take_shared(r.object)
       let n = int.min(r.size, bytes.len(b) - r.off)
-      if n > 0 then bytes.copy_from(b, m, r.off, r.at, n)
+      if n > 0 then user.copy_out(b, r.off, m, r.at, n)
       state.put_shared(r.object, b)
     }
     else if nodes.has(ino) then {
@@ -43,7 +43,7 @@ fn stored(m: Bytes, r: state.Region) -> Unit =
       var k = 0
       while k < n {
         let run = int.min(4096, n - k)
-        if nodes.read(ino, r.off + k, run) != bytes.slice(m, r.at + k, r.at + k + run) then nodes.write(ino, r.off + k, m, r.at + k, run, state.now())
+        if nodes.read(ino, r.off + k, run) != user.span(m, r.at + k, r.at + k + run) then nodes.write(ino, r.off + k, m, r.at + k, run, state.now())
         k = k + run
       }
       nodes.settled(ino)
@@ -55,7 +55,7 @@ fn loaded(mut m: Bytes, r: state.Region) -> Unit = {
   if ino == 0 then {
     let b = state.shared(r.object)
     let n = int.min(r.size, bytes.len(b) - r.off)
-    if n > 0 then bytes.copy_from(m, b, r.at, r.off, n)
+    if n > 0 then user.copy_in(m, r.at, b, r.off, n)
   }
   else if nodes.has(ino) then {
     let _ = nodes.fill(m, ino, r.off, r.at, r.size)
@@ -152,7 +152,7 @@ fn wiped(mut m: Bytes, s: state.Space) -> Unit = {
 
 fn copied_into(mut to: Bytes, m: Bytes, s: state.Space) -> Unit =
   for (lo, hi) in used(s) {
-    bytes.copy_from(to, m, lo, lo, hi - lo)
+    user.copy_out(to, lo, m, lo, hi - lo)
   }
 
 fn widened(mut m: Bytes, s: state.Space, need: Int) -> Bool =
@@ -238,8 +238,8 @@ fn carried(mut m: Bytes, from: Int, to: Int, size: Int) -> Unit = {
   var at = 0
   while at < size {
     let n = int.min(65536, size - at)
-    let some_of_it = bytes.slice(m, from + at, from + at + n)
-    bytes.copy_from(m, some_of_it, to + at, 0, n)
+    let some_of_it = user.span(m, from + at, from + at + n)
+    user.copy_in(m, to + at, some_of_it, 0, n)
     at = at + n
   }
 }
