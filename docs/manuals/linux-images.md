@@ -18,8 +18,14 @@ build, run that.
 
 Nothing is fetched besides the image. Its layers are unpacked once and kept
 by their digests, and the code a run translates is kept for the runs after
-it, so the first run of an image is slower than the ones after.
-`nautra builder prune` removes both.
+it. `nautra builder prune` removes both.
+
+When an image is pulled, nautra runs the image's own command once, with no
+grants, no network and stdin closed, for at most 30 seconds, and keeps the
+code that run translated beside the image in the store. A run with no
+translated code of its own starts from that, so the first run of an image is
+about as quick as the ones after. `nautra rmi` removes it with the image;
+`NAUTRA_TRANSLATE_AHEAD=0` or `NAUTRA_NO_CACHE=1` skips it.
 
 Nautra runs the `linux/arm64` image on every machine. The machine itself is
 Linux on x86-64 or arm64, or a Mac with Apple silicon.

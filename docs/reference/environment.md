@@ -11,6 +11,7 @@ grants, and nothing else.
 | `NAUTRA_HOME` | where nautra keeps everything: images, background runs, logins. `~/.nautra` unless set |
 | `NAUTRA_USERNAME`, `NAUTRA_PASSWORD` | a registry login for this one command. When both are set they are used in place of a login `nautra login` stored. `nautra login` also reads them, in place of `-u` and `--password-stdin` |
 | `NAUTRA_NO_CACHE` | `1` keeps no guest's compiled code and loads none: every run compiles its guest ([ADR-0009](../adr/0009-compiled-code-kept.md)) |
+| `NAUTRA_TRANSLATE_AHEAD` | `0` skips the run of a Linux image's own command at pull, whose translated code its first run starts from ([Linux images](../manuals/linux-images.md)) |
 | `SOURCE_DATE_EPOCH` | for `nautra build`: the moment recorded in the image, in seconds, in place of now, so that the same inputs build the same digest |
 | `HOME` | where `~/.nautra` is, when `NAUTRA_HOME` is not set |
 
@@ -41,7 +42,8 @@ Everything is under `NAUTRA_HOME`.
 ├── store/                       images, as an OCI image layout
 │   ├── oci-layout
 │   ├── index.json               one entry per stored name
-│   └── blobs/sha256/<hex>       manifests, configs and Wasm binaries
+│   ├── blobs/sha256/<hex>       manifests, configs and Wasm binaries
+│   └── translated/<hex>/        code a Linux image's own command translated when it was pulled
 ├── runs/
 │   └── <id>/                    one background run
 │       ├── run.json             what was started, and as which process
