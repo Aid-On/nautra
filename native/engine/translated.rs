@@ -303,10 +303,14 @@ impl Drop for Translated {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
         }
+        super::stamp("drop-begin");
         seeded();
         self.pool.finish();
+        super::stamp("pool-finished");
         self.write_down();
+        super::stamp("written");
         if self.wants_bundles && !BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) {
+            super::stamp("spawn-bundle");
             if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
                 let _ = std::process::Command::new(me)
                     .arg("__bundle")
