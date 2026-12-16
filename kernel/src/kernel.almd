@@ -12,7 +12,9 @@ import self.user
 import self.vfs
 import random
 
-type Exec = { ino: Int, loader: Int, args: List[Bytes], envs: List[Bytes], path: String }
+// path is what execve was given, and becomes AT_EXECFN and the thread's name; binary is the
+// program actually loaded, the interpreter of a #! script, and becomes /proc/self/exe as on Linux.
+type Exec = { ino: Int, loader: Int, args: List[Bytes], envs: List[Bytes], path: String, binary: String }
 
 fn blocked() -> Int = state.blocked()
 
@@ -1871,10 +1873,10 @@ fn planned(ino: Int, path: String, args: List[Bytes], envs: List[Bytes], depth: 
   else if elf.check_elf(head) != 0 then err(8)
   else {
     let program = elf.interpreter_of(ino)
-    if program == "" then ok({ ino: ino, loader: 0, args: args, envs: envs, path: path })
+    if program == "" then ok({ ino: ino, loader: 0, args: args, envs: envs, path: path, binary: path })
     else match vfs.resolve(nodes.root(), program, true) {
       err(e) => err(e),
-      ok(loader) => ok({ ino: ino, loader: loader, args: args, envs: envs, path: path }),
+      ok(loader) => ok({ ino: ino, loader: loader, args: args, envs: envs, path: path, binary: path }),
     }
   }
 }

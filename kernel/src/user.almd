@@ -34,7 +34,9 @@ fn text_at(m: Bytes, a: Int, most: Int) -> Option[Bytes] =
     if end == limit then none else some(bytes.slice(m, a, end))
   }
 
-fn fits(m: Bytes, a: Int, n: Int) -> Bool = a >= 4096 and n >= 0 and a <= bytes.len(m) - n
+// Nothing is read or written for a length of 0, so any address will do, as Linux's access_ok
+// has it: node writes a child's empty output with write(2, NULL, 0) and expects 0, not EFAULT.
+fn fits(m: Bytes, a: Int, n: Int) -> Bool = n == 0 or (a >= 4096 and n >= 0 and a <= bytes.len(m) - n)
 
 fn give(mut m: Bytes, a: Int, b: Bytes) -> Bool =
   if not fits(m, a, bytes.len(b)) then false
@@ -95,3 +97,12 @@ fn time_at(m: Bytes, a: Int) -> Option[Int] =
 fn time_bytes(ns: Int) -> Bytes = longs([ns / 1000000000, ns % 1000000000])
 
 fn octal(n: Int) -> String = if n < 8 then int.to_string(n) else octal(n / 8) + int.to_string(n % 8)
+
+test "a range of no bytes fits at any address, and one of some bytes only inside memory" {
+  let m = bytes.zeros(8192)
+  assert(fits(m, 0, 0))
+  assert(fits(m, 99999, 0))
+  assert(not fits(m, 0, 1))
+  assert(fits(m, 4096, 4096))
+  assert(not fits(m, 4097, 4096))
+}
