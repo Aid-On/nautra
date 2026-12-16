@@ -170,8 +170,8 @@ pub fn nt_bundle(request: &str) -> String {
 
 pub fn nt_seed(request: &str) -> String {
     let words: Vec<&str> = request.split('\n').collect();
-    let (Some(from), Some(to)) = (words.first(), words.get(1)) else { return "usage".into() };
-    translated::seed(std::path::Path::new(from), std::path::Path::new(to));
+    let (Some(from), Some(to), Some(mark)) = (words.first(), words.get(1), words.get(2)) else { return "usage".into() };
+    translated::seed_later(from.into(), to.into(), mark.into());
     String::new()
 }
 

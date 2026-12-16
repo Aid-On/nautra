@@ -303,6 +303,7 @@ impl Drop for Translated {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
         }
+        seeded();
         self.pool.finish();
         self.write_down();
         if self.wants_bundles && !BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -770,7 +771,29 @@ fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known
     }
 }
 
-pub(super) fn seed(from: &Path, to: &Path) {
+static SEEDING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+pub(super) fn seed_later(from: PathBuf, to: PathBuf, mark: PathBuf) {
+    let handle = std::thread::spawn(move || {
+        seed(&from, &to);
+        if let Some(parent) = mark.parent() {
+            private_dir(parent);
+        }
+        let _ = std::fs::write(&mark, "");
+    });
+    if let Ok(mut held) = SEEDING.lock() {
+        *held = Some(handle);
+    }
+}
+
+fn seeded() {
+    let handle = SEEDING.lock().ok().and_then(|mut held| held.take());
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+}
+
+fn seed(from: &Path, to: &Path) {
     let (from, to) = (from.join("translated-5"), to.join("translated-5"));
     if !to.exists() {
         if let Some(parent) = to.parent() {
@@ -908,6 +931,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
 async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, guest: (usize, usize)) -> Result<bool, Error> {
     let space = caller.data().translated.space;
     let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
+    seeded();
     bundled(caller, memory, &dir, shard_of(pc), guest).await?;
     if caller.data().translated.slot(space, pc).is_some() {
         return Ok(true);
@@ -1028,6 +1052,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 }
                 let first = reserve(&mut caller, table, count)?;
                 caller.data_mut().translated.units.insert(digest, first);
+                seeded();
                 let kept = caller.data().translated.kept.clone();
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
