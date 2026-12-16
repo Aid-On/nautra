@@ -756,6 +756,52 @@ fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known
     }
 }
 
+pub(super) fn seed(from: &Path, to: &Path) {
+    let (from, to) = (from.join("translated-5"), to.join("translated-5"));
+    let names = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect())
+            .unwrap_or_default()
+    };
+    let place = |a: &Path, b: &Path| {
+        if !b.exists() && std::fs::hard_link(a, b).is_err() {
+            let _ = std::fs::copy(a, b);
+        }
+    };
+    for sub in ["", "wasm"] {
+        private_dir(&to.join(sub));
+        for name in names(&from.join(sub)).into_iter().filter(|n| !n.starts_with('.')) {
+            place(&from.join(sub).join(&name), &to.join(sub).join(&name));
+        }
+    }
+    private_dir(&to.join("index"));
+    for name in names(&from.join("index")).into_iter().filter(|n| !n.starts_with('.')) {
+        let (a, b) = (from.join("index").join(&name), to.join("index").join(&name));
+        if name.contains('.') {
+            if !b.exists() {
+                let _ = std::fs::copy(&a, &b);
+            }
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&a) else { continue };
+        let held: HashSet<String> = std::fs::read_to_string(&b).unwrap_or_default().lines().map(str::to_string).collect();
+        let more: String = text.lines().filter(|l| !held.contains(*l)).map(|l| format!("{l}\n")).collect();
+        if more.is_empty() {
+            continue;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&b) {
+            let _ = file.write_all(more.as_bytes());
+        }
+    }
+}
+
 pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
     let index = dir.join("index");
     let lock = index.join(".bundling");

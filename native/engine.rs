@@ -168,6 +168,13 @@ pub fn nt_bundle(request: &str) -> String {
     }
 }
 
+pub fn nt_seed(request: &str) -> String {
+    let words: Vec<&str> = request.split('\n').collect();
+    let (Some(from), Some(to)) = (words.first(), words.get(1)) else { return "usage".into() };
+    translated::seed(std::path::Path::new(from), std::path::Path::new(to));
+    String::new()
+}
+
 static KERNEL: &[u8] = include_bytes!("engine/kernel.wasm");
 static KERNEL_CODE: &[u8] = include_bytes!("engine/kernel.cwasm");
 
