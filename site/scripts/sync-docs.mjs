@@ -28,7 +28,7 @@ const out = path.join(site, 'src', 'content', 'docs');
 // `base` of astro.config.mjs, and is written here once more because a page's
 // links are made before Astro runs.
 const BASE = '/nautra';
-const GITHUB = 'https://github.com/Aid-On/nautra';
+const GITHUB = 'https://github.com/nautrahq/nautra';
 
 // docs/README.md is the index for a reader on GitHub; the site's front page
 // is src/content/docs/index.mdx. The brand's notes are not a page.

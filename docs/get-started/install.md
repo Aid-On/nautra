@@ -16,16 +16,16 @@ source.
 ## With the install script
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.8.0
+curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sh -s -- 0.8.0
 ```
 
 The script downloads the archive for this machine from the
-[release](https://github.com/Aid-On/nautra/releases) that is named, checks it
+[release](https://github.com/nautrahq/nautra/releases) that is named, checks it
 against the release's checksum list, and puts `nautra` in `~/.local/bin`.
 Set `NAUTRA_INSTALL_DIR` to put it somewhere else:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sudo NAUTRA_INSTALL_DIR=/usr/local/bin sh -s -- 0.8.0
+curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sudo NAUTRA_INSTALL_DIR=/usr/local/bin sh -s -- 0.8.0
 ```
 
 Without a version the script installs the release marked *latest*. Releases
@@ -35,7 +35,7 @@ has happened the script says so and asks for a version.
 ## By hand
 
 Download the archive for your platform and `nautra-checksums.sha256` from the
-[releases page](https://github.com/Aid-On/nautra/releases), then:
+[releases page](https://github.com/nautrahq/nautra/releases), then:
 
 ```bash
 sha256sum -c --ignore-missing nautra-checksums.sha256   # on macOS: shasum -a 256 -c --ignore-missing nautra-checksums.sha256
@@ -70,7 +70,7 @@ There is no `latest` tag: name the version you mean.
 You need Rust 1.97 or newer and Python 3.
 
 ```bash
-git clone https://github.com/Aid-On/nautra && cd nautra
+git clone https://github.com/nautrahq/nautra && cd nautra
 bash scripts/install-almide.sh                       # the pinned Almide compiler
 .tools/almide/almide build src/main.almd -o target/nautra
 bash scripts/build-examples.sh                       # example guests, to target/wasm

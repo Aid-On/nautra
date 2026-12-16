@@ -6,10 +6,10 @@
 import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
-// Where the site is served: https://aid-on.github.io/nautra/. `base` is also
+// Where the site is served: https://nautrahq.github.io/nautra/. `base` is also
 // written in scripts/sync-docs.mjs and in the links of the front page
 // (src/content/docs/index.mdx); a move to another address changes all three.
-const site = 'https://aid-on.github.io';
+const site = 'https://nautrahq.github.io';
 const base = '/nautra';
 
 // The commands in the order `nautra help` lists them, not the alphabet's.
@@ -28,7 +28,7 @@ export default defineConfig({
 				replacesTitle: true,
 			},
 			favicon: '/favicon.png',
-			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/Aid-On/nautra' }],
+			social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/nautrahq/nautra' }],
 			customCss: ['./src/styles/nautra.css'],
 			lastUpdated: false,
 			head: [

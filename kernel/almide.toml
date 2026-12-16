@@ -4,7 +4,7 @@ version = "0.1.0"
 almide = "0.72.0-rc3"
 description = "Answers the system calls of arm64 Linux programs, for nautra run --linux"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Aid-On/nautra"
+repository = "https://github.com/nautrahq/nautra"
 
 [permissions]
 allow = ["FS.read", "IO.stdin", "IO.stdout", "IO.stderr", "Env.read", "Time", "Rand", "Abort", "FS.write"]

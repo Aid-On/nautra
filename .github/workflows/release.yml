@@ -195,7 +195,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           docker buildx build --platform linux/amd64,linux/arm64 --push \
-            --label "org.opencontainers.image.source=https://github.com/Aid-On/nautra" \
+            --label "org.opencontainers.image.source=https://github.com/nautrahq/nautra" \
             --label "org.opencontainers.image.version=$version" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.licenses=Apache-2.0" \

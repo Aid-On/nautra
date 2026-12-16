@@ -23,7 +23,7 @@ about the line is nautra's own.
 The rest of this guide uses the example guests in the repository:
 
 ```bash
-git clone https://github.com/Aid-On/nautra && cd nautra
+git clone https://github.com/nautrahq/nautra && cd nautra
 bash scripts/install-almide.sh        # the compiler the examples are written for
 bash scripts/build-examples.sh        # builds them to target/wasm
 cd target/wasm

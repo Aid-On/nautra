@@ -4,7 +4,7 @@ version = "0.8.0"
 almide = "0.72.0-rc3"
 description = "Build, ship and run WebAssembly workloads"
 license = "Apache-2.0"
-repository = "https://github.com/Aid-On/nautra"
+repository = "https://github.com/nautrahq/nautra"
 
 # Exactly what nautra reaches: Almide refuses a kind nothing uses. Every place
 # is "*", because the files, hosts and environment variables nautra reaches

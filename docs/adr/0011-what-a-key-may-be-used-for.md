@@ -1,6 +1,6 @@
 # ADR-0011: What a key may be used for
 
-Status: proposed, 2026-12-10. Issue: [#61](https://github.com/Aid-On/nautra/issues/61)
+Status: proposed, 2026-12-10. Issue: [#61](https://github.com/nautrahq/nautra/issues/61)
 
 A workload uses a secret without holding it. It could still use it for
 anything the host accepts. `--only` bounds that.

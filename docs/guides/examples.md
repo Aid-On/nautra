@@ -3,7 +3,7 @@
 Programs to run under nautra, in Go and Rust, each with the run line that
 gives it what it needs and what happens when the line gives less. They are
 in the repository under
-[`examples/`](https://github.com/Aid-On/nautra/tree/main/examples), and the
+[`examples/`](https://github.com/nautrahq/nautra/tree/main/examples), and the
 integration suite runs every one of them on each change.
 
 | Example | Language | Shows |

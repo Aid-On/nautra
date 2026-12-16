@@ -3,15 +3,15 @@
 # Installs a released nautra: the archive for this machine, checked against
 # the release's checksum list, and its one binary put in a directory.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Aid-On/nautra/main/scripts/install.sh | sh -s -- 0.4.0
+#   curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/nautrahq/nautra/main/scripts/install.sh | sh -s -- 0.4.0
 #
 # With no version it installs the release marked latest, which is one that was
 # promoted by hand; while there is none, it says so and a version is named.
 # NAUTRA_INSTALL_DIR is where the binary goes (default: ~/.local/bin).
 set -eu
 
-repo="Aid-On/nautra"
+repo="nautrahq/nautra"
 version="${1:-${NAUTRA_VERSION:-}}"
 version="${version#v}"
 dir="${NAUTRA_INSTALL_DIR:-$HOME/.local/bin}"

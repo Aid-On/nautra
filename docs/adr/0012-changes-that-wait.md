@@ -1,6 +1,6 @@
 # ADR-0012: Changes that wait
 
-Status: proposed, 2026-12-11. Issue: [#76](https://github.com/Aid-On/nautra/issues/76)
+Status: proposed, 2026-12-11. Issue: [#76](https://github.com/nautrahq/nautra/issues/76)
 
 A directory was either read-only or written to directly. An agent that may
 edit a project edited the project. `-v DIR:/work:staged` is the case between:
