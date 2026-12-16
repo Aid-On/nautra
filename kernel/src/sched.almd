@@ -704,7 +704,7 @@ effect fn boot(f: Fresh) -> Result[Bytes, String] = {
       var regs = cpu.fresh()
       let code = if translating()! then state.new_code() else 0
       let heat = threshold()!
-      let wrong = begun(m, regs, ex, vfs.located(f.cwd, f.path, 0), random.bytes(16), code, heat)
+      let wrong = begun(m, regs, ex, vfs.located(f.cwd, ex.binary, 0), random.bytes(16), code, heat)
       store(1, m)
       if wrong != "" then err(wrong) else ok(regs)
     },
@@ -930,7 +930,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
             match made {
               err(e) => settled(regs, state.errno(e), nr),
               ok(ex) => {
-                let shown = vfs.located(state.us().cwd, user.cstring(m, if nr == 221 then a0 else a1) ?? "", 0)
+                let shown = vfs.located(state.us().cwd, ex.binary, 0)
                 if state.space(held).users > 1 and not pool.can(START) then settled(regs, -12, nr)
                 else {
                   let me = state.tid()
