@@ -147,7 +147,8 @@ impl Pool {
             return false;
         }
         queue.left = true;
-        let mut queued: Vec<Job> = queue.urgent.drain(..).chain(queue.later.drain(..)).collect();
+        let mut queued: Vec<Job> = queue.urgent.drain(..).collect();
+        queued.extend(queue.later.drain(..));
         let behind = queue.running > 0 || !queued.is_empty();
         drop(queue);
         for job in queued.drain(..) {
