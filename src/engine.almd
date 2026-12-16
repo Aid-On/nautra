@@ -122,7 +122,7 @@ type Surface = { kind: String, imports: List[String], exports: List[String], dec
 
 // How a run ended. `error` is empty when the guest chose its own exit;
 // `replayed` counts the exchanges that were answered from a record.
-type Outcome = { exit_code: Int, error: String, replayed: Int }
+type Outcome = { exit_code: Int, error: String, replayed: Int, whole: Bool }
 
 effect fn inspect(path: String) -> Surface = {
   let b = fs.read_bytes(path) |> result.map_err((e) => "cannot read ${path}: ${e}")!
@@ -319,6 +319,7 @@ effect fn run(req: Value) -> Outcome = {
     exit_code: value.get_int(doc, "exit_code") ?? 125,
     error: value.get_string(doc, "error") ?? "",
     replayed: value.get_int(doc, "replayed") ?? 0,
+    whole: value.get_bool(doc, "whole") ?? false,
   }
 }
 

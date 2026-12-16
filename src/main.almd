@@ -511,7 +511,9 @@ local effect fn run_given(line: grants.RunLine, composed: compose.Composition?, 
   } else if mode == "replay" and line.grants.linux then {
     eprintln("nautra: the run matches its record: nothing sent, nothing written")
   } else if mode == "replay" then {
-    eprintln("nautra: the run matches its record: ${outcome.replayed} exchange(s) replayed, nothing sent")
+    eprintln(if outcome.whole then "nautra: the run matches its record, and wrote the same: ${outcome.replayed} exchange(s) replayed, nothing sent"
+      else "nautra: the run asked for what its record has: ${outcome.replayed} exchange(s) replayed, nothing sent. What it wrote was not compared: this record is from an older nautra")
+    if not list.is_empty(line.grants.mounts) then eprintln("nautra: a record does not hold shared directories: the replay used them as they are now") else ()
   } else if mode == "resume" then {
     eprintln("nautra: resumed after ${outcome.replayed} recorded exchange(s)")
   }

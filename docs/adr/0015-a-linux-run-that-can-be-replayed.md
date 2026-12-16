@@ -122,8 +122,8 @@ signed when the run ended says otherwise (step 4).
 ## 6. What a record holds
 
 Everything the program was told: what it read from the network and standard
-input, and the random bytes its keys came from. That is more than a Wasm
-workload's record, which has no random bytes.
+input, and the random bytes its keys came from. A Wasm workload's record holds
+the same, with the seed of its random numbers in place of the bytes.
 
 - A secret given with `--secret` is put on the request outside the guest, so it
   is not in the kernel's inputs. A check holds this: a run with a known secret,

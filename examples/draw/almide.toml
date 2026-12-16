@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "draw"
+version = "0.1.0"
+
+[permissions]
+allow = ["IO.stdin", "IO.stdout", "IO.stderr", "Time", "Rand"]

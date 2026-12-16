@@ -84,6 +84,8 @@ jobs:
         run: |
           rustup target add wasm32-wasip2
           bash scripts/build-examples.sh go rust
+      - name: A Wasm run recorded and replayed
+        run: python3 scripts/wasm_replay.py target/nautra
       - name: Integration
         run: python3 scripts/integration.py target/nautra
         env:

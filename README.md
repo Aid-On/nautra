@@ -548,7 +548,7 @@ state     finished, exit code 0
 
 $ nautra replay run.record
 The note says: THE TIDE IS IN
-nautra: the run matches its record: 5 exchange(s) replayed, nothing sent
+nautra: the run matches its record, and wrote the same: 5 exchange(s) replayed, nothing sent
 ```
 
 A replay runs the workload again and answers every exchange from the record:
@@ -568,9 +568,11 @@ A record is tied to the exact binary it was made with and is replayed from
 the directory it was made in. It holds what the workload received, so it is as
 private as the run was; it never holds a secret, because request headers are
 not recorded. Under `--record`, a streamed response reaches the workload all
-at once. The clock and random numbers are not recorded, so a workload whose
-requests depend on them will leave its record. A run of a
-Linux image is recorded whole, those included, and replayed without sending or
+at once. The clock, random numbers and stdin are in the record, and a replay
+checks that the output and the exit code are the same. Shared directories are
+not: a replay uses them as they are. A run that opens a socket of its own is
+told that its record cannot be replayed. A run of a Linux image is recorded
+with its sockets and shared directories, and replayed without sending or
 writing anything ([how](docs/manuals/record-replay.md#a-linux-image)).
 
 ## Background runs

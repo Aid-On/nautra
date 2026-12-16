@@ -44,6 +44,8 @@ mod scrub;
 mod basic;
 #[path = "engine/journal.rs"]
 mod journal;
+#[path = "engine/inputs.rs"]
+mod inputs;
 #[path = "engine/gate.rs"]
 mod gate;
 #[path = "engine/lookup.rs"]
@@ -359,7 +361,7 @@ impl ComponentCtx {
             table: ResourceTable::new(),
             limits: store_limits(limits),
             http: WasiHttpCtx::new(),
-            lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone()),
+            lookups: Lookups::of(request, resolve::Reach::of(&request["net"]), audit.clone(), journal.clone()),
             ports: ports::Ports::of(request),
             outbound: Outbound::of(request, audit, tools, journal),
         }
@@ -454,13 +456,23 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     } else {
         request
     };
+    let journal = match Journal::of(request) {
+        Ok(journal) => journal,
+        Err(reason) => return refused(reason),
+    };
+    let with_its_placeholders;
+    let request = if let Some(journal) = &journal {
+        with_its_placeholders = journal.as_it_was(request);
+        &with_its_placeholders
+    } else {
+        request
+    };
     let prepared = Audit::of(request).and_then(|audit| {
-        let journal = Journal::of(request)?;
         let tools = Tools::of(request, audit.clone(), journal.clone())?;
-        let wasi = wasi_builder(request, audit.clone(), capture)?;
-        Ok((audit, journal, tools, wasi))
+        let wasi = wasi_builder(request, audit.clone(), capture, journal.as_ref())?;
+        Ok((audit, tools, wasi))
     });
-    let (audit, journal, tools, wasi) = match prepared {
+    let (audit, tools, wasi) = match prepared {
         Ok(prepared) => prepared,
         Err(reason) => return refused(reason),
     };
@@ -501,6 +513,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     };
     if let Some(journal) = &journal {
         report["replayed"] = json!(journal.replayed());
+        report["whole"] = json!(journal.inputs(|_| ()).is_some());
         if let Err(reason) = journal.finish(report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED)) {
             return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}") });
         }
@@ -650,7 +663,7 @@ impl Deadline {
 
 /// The guest's whole view of the host, built from the request and nothing
 /// else. Anything the request does not name stays closed.
-fn wasi_builder(request: &Value, audit: Option<Arc<Audit>>, capture: Option<&Capture>) -> Result<WasiCtxBuilder, String> {
+fn wasi_builder(request: &Value, audit: Option<Arc<Audit>>, capture: Option<&Capture>, journal: Option<&Arc<Journal>>) -> Result<WasiCtxBuilder, String> {
     let mut wasi = WasiCtxBuilder::new();
     let args: Vec<String> = strings(&request["args"]);
     wasi.args(&args);
@@ -670,6 +683,9 @@ fn wasi_builder(request: &Value, audit: Option<Arc<Audit>>, capture: Option<&Cap
                 wasi.inherit_stdin();
             }
             wasi.inherit_stdout().inherit_stderr();
+            if let Some(journal) = journal {
+                inputs::listen(&mut wasi, journal, request["stdin"] == json!(true));
+            }
         }
     }
     for mount in request["mounts"].as_array().into_iter().flatten() {
@@ -679,7 +695,7 @@ fn wasi_builder(request: &Value, audit: Option<Arc<Audit>>, capture: Option<&Cap
         let perms = if mount["readonly"].as_bool().unwrap_or(false) { FsPerms::ReadOnly } else { FsPerms::ReadWrite };
         wasi.preopened_dir(host, guest, perms).map_err(|error| format!("cannot mount {host}: {error}"))?;
     }
-    open_network(&mut wasi, &request["net"], audit)?;
+    open_network(&mut wasi, &request["net"], audit, journal.cloned())?;
     Ok(wasi)
 }
 
@@ -709,7 +725,7 @@ fn strings(value: &Value) -> Vec<String> {
 /// With no grant but an audit file, sockets are opened with no rule at all,
 /// so each attempt reaches the check, is refused there and is recorded: a run
 /// that was given nothing still says what it tried. Name lookup stays closed.
-fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>) -> Result<(), String> {
+fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>>, journal: Option<Arc<Journal>>) -> Result<(), String> {
     let mode = net["mode"].as_str().unwrap_or("none");
     let reach = resolve::Reach::of(net);
     let binds = net["bind"]
@@ -724,6 +740,7 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
     let rules: Vec<NetRule> = match mode {
         "none" if audit.is_none() && binds.is_empty() => return Ok(()),
         "none" => Vec::new(),
+        "list" if journal.as_ref().is_some_and(|journal| journal.replays()) => Vec::new(),
         "list" => {
             let mut rules = Vec::new();
             for entry in net["allow"].as_array().into_iter().flatten() {
@@ -754,6 +771,7 @@ fn open_network(wasi: &mut WasiCtxBuilder, net: &Value, audit: Option<Arc<Audit>
             _ => false,
         };
         let admitted = implicit_bind || taken || (outbound && rules.iter().any(|rule| rule.admits(&addr)));
+        let admitted = admitted && (implicit_bind || journal.as_ref().is_none_or(|journal| journal.beyond("opened a socket of its own")));
         if placing && !admitted {
             tell_listen(&addr, &binds);
         }

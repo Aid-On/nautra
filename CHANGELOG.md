@@ -15,6 +15,21 @@ Releases before this file was started are described on the
   record, sending and writing nothing
   ([ADR-0015](docs/adr/0015-a-linux-run-that-can-be-replayed.md)). Not with
   `--warm`, `-p` or tools.
+- `--record` of a Wasm workload keeps what it reads from the clock, its random
+  numbers and its stdin, and `nautra replay` gives it the same ones.
+
+### Changed
+
+- `nautra replay` of a Wasm workload compares the output with the
+  record too, and ends with exit code 3 when they differ. Until now it
+  said that a run matched when its output was another. It says
+  `matches its record, and wrote the same`; a record from an older nautra is
+  still followed, and nautra says that the output was not compared.
+- The record of a Wasm workload that opens a socket of its own, or looks up a
+  name, is not replayed or resumed: a replay used to connect again. The run says
+  so when it is recorded.
+- A record is replayed and resumed with the arguments and environment it was made
+  with, and is refused with others.
 
 ## 0.7.2 — 2026-12-15
 

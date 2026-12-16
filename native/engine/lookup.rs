@@ -22,6 +22,7 @@ use wasmtime_wasi::sockets::{WasiSockets, WasiSocketsCtxView, WasiSocketsView};
 
 use super::outbound::Audit;
 use super::resolve::{self, Reach};
+use super::journal::Journal;
 use super::ComponentCtx;
 
 /// Which names a guest may look up: any, or the ones the request lists.
@@ -30,16 +31,17 @@ pub(super) struct Lookups {
     names: Vec<String>,
     reach: Arc<Reach>,
     audit: Option<Arc<Audit>>,
+    journal: Option<Arc<Journal>>,
     /// The name each open 0.2 stream of answers was asked for.
     asked: Mutex<HashMap<u32, String>>,
 }
 
 impl Lookups {
-    pub(super) fn of(request: &Value, reach: Arc<Reach>, audit: Option<Arc<Audit>>) -> Arc<Lookups> {
+    pub(super) fn of(request: &Value, reach: Arc<Reach>, audit: Option<Arc<Audit>>, journal: Option<Arc<Journal>>) -> Arc<Lookups> {
         let net = &request["net"];
         let any = net["lookup"]["any"].as_bool().unwrap_or(false);
         let names = net["lookup"]["names"].as_array().into_iter().flatten().filter_map(Value::as_str).map(plain).collect();
-        Arc::new(Lookups { any, names, reach, audit, asked: Mutex::new(HashMap::new()) })
+        Arc::new(Lookups { any, names, reach, audit, journal, asked: Mutex::new(HashMap::new()) })
     }
 
     /// Decides one lookup and records it. An address written out is not a
@@ -53,7 +55,7 @@ impl Lookups {
         if let Some(audit) = &self.audit {
             audit.lookup(name, admitted);
         }
-        admitted
+        admitted && self.journal.as_ref().is_none_or(|journal| journal.beyond("looked up a name of its own"))
     }
 
     /// Whether the guest is told that `name` resolves to `ip`; an address

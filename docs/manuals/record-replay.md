@@ -2,7 +2,8 @@
 
 `--record FILE` writes down every exchange at a run's boundary, in order:
 each outbound HTTP request with its response, each tool call with its
-result. The record can then be followed again.
+result. It also keeps what the workload read from the clock, its random numbers
+and its stdin. The record can then be followed again.
 
 ```text
 $ nautra run --record run.record -f nautra.toml "What does the note say?"
@@ -18,18 +19,19 @@ state     finished, exit code 0
 
 $ nautra replay run.record
 The note says: THE TIDE IS IN
-nautra: the run matches its record: 5 exchange(s) replayed, nothing sent
+nautra: the run matches its record, and wrote the same: 5 exchange(s) replayed, nothing sent
 ```
 
 ## Replay
 
 A replay runs the workload again and answers every exchange from the record.
-No model is called, no tool is started, and no key is needed.
+No model is called, no tool is started, and no key is needed. The clock, random
+numbers and stdin are the recorded ones too.
 
-If the workload asks for anything other than what the record has next, the
-run has left its record and ends with exit code 3. So a replay is also a
-check: the same binary, given the same answers, still makes the same
-requests.
+If the workload asks for anything other than what the record has next, or ends
+with another output or exit code, the run has left its record and ends with exit
+code 3. So a replay is also a check: the same binary, told the same things,
+still does the same. What the replay wrote before that is on stdout already.
 
 What it is good for:
 
@@ -41,8 +43,9 @@ What it is good for:
 ## Resume
 
 A run that stopped part-way is continued with `nautra run --resume FILE`.
-The recorded exchanges are replayed, and the run goes on for real from
-there, appending to the record.
+The recorded exchanges are replayed, with the clock, random numbers and stdin
+the stopped run had, and the run goes on for real from there, appending to the
+record.
 
 Each exchange is written in two steps: the request before it is sent, and
 the answer after. A run that stopped in between is known to have stopped
@@ -94,19 +97,41 @@ record. It connects nowhere, and leaves a shared directory as it is.
   followed with another.
 - **The directory.** A record is followed from the directory it was made
   in, so that the paths on its line mean the same.
+- **Its arguments and environment.** A variable passed on from the host
+  (`-e NAME`, `--env-file`) has to have the value it had. The record holds a
+  digest of them, not the values.
 - **The line.** The record holds the `run` line it was made with, less the
   options that are about one invocation (`--record`, `-d`, `--name`).
 
 ## What a record holds, and does not
 
-It holds what the workload received: response bodies and tool results. It is
-as private as the run was.
+It holds what the workload received: response bodies, tool results and stdin,
+and the number its random numbers were made from. It is as private as the run was:
+whoever reads it can work out a key the workload made.
+
+Random numbers are new in every run, recorded or not; only a replay, and a run
+that is resumed, has the ones of its record. So:
+
+- Do not record a run that makes a key, a token or a password you will use. The
+  record is a file only its owner can read, and it is not encrypted.
+- Do not resume two copies of one record. Both go on with the same random
+  numbers, and both send for real.
 
 It never holds a secret. Request headers are not recorded, and a secret is
 only ever on a header.
 
-For a Wasm workload, the clock and random numbers are not recorded. One whose requests
-depend on them will leave its record on replay.
+For a Wasm workload, these are not recorded:
+
+- **Shared directories** (`-v`). A replay reads and writes them as they are now,
+  and says so. A changed file shows when it changes the output.
+- **Sockets the workload opens itself**, and names it looks up. The run says so
+  when it happens, and its record is neither replayed nor resumed. Requests over
+  `wasi:http` are recorded.
+- **The bits of a NaN**, which Wasm leaves to the processor. A workload that
+  writes them out may leave its record on another kind of processor.
+
+A record made by nautra 0.8 or older holds only the exchanges. It is still
+followed, and nautra says that the output was not compared.
 
 Under `--record`, a streamed response reaches the workload all at once.
 
