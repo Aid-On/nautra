@@ -1,5 +1,5 @@
+import self.tape
 import fs
-
 
 type Work =
   | Folder(String)
@@ -22,9 +22,31 @@ effect fn carried(w: Work) -> Result[Unit, String] = match w {
   Moved(from, to) => fs.rename(from, to),
 }
 
+fn described(w: Work) -> Unit = match w {
+  Folder(at) => tape.shown(tape.joined(["folder", at])),
+  Written(at, data) => {
+    tape.shown(tape.joined(["written", at, int.to_string(bytes.len(data))]))
+    tape.shown(data)
+  },
+  Removed(at, all) => tape.shown(tape.joined([if all then "removed all" else "removed", at])),
+  Moved(from, to) => tape.shown(tape.joined(["moved", from, to])),
+}
+
 effect fn settle() -> List[String] = {
   let all = WORK
   WORK = []
+  for w in all {
+    described(w)
+  }
+  if tape.replaying() then tape.told_names()
+  else {
+    let wrong = carried_out(all)!
+    tape.tell(some(tape.joined(wrong)))
+    wrong
+  }
+}
+
+effect fn carried_out(all: List[Work]) -> List[String] = {
   var wrong: List[String] = []
   for w in all {
     match carried(w) {

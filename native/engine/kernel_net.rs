@@ -436,14 +436,10 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
             i64::from(net.input.ready())
         })
     })?;
-    linker.func_wrap_async("nautra_kernel", "signalled", |mut caller: Caller<'_, ModuleCtx>, (): ()| {
+    linker.func_wrap_async("nautra_kernel", "signalled", |_caller: Caller<'_, ModuleCtx>, (): ()| {
         Box::new(async move {
             super::kernel_signals::heard();
-            let one = super::kernel_signals::taken();
-            if one != 0 {
-                caller.data_mut().tape.signalled()?;
-            }
-            Ok(one)
+            super::kernel_signals::taken()
         })
     })?;
     linker.func_wrap("nautra_kernel", "exit", |_caller: Caller<'_, ModuleCtx>, code: i64| -> Result<i64, Error> {

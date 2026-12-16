@@ -117,7 +117,7 @@ pub(super) fn prepare_invoke(request: &Value) -> Option<Prepared> {
         }
     } else {
         let module = Module::from_binary(&engine, &bytes).ok()?;
-        Pre::Module(module_linker(&engine, &Default::default()).ok()?.instantiate_pre(&module).ok()?)
+        Pre::Module(module_linker(&engine).ok()?.instantiate_pre(&module).ok()?)
     };
     // Read once more: a file written while it was being compiled is not
     // taken for the one that was.
@@ -370,7 +370,7 @@ async fn run_module(prepared: &Prepared, pre: &InstancePre<ModuleCtx>, request: 
         wasi.env(name, value);
     }
     let deadline = Deadline::arm(limits.timeout_ms);
-    let mut store = Store::new(&prepared.engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: Default::default(), net: None, layers: Default::default(), tape: Default::default() });
+    let mut store = Store::new(&prepared.engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: Default::default(), net: None, layers: Default::default(), tape: Default::default(), memory: None });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, &deadline, true);
     let instance = match pre.instantiate_async(&mut store).await {

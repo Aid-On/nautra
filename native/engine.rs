@@ -385,6 +385,7 @@ struct ModuleCtx {
     net: Option<kernel_net::KernelNet>,
     layers: kernel_layers::Layers,
     tape: tape::Tape,
+    memory: Option<wasmtime::Memory>,
 }
 
 /// A run whose standard streams are memory instead of this process's: what
@@ -442,6 +443,17 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Ok(engine) => engine,
         Err(reason) => return refused(reason),
     };
+    let tape = match if kernel { tape::Tape::of(request, &bytes, capture.is_some()) } else { Ok(Default::default()) } {
+        Ok(tape) => tape,
+        Err(reason) => return refused(reason),
+    };
+    let as_it_was;
+    let request = if tape.replays() {
+        as_it_was = tape.as_it_was(request);
+        &as_it_was
+    } else {
+        request
+    };
     let prepared = Audit::of(request).and_then(|audit| {
         let journal = Journal::of(request)?;
         let tools = Tools::of(request, audit.clone(), journal.clone())?;
@@ -461,7 +473,7 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
     let ended = if component {
         run_component(&engine, &bytes, kept, ComponentCtx::new(wasi, request, &limits, audit, tools.clone(), journal.clone()), &limits, &deadline)
     } else {
-        let net = if kernel {
+        let net = if kernel && !tape.replays() {
             let gate = if request["kernel_net"] == json!(true) {
                 let outbound = outbound::Outbound::of(request, audit.clone(), tools.clone(), journal.clone());
                 let scrubs = request["secrets"].as_array().is_some_and(|secrets| !secrets.is_empty());
@@ -481,10 +493,6 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
             None
         };
         let layers = if kernel { kernel_layers::Layers::of(request) } else { Default::default() };
-        let tape = match if kernel { tape::Tape::of(request, &bytes, capture.is_some()) } else { Ok(Default::default()) } {
-            Ok(tape) => tape,
-            Err(reason) => return refused(reason),
-        };
         run_module(&engine, &bytes, kept, wasi, &limits, &deadline, net, layers, tape)
     };
     let mut report = match ended {
@@ -894,10 +902,11 @@ fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadlin
 fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut wasi: WasiCtxBuilder, limits: &Limits, deadline: &Deadline, net: Option<kernel_net::KernelNet>, layers: kernel_layers::Layers, tape: tape::Tape) -> Ended {
     static MODULES: LazyLock<Mutex<HashMap<(bool, bool, [u8; 32]), Module>>> = LazyLock::new(Default::default);
     let module = compiled(&MODULES, limits, bytes, || compiled::code::<Module>(kept, engine, bytes).map_err(|error| format!("not a runnable module: {error}")))?;
-    let linker = module_linker(engine, &tape)?;
-    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)), net, layers, tape });
+    let mut linker = module_linker(engine)?;
+    let mut store = Store::new(engine, ModuleCtx { wasi: wasi.build_p1(), limits: store_limits(limits), translated: translated::Translated::kept_in(kept, (limits.fuel > 0, limits.timeout_ms > 0)), net, layers, tape, memory: None });
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
+    tape::listened(&mut linker, &mut store).map_err(|error| format!("linker setup failed: {error}"))?;
     wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         if module.imports().any(|import| import.module() == "nautra_kernel") {
@@ -931,14 +940,14 @@ fn huge_pages(instance: &wasmtime::Instance, store: &mut Store<ModuleCtx>) {
 fn huge_pages(_instance: &wasmtime::Instance, _store: &mut Store<ModuleCtx>) {}
 
 /// WASI preview 1, for a core module.
-fn module_linker(engine: &Engine, tape: &tape::Tape) -> Result<Linker<ModuleCtx>, String> {
+fn module_linker(engine: &Engine) -> Result<Linker<ModuleCtx>, String> {
     let mut linker: Linker<ModuleCtx> = Linker::new(engine);
     wasmtime_wasi::p1::add_to_linker_async(&mut linker, |ctx| &mut ctx.wasi).map_err(|error| format!("linker setup failed: {error}"))?;
     translated::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     kernel_memory::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     kernel_net::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     kernel_layers::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
-    tape::add_to_linker(&mut linker, tape).map_err(|error| format!("linker setup failed: {error}"))?;
+    tape::add_to_linker(&mut linker).map_err(|error| format!("linker setup failed: {error}"))?;
     Ok(linker)
 }
 

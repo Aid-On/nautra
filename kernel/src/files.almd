@@ -4,6 +4,7 @@ import self.procfs
 import self.pty
 import self.socks
 import self.state
+import self.tape
 import self.user
 import self.vfs
 import io
@@ -323,15 +324,19 @@ effect fn write_some(d: Int, src: Bytes, from: Int, count: Int, at: Int) -> Int 
   }
   else if state.silent() and (v.kind == state.stdout_kind() or v.kind == state.stderr_kind()) then count
   else if v.kind == state.stdout_kind() then {
+    let text = bytes.slice(src, from, from + count)
+    tape.said(1, text)
     match io.stdout() {
-      ok(h) => io.write(h, bytes.slice(src, from, from + count)) ?? (),
+      ok(h) => io.write(h, text) ?? (),
       err(_) => (),
     }
     count
   }
   else if v.kind == state.stderr_kind() then {
+    let text = bytes.slice(src, from, from + count)
+    tape.said(2, text)
     match io.stderr() {
-      ok(h) => io.write(h, bytes.slice(src, from, from + count)) ?? (),
+      ok(h) => io.write(h, text) ?? (),
       err(_) => (),
     }
     count

@@ -12,6 +12,7 @@ import self.pool
 import self.procfs
 import self.socks
 import self.state
+import self.tape
 import self.user
 import self.vfs
 import datetime
@@ -27,14 +28,6 @@ let START = 67108864
 var MEMORY: Map[Int, Bytes] = map.new()
 
 fn slice() -> Int = 200000
-
-@extern(rs, "host", "nk_slice_ended")
-@extern(wasm, "nautra_kernel", "slice_ended")
-fn slice_ended(bursts: Int, ran: Int) -> Int
-
-@extern(rs, "host", "nk_slice_next")
-@extern(wasm, "nautra_kernel", "slice_next")
-fn slice_next() -> Int
 
 fn unending() -> Int = int.bshl(1, 40)
 
@@ -786,7 +779,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
   var result: Option[Int] = none
   var turns = 0
   var bursts = 0
-  var goal = slice_next()
+  var goal = tape.slice_next()
   let replaying = goal >= 0
   let tracing = env.get("NAUTRA_KERNEL_TRACE") != none
   state.silence(keep_to != "")
@@ -876,9 +869,9 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
         state.put_proc({ ...state.us(), spent: state.us().spent + state.mono() - begin })
         let why = cpu.stop(regs)
         if why == cpu.slice_over() or last then {
-          let _ = slice_ended(if why == cpu.slice_over() then bursts else -1 - bursts, used)
+          let _ = tape.slice_ended(if why == cpu.slice_over() then bursts else -1 - bursts, used)
           bursts = 0
-          goal = slice_next()
+          goal = tape.slice_next()
         }
         else bursts = bursts + 1
         if why == cpu.system_call() then {

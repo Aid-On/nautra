@@ -8,15 +8,33 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ring::digest::{digest, Context, SHA256};
 use serde_json::{json, Value};
-use wasmtime::{Caller, Error, Linker};
+use wasmtime::{Caller, Error, Extern, Func, Linker, Store, Val};
 
-use super::translated::memory;
+use super::translated::{block, memory};
 use super::ModuleCtx;
 
 const CLOCK: u8 = 1;
 const RANDOM: u8 = 2;
 const SLICE: u8 = 3;
-const END: u8 = 4;
+const ANSWER: u8 = 4;
+const END: u8 = 5;
+const WITNESS: u8 = 0;
+const ASKED: [(&str, Option<(usize, Option<usize>)>); 14] = [
+    ("net_open", None),
+    ("net_listen", None),
+    ("net_accept", None),
+    ("net_peer", None),
+    ("net_shut", None),
+    ("net_send", None),
+    ("net_recv", Some((1, Some(2)))),
+    ("net_ready", None),
+    ("net_wait", None),
+    ("net_close", None),
+    ("net_trust", Some((0, None))),
+    ("input", Some((0, Some(1)))),
+    ("input_ready", None),
+    ("signalled", None),
+];
 const MAGIC: &[u8] = b"nautra-linux-record-1\n";
 const SEAL: usize = 32;
 const ROOM: usize = 1 << 16;
@@ -43,13 +61,14 @@ pub(super) struct Writer {
 enum Told {
     Clock(usize, i64),
     Random(Vec<u8>),
+    Answer(u8, i64, Vec<u8>),
 }
 
 pub(super) struct Reader {
     told: VecDeque<Told>,
     slices: VecDeque<(i64, i64)>,
     end: Ending,
-    err_compared: bool,
+    secrets: Vec<(String, String)>,
     heard: Heard,
 }
 
@@ -57,20 +76,22 @@ struct Ending {
     exit: i64,
     out: [u8; 32],
     err: [u8; 32],
+    did: [u8; 32],
 }
 
 struct Heard {
     out: Context,
     err: Context,
+    did: Context,
 }
 
 impl Heard {
     fn new() -> Self {
-        Heard { out: Context::new(&SHA256), err: Context::new(&SHA256) }
+        Heard { out: Context::new(&SHA256), err: Context::new(&SHA256), did: Context::new(&SHA256) }
     }
 
     fn at(self, exit: i64) -> Ending {
-        Ending { exit, out: sum(self.out), err: sum(self.err) }
+        Ending { exit, out: sum(self.out), err: sum(self.err), did: sum(self.did) }
     }
 }
 
@@ -98,29 +119,39 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unrecordable(request: &Value, captured: bool) -> Option<&'static str> {
-    let some = |name: &str| request[name].as_array().is_some_and(|all| !all.is_empty());
-    let given = |name: &str| request[name].as_str().is_some_and(|text| !text.is_empty());
+    let some = |value: &Value| value.as_array().is_some_and(|all| !all.is_empty());
     if captured {
         Some("a run that is a tool or a check")
-    } else if request["stdin"] == json!(true) {
-        Some("a run that reads standard input (-i)")
-    } else if request["mounts"].as_array().map_or(0, Vec::len) > 1 {
-        Some("a run with a shared directory or a kept start")
-    } else if request["kernel_net"] == json!(true) || some("secrets") || some("auth") || given("listen") {
-        Some("a run with a network")
+    } else if some(&request["tools"]) {
+        Some("a run that has tools or checks")
+    } else if request["mounts"].as_array().into_iter().flatten().any(|mount| mount["guest"] == json!("/nautra-kept")) {
+        Some("a run with --warm")
+    } else if some(&request["net"]["published"]) || request["listen"].as_str().is_some_and(|text| !text.is_empty()) {
+        Some("a run with a published port (-p)")
     } else {
         None
     }
 }
 
+fn held_names(secrets: &Value) -> Vec<(String, String)> {
+    secrets.as_array().into_iter().flatten().filter_map(|pair| Some((pair[0].as_str()?.to_owned(), pair[1].as_str()?.to_owned()))).collect()
+}
+
+fn secrets_of(request: &Value) -> Value {
+    request["secrets"].as_array().into_iter().flatten().map(|secret| json!([secret["name"], secret["placeholder"]])).collect()
+}
+
 fn header(request: &Value, kernel: &[u8]) -> Value {
-    let talks = ["NAUTRA_KERNEL_TRACE", "NAUTRA_KERNEL_STATS"];
-    let start = json!([request["args"], request["memory_bytes"]]).to_string();
+    let secrets = secrets_of(request);
+    let mut start = json!([request["args"], request["memory_bytes"], request["stdin"]]).to_string();
+    for (name, placeholder) in held_names(&secrets) {
+        start = start.replace(&placeholder, &format!("the secret {name}"));
+    }
     json!({
         "kernel": hex(digest(&SHA256, kernel).as_ref()),
         "processor": std::env::consts::ARCH,
         "start": hex(digest(&SHA256, start.as_bytes()).as_ref()),
-        "talks": request["env"].as_array().into_iter().flatten().filter_map(|pair| pair[0].as_str()).filter(|name| talks.contains(name)).collect::<Vec<_>>(),
+        "secrets": secrets,
     })
 }
 
@@ -153,13 +184,22 @@ impl Tape {
         !matches!(self, Tape::Off)
     }
 
-    pub(super) fn signalled(&mut self) -> Result<(), Error> {
-        match self {
-            Tape::Off => {}
-            Tape::Writing(writer) => writer.fail("a signal arrived, and signals are not recorded yet".into()),
-            Tape::Reading(_) => return Err(left("a signal arrived".into())),
+    pub(super) fn replays(&self) -> bool {
+        matches!(self, Tape::Reading(_))
+    }
+
+    pub(super) fn as_it_was(&self, request: &Value) -> Value {
+        let mut request = request.clone();
+        let Tape::Reading(reader) = self else { return request };
+        for (name, now) in held_names(&secrets_of(&request)) {
+            let Some((_, then)) = reader.secrets.iter().find(|(recorded, _)| *recorded == name) else { continue };
+            for word in request["args"].as_array_mut().into_iter().flatten() {
+                if let Some(text) = word.as_str() {
+                    *word = json!(text.replace(&now, then));
+                }
+            }
         }
-        Ok(())
+        request
     }
 
     pub(super) fn finished(self, exit: Option<i64>) -> Result<(), Error> {
@@ -212,6 +252,15 @@ impl Writer {
         self.roomed();
     }
 
+    fn answer(&mut self, what: u8, result: i64, bytes: &[u8]) {
+        self.held.push(ANSWER);
+        self.held.push(what);
+        put(&mut self.held, result);
+        put(&mut self.held, bytes.len() as i64);
+        self.held.extend_from_slice(bytes);
+        self.roomed();
+    }
+
     fn slice(&mut self, bursts: i64, ran: i64) {
         self.held.push(SLICE);
         put(&mut self.held, bursts);
@@ -250,6 +299,7 @@ impl Writer {
             put(&mut self.held, end.exit);
             self.held.extend_from_slice(&end.out);
             self.held.extend_from_slice(&end.err);
+            self.held.extend_from_slice(&end.did);
             self.flushed();
             self.held = sum(self.seal.clone()).to_vec();
             self.written();
@@ -307,13 +357,22 @@ impl Reader {
                     let ran = take(&mut rest).ok_or_else(cut)?;
                     slices.push_back((bursts, ran));
                 }
+                ANSWER => {
+                    let (&what, after) = rest.split_first().ok_or_else(cut)?;
+                    rest = after;
+                    let result = take(&mut rest).ok_or_else(cut)?;
+                    let len = take(&mut rest).and_then(|len| usize::try_from(len).ok()).ok_or_else(cut)?;
+                    told.push_back(Told::Answer(what, result, rest.get(..len).ok_or_else(cut)?.to_vec()));
+                    rest = &rest[len..];
+                }
                 END => {
                     let exit = take(&mut rest).ok_or_else(cut)?;
-                    let sums: [u8; 64] = rest.try_into().map_err(|_| cut())?;
-                    let (mut out, mut err) = ([0; 32], [0; 32]);
+                    let sums: [u8; 96] = rest.try_into().map_err(|_| cut())?;
+                    let (mut out, mut err, mut did) = ([0; 32], [0; 32], [0; 32]);
                     out.copy_from_slice(&sums[..32]);
-                    err.copy_from_slice(&sums[32..]);
-                    return Ok(Reader { told, slices, end: Ending { exit, out, err }, err_compared: then["talks"] == now["talks"], heard: Heard::new() });
+                    err.copy_from_slice(&sums[32..64]);
+                    did.copy_from_slice(&sums[64..]);
+                    return Ok(Reader { told, slices, end: Ending { exit, out, err, did }, secrets: held_names(&then["secrets"]), heard: Heard::new() });
                 }
                 _ => return Err(cut()),
             }
@@ -328,14 +387,14 @@ impl Reader {
         if end.out != self.end.out {
             return Err(left("its standard output is not what was recorded".into()));
         }
-        if self.err_compared && end.err != self.end.err {
+        if end.err != self.end.err {
             return Err(left("its standard error is not what was recorded".into()));
+        }
+        if end.did != self.end.did {
+            return Err(left("what it sent or wrote to a shared directory is not what was recorded".into()));
         }
         if !self.told.is_empty() || !self.slices.is_empty() {
             return Err(left(format!("it ended with {} answer(s) and {} slice(s) of the record unused", self.told.len(), self.slices.len())));
-        }
-        if !self.err_compared {
-            eprintln!("nautra: standard error was not compared: the kernel's own messages were not set the same");
         }
         Ok(())
     }
@@ -354,6 +413,13 @@ impl Reader {
         }
     }
 
+    fn answer(&mut self, what: u8) -> Result<(i64, Vec<u8>), Error> {
+        match self.told.pop_front() {
+            Some(Told::Answer(recorded, result, bytes)) if recorded == what => Ok((result, bytes)),
+            next => Err(left(format!("it asks for {}, and the record has {}", asked(what), named(next)))),
+        }
+    }
+
     fn slice(&mut self, bursts: i64, ran: i64) -> Result<(), Error> {
         match self.slices.pop_front() {
             Some(recorded) if recorded == (bursts, ran) => Ok(()),
@@ -366,11 +432,19 @@ impl Reader {
     }
 }
 
+fn asked(what: u8) -> String {
+    match ASKED.get(usize::from(what).wrapping_sub(1)) {
+        Some((name, _)) => format!("an answer of {name}"),
+        None => "what a shared directory held".into(),
+    }
+}
+
 fn named(told: Option<Told>) -> String {
     match told {
         None => "nothing more".into(),
         Some(Told::Clock(id, _)) => format!("clock {id}"),
         Some(Told::Random(bytes)) => format!("{} random bytes", bytes.len()),
+        Some(Told::Answer(what, ..)) => asked(what),
     }
 }
 
@@ -386,27 +460,39 @@ fn now(id: usize) -> Option<i64> {
 
 const SUCCESS: i32 = 0;
 const BAD_ADDRESS: i32 = 21;
-const BAD_FILE: i32 = 8;
 const INVALID: i32 = 28;
-const IO: i32 = 29;
 
 fn give(caller: &mut Caller<'_, ModuleCtx>, to: i32, bytes: &[u8]) -> Result<i32, Error> {
     let memory = memory(caller)?;
     Ok(if memory.write(caller, to as u32 as usize, bytes).is_ok() { SUCCESS } else { BAD_ADDRESS })
 }
 
-fn gathered(data: &[u8], parts: usize, count: usize) -> Option<Vec<u8>> {
-    let word = |at: usize| data.get(at..at.checked_add(4)?).and_then(|four| four.try_into().ok()).map(|four| u32::from_le_bytes(four) as usize);
-    let mut text = Vec::new();
-    for k in 0..count {
-        let at = parts.checked_add(k.checked_mul(8)?)?;
-        let (from, len) = (word(at)?, word(at + 4)?);
-        text.extend_from_slice(data.get(from..from.checked_add(len)?)?);
-    }
-    Some(text)
+fn held(caller: &mut Caller<'_, ModuleCtx>, buffer: i32) -> Result<Vec<u8>, Error> {
+    let memory = memory(caller)?;
+    let data = memory.data(&*caller);
+    Ok(block(data, buffer).map(|(base, len)| data[base..base + len].to_vec()).unwrap_or_default())
 }
 
-pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>, tape: &Tape) -> Result<(), Error> {
+fn part(caller: &mut Caller<'_, ModuleCtx>, buffer: i32, at: i64, count: i64) -> Result<Vec<u8>, Error> {
+    let memory = memory(caller)?;
+    let data = memory.data(&*caller);
+    let wanted = block(data, buffer).and_then(|(base, len)| {
+        let at = usize::try_from(at).ok()?;
+        let end = at.checked_add(usize::try_from(count).ok()?)?;
+        (end <= len).then(|| data[base + at..base + end].to_vec())
+    });
+    Ok(wanted.unwrap_or_default())
+}
+
+fn heard_by(tape: &mut Tape) -> Option<&mut Heard> {
+    match tape {
+        Tape::Off => None,
+        Tape::Writing(writer) => Some(&mut writer.heard),
+        Tape::Reading(reader) => Some(&mut reader.heard),
+    }
+}
+
+pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error> {
     linker.func_wrap("nautra_kernel", "slice_ended", |mut caller: Caller<'_, ModuleCtx>, bursts: i64, ran: i64| -> Result<i64, Error> {
         match &mut caller.data_mut().tape {
             Tape::Off => {}
@@ -421,10 +507,126 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>, tape: &Tape) -> Resu
             _ => -1,
         }
     })?;
-    if !tape.on() {
+    linker.func_wrap("nautra_kernel", "tell", |mut caller: Caller<'_, ModuleCtx>, size: i64, buffer: i32| -> Result<i64, Error> {
+        if matches!(caller.data().tape, Tape::Writing(_)) {
+            let bytes = held(&mut caller, buffer)?;
+            if let Tape::Writing(writer) = &mut caller.data_mut().tape {
+                writer.answer(WITNESS, size, &bytes);
+            }
+        }
+        Ok(0)
+    })?;
+    linker.func_wrap("nautra_kernel", "told_size", |caller: Caller<'_, ModuleCtx>| -> i64 {
+        match &caller.data().tape {
+            Tape::Reading(reader) => match reader.told.front() {
+                Some(Told::Answer(WITNESS, size, _)) => *size,
+                _ => -1,
+            },
+            _ => -1,
+        }
+    })?;
+    linker.func_wrap("nautra_kernel", "told", |mut caller: Caller<'_, ModuleCtx>, buffer: i32| -> Result<i64, Error> {
+        let Tape::Reading(reader) = &mut caller.data_mut().tape else { return Ok(0) };
+        let (_, bytes) = reader.answer(WITNESS)?;
+        placed(&mut caller, buffer, 0, &bytes)?;
+        Ok(0)
+    })?;
+    linker.func_wrap("nautra_kernel", "shown", |mut caller: Caller<'_, ModuleCtx>, stream: i64, buffer: i32| -> Result<i64, Error> {
+        if caller.data().tape.on() {
+            let bytes = held(&mut caller, buffer)?;
+            if let Some(heard) = heard_by(&mut caller.data_mut().tape) {
+                match stream {
+                    1 => heard.out.update(&bytes),
+                    2 => heard.err.update(&bytes),
+                    _ => heard.did.update(&bytes),
+                }
+            }
+        }
+        Ok(0)
+    })?;
+    Ok(())
+}
+
+fn placed(caller: &mut Caller<'_, ModuleCtx>, buffer: i32, at: i64, bytes: &[u8]) -> Result<(), Error> {
+    if bytes.is_empty() {
         return Ok(());
     }
+    let memory = memory(caller)?;
+    let data = memory.data_mut(caller);
+    let room = block(data, buffer).and_then(|(base, len)| {
+        let at = usize::try_from(at).ok()?;
+        (at.checked_add(bytes.len())? <= len).then_some(base + at)
+    });
+    let Some(from) = room else { return Err(left("a buffer is smaller than what was recorded for it".into())) };
+    data[from..from + bytes.len()].copy_from_slice(bytes);
+    Ok(())
+}
+
+fn number(value: Option<&Val>) -> i64 {
+    match value {
+        Some(Val::I64(n)) => *n,
+        Some(Val::I32(n)) => i64::from(*n),
+        _ => 0,
+    }
+}
+
+async fn answered(caller: &mut Caller<'_, ModuleCtx>, what: usize, original: Func, params: &[Val], results: &mut [Val]) -> Result<(), Error> {
+    let (name, gives) = ASKED[what];
+    let code = what as u8 + 1;
+    let target = gives.map(|(buffer, at)| (number(params.get(buffer)) as i32, at.map_or(0, |at| number(params.get(at)))));
+    let result = if caller.data().tape.replays() {
+        if name == "signalled" {
+            super::kernel_signals::heard();
+            if super::kernel_signals::taken() != 0 {
+                return Err(left("it was stopped by a signal".into()));
+            }
+        }
+        let Tape::Reading(reader) = &mut caller.data_mut().tape else { return Ok(()) };
+        let (result, bytes) = reader.answer(code)?;
+        if let Some((buffer, at)) = target {
+            placed(caller, buffer, at, &bytes)?;
+        }
+        result
+    } else {
+        let memory = memory(caller)?;
+        caller.data_mut().memory = Some(memory);
+        original.call_async(&mut *caller, params, results).await?;
+        let result = number(results.first());
+        let bytes = match target {
+            Some((buffer, at)) if result > 0 => {
+                part(caller, buffer, at, result)?
+            }
+            _ => Vec::new(),
+        };
+        if let Tape::Writing(writer) = &mut caller.data_mut().tape {
+            writer.answer(code, result, &bytes);
+        }
+        result
+    };
+    if name == "net_open" || name == "net_send" {
+        let mut did = format!("{name} {} {}\n", number(params.get(if name == "net_open" { 1 } else { 0 })), result).into_bytes();
+        did.extend(if name == "net_open" { held(caller, number(params.first()) as i32)? } else { part(caller, number(params.get(1)) as i32, number(params.get(2)), result)? });
+        if let Some(heard) = heard_by(&mut caller.data_mut().tape) {
+            heard.did.update(&did);
+        }
+    }
+    if let Some(first) = results.first_mut() {
+        *first = Val::I64(result);
+    }
+    Ok(())
+}
+
+pub(super) fn listened(linker: &mut Linker<ModuleCtx>, store: &mut Store<ModuleCtx>) -> Result<(), Error> {
+    if !store.data().tape.on() {
+        return Ok(());
+    }
+    let missing = |name: &str| Error::msg(format!("the kernel's host has no {name}"));
     linker.allow_shadowing(true);
+    for (what, (name, _)) in ASKED.iter().enumerate() {
+        let original = linker.get(&mut *store, "nautra_kernel", name).ok().and_then(Extern::into_func).ok_or_else(|| missing(name))?;
+        let kind = original.ty(&*store);
+        linker.func_new_async("nautra_kernel", name, kind, move |mut caller, params, results| Box::new(async move { answered(&mut caller, what, original, params, results).await }))?;
+    }
     linker.func_wrap("wasi_snapshot_preview1", "clock_time_get", |mut caller: Caller<'_, ModuleCtx>, id: i32, _precision: i64, to: i32| -> Result<i32, Error> {
         let Some((id, real)) = usize::try_from(id).ok().and_then(|id| Some((id, now(id)?))) else { return Ok(INVALID) };
         let told = match &mut caller.data_mut().tape {
@@ -455,36 +657,6 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>, tape: &Tape) -> Resu
             }
         };
         give(&mut caller, to, &bytes)
-    })?;
-    linker.func_wrap("wasi_snapshot_preview1", "fd_write", |mut caller: Caller<'_, ModuleCtx>, fd: i32, parts: i32, count: i32, to: i32| -> Result<i32, Error> {
-        if fd != 1 && fd != 2 {
-            return Ok(BAD_FILE);
-        }
-        let memory = memory(&mut caller)?;
-        let Some(text) = gathered(memory.data(&caller), parts as u32 as usize, count as u32 as usize) else { return Ok(BAD_ADDRESS) };
-        let wrote = if fd == 1 {
-            let mut out = std::io::stdout().lock();
-            out.write_all(&text).and_then(|()| out.flush())
-        } else {
-            std::io::stderr().write_all(&text)
-        };
-        let heard = match &mut caller.data_mut().tape {
-            Tape::Off => None,
-            Tape::Writing(writer) => {
-                if let Err(error) = &wrote {
-                    writer.fail(format!("the run's output could not be written: {error}"));
-                }
-                Some(&mut writer.heard)
-            }
-            Tape::Reading(reader) => Some(&mut reader.heard),
-        };
-        if let Some(heard) = heard {
-            if fd == 1 { &mut heard.out } else { &mut heard.err }.update(&text);
-        }
-        if wrote.is_err() {
-            return Ok(IO);
-        }
-        give(&mut caller, to, &(text.len() as u32).to_le_bytes())
     })?;
     linker.allow_shadowing(false);
     Ok(())
