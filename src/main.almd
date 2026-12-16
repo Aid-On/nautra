@@ -100,7 +100,9 @@ local effect fn ahead(store_dir: String, digest: String) -> Int = {
   let launch = linux.launch(config_doc(store_dir, manifest)!, [])!
   let env_pairs = launch.env |> list.map((e) => (e.name, e.value))
   let request = linux.on_kernel(store_dir, manifest, launch, env_pairs, grants.nothing(), [], [], true, digest, true)!
-  let _ = engine.run(value.merge(request, value.object([("compiled", value.string(making))])))
+  let ahead_request = value.merge(request, value.object([("compiled", value.string(making))]))
+  let _ = engine.run(ahead_request)
+  let _ = engine.run(ahead_request)
   let _ = engine.nt_bundle("${path.join(making, "translated-5")}\n0\n0")
   fs.rename(making, dir)!
   0
