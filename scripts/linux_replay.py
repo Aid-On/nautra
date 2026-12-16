@@ -5,7 +5,7 @@
     python3 scripts/linux_replay.py target/nautra [--runs N]
 
 Needs openssl and mirror.gcr.io, for python:3.13-alpine."""
-import hashlib, http.server, os, pathlib, secrets, shutil, signal, ssl, subprocess, sys, tempfile, threading, time
+import ast, hashlib, http.server, os, pathlib, secrets, shutil, signal, ssl, subprocess, sys, tempfile, threading, time
 
 nautra = pathlib.Path(sys.argv[1]).resolve()
 runs = int(sys.argv[sys.argv.index("--runs") + 1]) if "--runs" in sys.argv else 1
@@ -205,7 +205,8 @@ def typed(going):
 
 
 out, _ = recorded("standard input", "import select, sys, os\nseen = waited = 0\nwhile True:\n    if not select.select([0], [], [], 0.003)[0]: waited += 1; continue\n    got = os.read(0, 11)\n    if not got: break\n    seen += 1; print(got)\nprint(seen, waited)", "-i", feed=typed)
-expect("standard input: what was typed came in", b"line 19" in out or b"19" in out, out)
+came = b"".join(ast.literal_eval(piece) for piece in out.decode().split("\n") if piece.startswith("b"))
+expect("standard input: what was typed came in", [text.split()[1] for text in came.decode().splitlines()] == [str(k) for k in range(20)], out)
 
 
 def signalled(going):
