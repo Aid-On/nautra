@@ -219,6 +219,7 @@ pub(super) struct Translated {
     wants_bundles: bool,
     spans: Fast<u64, Vec<(i64, i64)>>,
     cache: Option<(Memory, usize, usize, i64)>,
+    unwritten: Fast<i64, String>,
 }
 
 const WHOLE: i64 = 1 << 40;
@@ -301,6 +302,7 @@ impl Drop for Translated {
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
         }
         self.pool.finish();
+        self.write_down();
         if self.wants_bundles {
             if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
                 let _ = std::process::Command::new(me)
@@ -323,6 +325,26 @@ impl Translated {
         made.kept = dir.map(|dir| dir.join("translated-5"));
         made.flags = flags;
         made
+    }
+
+    fn write_down(&mut self) {
+        let Some(dir) = self.kept.clone() else { return };
+        if self.unwritten.is_empty() {
+            return;
+        }
+        private_dir(&dir.join("index"));
+        for (s, text) in std::mem::take(&mut self.unwritten) {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut file) = options.open(shard_file(&dir, s)) {
+                let _ = file.write_all(text.as_bytes());
+            }
+        }
     }
 }
 
@@ -608,7 +630,6 @@ fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<K
 }
 
 fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
-    let mut lines: HashMap<i64, String> = HashMap::new();
     for known in learned {
         let home = known.heads().next().map(shard_of).unwrap_or(0);
         let shards: HashSet<i64> = known.heads().map(shard_of).filter(|s| (s - home).abs() <= 1).collect();
@@ -621,25 +642,9 @@ fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
                 continue;
             }
             held.push(known.clone());
-            lines.entry(s).or_default().push_str(&line(known));
+            state.unwritten.entry(s).or_default().push_str(&line(known));
         }
         state.all_heads.add(known);
-    }
-    if lines.is_empty() {
-        return;
-    }
-    private_dir(&dir.join("index"));
-    for (s, text) in lines {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        if let Ok(mut file) = options.open(shard_file(dir, s)) {
-            let _ = file.write_all(text.as_bytes());
-        }
     }
 }
 
@@ -872,7 +877,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
                 first
             }
             None => {
-                let Some(module) = compiled::kept_small(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
+                let Some(module) = compiled::kept_sealed(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
                     probe(3);
                     continue;
                 };
@@ -964,7 +969,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         keep_wasm(dir, &compiled::written(&digest), &wasm);
                     }
                     let begun = std::time::Instant::now();
-                    let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
+                    let made = compiled::code::<compiled::Sealed>(kept.as_deref(), &engine, &wasm).map(|sealed| sealed.0).map_err(|error| error.to_string());
                     probe(12);
                     PROBE[13].fetch_add(wasm.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     PROBE[14].fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
