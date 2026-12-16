@@ -13,6 +13,7 @@
 [hidden]{display:none!important}
 html{-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:#12131d radial-gradient(ellipse at 50% 8%,#242432 0%,transparent 74%);color:#f5f2ff;font-family:"Noto Sans JP","Hiragino Kaku Gothic ProN","Yu Gothic",system-ui,sans-serif;line-height:1.5}
+html[lang=zh-Hans] body{font-family:"Noto Sans JP","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;line-height:1.5}
 h1,h2,h3,h4,p{margin:0}
 button,input{font:inherit;color:inherit;margin:0}
 button{background:none;border:0;padding:0;cursor:pointer}
@@ -30,6 +31,11 @@ svg.i{fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;strok
 .brand span{display:none;border:1px solid #48415e;background:#242039;border-radius:4px;padding:4px 8px;font:12px var(--mono);letter-spacing:.13em;color:#d6c8f0}
 .src{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:14px;font-weight:600;color:#e1d8f0;transition:color .15s}
 .src:hover{color:#fff}.src svg{color:#c9b7f6}
+.right{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px}
+.lang{display:flex;border-radius:8px;border:1px solid #48415e;background:#1a1828;padding:2px}
+.lang button{min-height:40px;min-width:44px;border-radius:6px;padding:0 10px;font-size:13px;font-weight:600;color:#cbc2df}
+.lang button:hover{color:#fff}
+.lang button[aria-pressed=true]{background:#d8c6f8;color:#30223f}
 .src u{text-decoration:none}.src:hover u,.src:focus-visible u{text-decoration:underline;text-underline-offset:4px}
 main{margin:0 auto;display:flex;min-width:0;width:100%;max-width:1440px;flex:1;flex-direction:column;padding:0 12px calc(5.125rem + env(safe-area-inset-bottom))}
 .hero{display:flex;flex-shrink:0;align-items:flex-start;gap:12px;padding:12px 2px}
@@ -37,7 +43,7 @@ main{margin:0 auto;display:flex;min-width:0;width:100%;max-width:1440px;flex:1;f
 .eyebrow{display:none;align-items:center;gap:8px;font:600 12px var(--mono);letter-spacing:.14em;color:#cbc2df}
 .eyebrow i{height:1px;width:20px;flex-shrink:0;background:#a89fbf}
 h1{font-size:clamp(26px,5vw,40px);line-height:1.03;font-weight:800;letter-spacing:-.055em}
-h1 span{color:#d0c3ed}
+h1 .h1b{color:#d0c3ed}
 .hero p{margin-top:8px;max-width:680px;font-size:14px;line-height:1.375;color:#d4cfdf}
 .hero p strong{font-weight:600;color:#f2eafb}
 .hero .long{display:none}
@@ -201,6 +207,11 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 .tab[aria-selected=true][data-view=terminal]{border-color:#d7bff7;background:#d7c3f5;color:#322545}
 .tab[aria-selected=true][data-view=gateway]{border-color:#9dd7c5;background:#b3e3d4;color:#193a33}
 .unread{display:grid;min-height:20px;min-width:20px;flex-shrink:0;place-items:center;border-radius:999px;background:#b3e3d4;padding:0 4px;font:12px var(--mono);color:#193a33}
+@media(max-width:639.98px){
+  .src u{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
+  .src{min-width:44px;justify-content:center}
+  .lang button{min-width:40px;padding:0 8px}
+}
 @media(max-width:1023.98px){
   .grid>[data-panel]:not(.shown){display:none}
   .hint.idle-hint{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
@@ -258,12 +269,14 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
 <body>
 <header class="top"><div class="in">
   <a class="brand" href="./" aria-label="Nautra Playground home"><b>Nautra</b><span>PLAYGROUND</span></a>
-  <a class="src" href="https://github.com/Aid-On/nautra" target="_blank" rel="noreferrer"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12m12-10v3a5 5 0 0 1-5 5H6m0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm12-14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg><u>Source code</u><svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+  <div class="right"><a class="src" href="https://github.com/Aid-On/nautra" target="_blank" rel="noreferrer"><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v12m12-10v3a5 5 0 0 1-5 5H6m0 6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Zm12-14a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z"/></svg><u data-t="src">Source code</u><svg class="i" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M8 7h9v9"/></svg></a>
+  <div class="lang" role="group" data-t-aria="language" aria-label="Language"><button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button><button type="button" lang="ja" data-lang="ja" aria-pressed="false">日本語</button><button type="button" lang="zh-Hans" data-lang="zh" aria-pressed="false">中文</button></div>
+  </div>
 </div></header>
 <nav class="tabs" aria-label="Mobile Lab navigation">
   <div role="tablist" aria-label="Nautra Lab views">
-    <button class="tab" type="button" role="tab" id="tab-terminal" data-view="terminal" aria-controls="panel-terminal" aria-selected="true" tabindex="0"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg><span>Terminal</span></button>
-    <button class="tab" type="button" role="tab" id="tab-gateway" data-view="gateway" aria-controls="panel-gateway" aria-selected="false" tabindex="-1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg><span>Network Gateway</span><span class="unread" id="unread" aria-hidden="true" hidden></span><span class="sr-only" id="unreadText"></span></button>
+    <button class="tab" type="button" role="tab" id="tab-terminal" data-view="terminal" aria-controls="panel-terminal" aria-selected="true" tabindex="0"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg><span data-t="terminal">Terminal</span></button>
+    <button class="tab" type="button" role="tab" id="tab-gateway" data-view="gateway" aria-controls="panel-gateway" aria-selected="false" tabindex="-1"><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg><span data-t="gateway">Network Gateway</span><span class="unread" id="unread" aria-hidden="true" hidden></span><span class="sr-only" id="unreadText"></span></button>
   </div>
 </nav>
 <span class="sr-only" role="status" id="unreadStatus"></span>
@@ -271,8 +284,8 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
   <section class="hero">
     <div>
       <div class="eyebrow"><i aria-hidden="true"></i> WEBASSEMBLY PLAYGROUND</div>
-      <h1>Real keys stay <span>out of the runtime.</span></h1>
-      <p><span class="short">Python in your browser. Only the gateway handles real keys.</span><span class="long">Python runs in your browser on a <strong>~0.4 MB Wasm kernel</strong>, without a Linux kernel or virtual machine. Only the network gateway handles real keys.</span></p>
+      <h1><span data-t="h1a">Real keys stay </span><span class="h1b" data-t="h1b">out of the runtime.</span></h1>
+      <p><span class="short" data-t="short">Python in your browser. Only the gateway handles real keys.</span><span class="long" data-t-html="long">Python runs in your browser on a <strong>~0.4 MB Wasm kernel</strong>, without a Linux kernel or virtual machine. Only the network gateway handles real keys.</span></p>
     </div>
     <img class="logo" src="nautra.png" alt="" aria-hidden="true">
   </section>
@@ -286,33 +299,33 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
     <div class="grid">
       <article class="panel runtime shown" id="panel-terminal" data-panel="terminal">
         <div class="rhead"><div class="stitle">
-          <div><span class="badge term"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg></span><div><div class="kicker">01 / SANDBOX</div><h3>Runtime</h3></div></div>
-          <div class="power" id="power" role="group" aria-label="Runtime power controls">
+          <div><span class="badge term"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm3 3 3 3-3 3m6 0h4"/></svg></span><div><div class="kicker">01 / SANDBOX</div><h3 data-t="runtime">Runtime</h3></div></div>
+          <div class="power" id="power" role="group" data-t-aria="powerGroup" aria-label="Runtime power controls">
             <span class="lamp" aria-hidden="true"><i></i><span id="lampText">OFF</span></span>
-            <button class="pbtn" id="powerBtn" type="button" aria-label="Runtime power" aria-pressed="false" title="Power on"><span class="knob"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span></button>
+            <button class="pbtn" id="powerBtn" type="button" data-t-aria="power" aria-label="Runtime power" aria-pressed="false" title="Power on"><span class="knob"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span></button>
             <span class="sep" aria-hidden="true"></span>
-            <button class="rbtn" id="restart" type="button" aria-label="Restart runtime" title="Restart runtime" disabled><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5"/></svg></span></button>
+            <button class="rbtn" id="restart" type="button" data-t-aria="restart" data-t-title="restart" aria-label="Restart runtime" title="Restart runtime" disabled><span><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8m0-5v5h5"/></svg></span></button>
           </div>
         </div></div>
         <div class="rsub"><span>sh · python:3.13-alpine</span><span class="chip" id="chip" role="status"><i aria-hidden="true"></i><span id="chipText">Powered off</span></span></div>
         <div class="screen">
-          <div class="xt" id="xt" role="region" aria-label="Terminal"></div>
-          <div class="over" id="booting" hidden><p>Starting…</p><p class="sub">Kernel (~0.4 MB) and image contents (~17 MB)</p><progress id="progress" aria-label="Startup progress" max="100"></progress><span id="progressText"></span></div>
+          <div class="xt" id="xt" role="region" data-t-aria="terminal" aria-label="Terminal"></div>
+          <div class="over" id="booting" hidden><p data-t="starting">Starting…</p><p class="sub" data-t="startingSub">Kernel (~0.4 MB) and image contents (~17 MB)</p><progress id="progress" data-t-aria="progress" aria-label="Startup progress" max="100"></progress><span id="progressText"></span></div>
           <div class="over bad" id="failed" role="alert" hidden></div>
           <div class="standby" id="standby" hidden>
             <svg class="frame" aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 100 100"><path d="M1 10V2h4m90 0h4v8M1 90v8h4m90 0h4v-8" fill="none" stroke="currentColor" vector-effect="non-scaling-stroke"/></svg>
-            <button class="on-btn" id="powerOn" type="button"><span><svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span>Power on</button>
+            <button class="on-btn" id="powerOn" type="button" data-t-aria="powerOn" aria-label="Power on" data-t-title="powerOn" title="Power on"><span><svg class="i" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 6.4a8 8 0 1 0 11.4 0"/></svg></span></button>
           </div>
         </div>
         <div class="rfoot" id="rfoot">
           <div class="presets" id="presets">
-            <button class="trigger" id="trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-describedby="hint" disabled>Choose a preset <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+            <button class="trigger" id="trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-describedby="hint" disabled><span data-t="choose">Choose a preset</span> <svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
             <div class="menu" id="menuBox" hidden><span class="tip" aria-hidden="true"></span><div role="menu" id="menu" aria-labelledby="trigger"></div></div>
           </div>
           <p class="hint" id="hint" aria-live="polite">Power on to use presets</p>
         </div>
       </article>
-      <div class="pipe" id="pipe" role="group" aria-label="Trust boundary">
+      <div class="pipe" id="pipe" role="group" data-t-aria="boundary" aria-label="Trust boundary">
         <div class="lane" aria-hidden="true"></div>
         <div class="tube" id="tube" aria-hidden="true">
           <div class="wall"></div><div class="wire"></div><span class="plug"></span>
@@ -323,16 +336,16 @@ h3{margin-top:2px;font-size:16px;line-height:1.25;font-weight:700;color:#f5f2ff}
       </div>
       <article class="panel gate" id="panel-gateway" data-panel="gateway">
         <div class="stitle">
-          <div><span class="badge shield"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg></span><div><div class="kicker">02 / EGRESS</div><h3>Network Gateway</h3></div></div>
-          <span class="host"><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg> Host side</span>
+          <div><span class="badge shield"><svg class="i" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-3 7-10V5l-7-3-7 3v7c0 7 7 10 7 10Zm-3-10 2 2 4-4"/></svg></span><div><div class="kicker">02 / EGRESS</div><h3 data-t="gateway">Network Gateway</h3></div></div>
+          <span class="host"><svg class="i" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 10h12v11H6zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></svg> <span data-t="hostSide">Host side</span></span>
         </div>
         <div class="vault">
-          <div class="row"><label for="key"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a5 5 0 0 0-4.6 7L4 17.4V21h3.6l2-2v-2h2l3.4-3.4A5 5 0 1 0 16 3Zm1 4h.01"/></svg> Real key <code>API_TOKEN</code></label><span class="later" id="later" role="status" hidden>Applies at next startup</span></div>
+          <div class="row"><label for="key"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a5 5 0 0 0-4.6 7L4 17.4V21h3.6l2-2v-2h2l3.4-3.4A5 5 0 1 0 16 3Zm1 4h.01"/></svg> <span data-t="realKey">Real key</span> <code>API_TOKEN</code></label><span class="later" id="later" role="status" data-t="later" hidden>Applies at next startup</span></div>
           <div class="field"><input id="key" type="password" autocomplete="off" spellcheck="false" aria-describedby="keynote"><button class="eye" id="eye" type="button" aria-label="Show key" aria-pressed="false"><svg class="i" width="17" height="17" viewBox="0 0 24 24" aria-hidden="true"><path id="eyePath" d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z"/></svg></button></div>
-          <p id="keynote">Demo key. Changes apply when you power on or restart. It is sent to httpbin.org only.</p>
+          <p id="keynote" data-t="keynote">Demo key. Changes apply when you power on or restart. It is sent to httpbin.org only.</p>
         </div>
-        <div class="lhead"><h4><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v14H5V3h2Zm7 0v5h5M8 12h8m-8 4h6"/></svg>Request log <span class="count" id="count">0</span></h4><button class="clear" id="clear" type="button" disabled><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v6m4-6v6"/></svg>Clear</button></div>
-        <div class="log" id="log" tabindex="0" role="log" aria-label="Requests and gateway decisions" aria-live="polite" aria-relevant="additions text"></div>
+        <div class="lhead"><h4><svg class="i" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h8l4 4v14H5V3h2Zm7 0v5h5M8 12h8m-8 4h6"/></svg><span data-t="requestLog">Request log</span> <span class="count" id="count">0</span></h4><button class="clear" id="clear" type="button" disabled><svg class="i" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v6m4-6v6"/></svg><span data-t="clear">Clear</span></button></div>
+        <div class="log" id="log" tabindex="0" role="log" data-t-aria="logLabel" aria-label="Requests and gateway decisions" aria-live="polite" aria-relevant="additions text"></div>
       </article>
     </div>
   </section>
@@ -344,14 +357,69 @@ const svg=(d,n)=>`<svg class="i" width="${n}" height="${n}" viewBox="0 0 24 24" 
 const CHEVRON="m6 9 6 6 6-6",ARROW="M4 12h15m-6-6 6 6-6 6";
 const EYE="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Zm13 0a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z",HIDE="m3 3 18 18M10 6.2c.6-.1 1.3-.2 2-.2 6.4 0 10 6 10 6s-1.1 1.8-3.1 3.4M6.2 7.7C3.5 9.5 2 12 2 12s3.6 6 10 6c1.4 0 2.7-.3 3.8-.7";
 const PROMPT="~ # ";
+// The page's words in English, Japanese and Simplified Chinese. A refusal's reason is the exit's own and stays as it says it.
+const WORDS={
+en:{title:"Nautra Playground — Real keys stay out of the runtime",language:"Language",src:"Source code",terminal:"Terminal",gateway:"Network Gateway",
+ h1a:"Real keys stay ",h1b:"out of the runtime.",short:"Python in your browser. Only the gateway handles real keys.",
+ long:"Python runs in your browser on a <strong>~0.4 MB Wasm kernel</strong>, without a Linux kernel or virtual machine. Only the network gateway handles real keys.",
+ runtime:"Runtime",powerGroup:"Runtime power controls",power:"Runtime power",powerOn:"Power on",powerOff:"Power off",restart:"Restart runtime",progress:"Startup progress",
+ starting:"Starting…",startingSub:"Kernel (~0.4 MB) and image contents (~17 MB)",choose:"Choose a preset",boundary:"Trust boundary",
+ hostSide:"Host side",realKey:"Real key",later:"Applies at next startup",keynote:"Demo key. Changes apply when you power on or restart. It is sent to httpbin.org only.",
+ requestLog:"Request log",clear:"Clear",logLabel:"Requests and gateway decisions",showKey:"Show key",hideKey:"Hide key",
+ s_off:"Powered off",s_boot:"Starting",s_shell:"Ready",s_busy:"Running",s_python:"Python shell",s_exit:"Exited",s_failed:"Startup failed",
+ h_boot:"Waiting for startup",h_busy:"Running…",h_python:"Use exit() to return to the shell",h_exit:"Power on again to use presets",h_failed:"Power on again to try once more",h_off:"Power on to use presets",h_typed:"Enter to run · Backspace to edit",h_idle:"Choose a preset, or type a command",
+ p1:"Send to httpbin.org",p2:"Try the same key on postman-echo.com",p3:"Send from Python · urllib",p4:"Open the Python shell · >>>",
+ disconnected:"Disconnected",checking:"Checking request",connected:"Connected",
+ o_sent:"Sent",o_sent_d:"Key swapped and sent",o_plain:"Sent",o_plain_d:"Sent without a key swap",o_blocked:"Blocked",o_blocked_d:"Blocked at the gateway",o_failed:"Not delivered",o_failed_d:"Connection failed",
+ swapped:"{names} swapped",noSwap:"No key swapped",outgoing:"Outgoing headers",
+ i_pulse:"Inspecting request…",i_pulse_d:"Checking the destination.",i_on:"No requests yet",i_on_d:"Run a command to see its route here.",i_off:"Runtime disconnected",i_off_d:"Power on the runtime to send a request.",
+ badKey:"Startup failed: Use a single-line demo key of up to 256 characters.",failedAs:"Startup failed: {why}",
+ exited:"Shell exited (code {code}). Press the power button to start a new session.",
+ unreadTab:", {n} new",unreadStatus:"{n} new in Network Gateway."},
+ja:{title:"Nautra Playground — 本物の鍵は実行環境に入らない",language:"言語",src:"ソースコード",terminal:"ターミナル",gateway:"ネットワークゲートウェイ",
+ h1a:"本物の鍵は、",h1b:"実行環境に入らない。",short:"Python がブラウザの中で動きます。本物の鍵を扱うのはゲートウェイだけです。",
+ long:"Linux のカーネルも仮想マシンも使わず、<strong>約 0.4 MB の Wasm カーネル</strong>の上で、Python がブラウザの中で動きます。本物の鍵を扱うのは、ネットワークのゲートウェイだけです。",
+ runtime:"ランタイム",powerGroup:"ランタイムの電源の操作",power:"ランタイムの電源",powerOn:"電源を入れる",powerOff:"電源を切る",restart:"ランタイムを再起動",progress:"起動の進み具合",
+ starting:"起動しています…",startingSub:"カーネル（約 0.4 MB）とイメージの中身（約 17 MB）",choose:"コマンドの例を選ぶ",boundary:"信頼の境界",
+ hostSide:"ホスト側",realKey:"本物の鍵",later:"次の起動から使われます",keynote:"デモ用の鍵です。書き換えた値は、電源を入れたときか再起動したときから使われます。送り先は httpbin.org だけです。",
+ requestLog:"リクエストの記録",clear:"消す",logLabel:"リクエストとゲートウェイの判断",showKey:"鍵を表示",hideKey:"鍵を隠す",
+ s_off:"電源オフ",s_boot:"起動中",s_shell:"準備完了",s_busy:"実行中",s_python:"Python の対話モード",s_exit:"終了",s_failed:"起動に失敗",
+ h_boot:"起動を待っています",h_busy:"実行中…",h_python:"exit() でシェルに戻ります",h_exit:"電源を入れ直すと、コマンドの例を使えます",h_failed:"電源を入れ直して、もう一度試してください",h_off:"電源を入れると、コマンドの例を使えます",h_typed:"Enter で実行 · Backspace で修正",h_idle:"コマンドの例を選ぶか、コマンドを入力してください",
+ p1:"httpbin.org に送る",p2:"同じ鍵を postman-echo.com に送ってみる",p3:"Python から送る · urllib",p4:"Python を対話で開く · >>>",
+ disconnected:"未接続",checking:"リクエストを確認しています",connected:"接続中",
+ o_sent:"送った",o_sent_d:"鍵を差し替えて送りました",o_plain:"送った",o_plain_d:"鍵を差し替えずに送りました",o_blocked:"断った",o_blocked_d:"ゲートウェイで断りました",o_failed:"届かなかった",o_failed_d:"つながりませんでした",
+ swapped:"{names} を差し替え",noSwap:"鍵の差し替えなし",outgoing:"送ったヘッダ",
+ i_pulse:"リクエストを確認しています…",i_pulse_d:"送り先を確かめています。",i_on:"まだリクエストはありません",i_on_d:"コマンドを実行すると、ここに経路が出ます。",i_off:"ランタイムは止まっています",i_off_d:"リクエストを送るには、ランタイムの電源を入れてください。",
+ badKey:"起動できませんでした：デモ用の鍵は、1 行で 256 文字までにしてください。",failedAs:"起動できませんでした：{why}",
+ exited:"シェルが終わりました（終了コード {code}）。電源ボタンで新しく始められます。",
+ unreadTab:"、新しい結果 {n} 件",unreadStatus:"ネットワークゲートウェイに新しい結果が {n} 件あります。"},
+zh:{title:"Nautra Playground — 真实密钥不进入运行环境",language:"语言",src:"源代码",terminal:"终端",gateway:"网络网关",
+ h1a:"真实密钥",h1b:"不进入运行环境。",short:"Python 在浏览器中运行。只有网关处理真实密钥。",
+ long:"无需 Linux 内核或虚拟机，Python 在浏览器中运行于<strong>约 0.4 MB 的 Wasm 内核</strong>之上。只有网络网关处理真实密钥。",
+ runtime:"运行时",powerGroup:"运行时电源控制",power:"运行时电源",powerOn:"开机",powerOff:"关机",restart:"重启运行时",progress:"启动进度",
+ starting:"正在启动…",startingSub:"内核（约 0.4 MB）和镜像内容（约 17 MB）",choose:"选择预设命令",boundary:"信任边界",
+ hostSide:"主机侧",realKey:"真实密钥",later:"下次启动时生效",keynote:"演示用密钥。修改后的值在开机或重启时生效。只会发送到 httpbin.org。",
+ requestLog:"请求日志",clear:"清除",logLabel:"请求与网关的判断",showKey:"显示密钥",hideKey:"隐藏密钥",
+ s_off:"已关机",s_boot:"启动中",s_shell:"就绪",s_busy:"运行中",s_python:"Python 交互模式",s_exit:"已退出",s_failed:"启动失败",
+ h_boot:"等待启动",h_busy:"运行中…",h_python:"输入 exit() 返回 shell",h_exit:"重新开机后可使用预设命令",h_failed:"请重新开机再试一次",h_off:"开机后可使用预设命令",h_typed:"按 Enter 运行 · Backspace 修改",h_idle:"选择预设命令，或直接输入命令",
+ p1:"发送到 httpbin.org",p2:"把同一密钥发到 postman-echo.com",p3:"从 Python 发送 · urllib",p4:"打开 Python 交互模式 · >>>",
+ disconnected:"未连接",checking:"正在检查请求",connected:"已连接",
+ o_sent:"已发送",o_sent_d:"已替换密钥并发送",o_plain:"已发送",o_plain_d:"未替换密钥直接发送",o_blocked:"已拦截",o_blocked_d:"已在网关拦截",o_failed:"未送达",o_failed_d:"连接失败",
+ swapped:"已替换 {names}",noSwap:"未替换密钥",outgoing:"发送的请求头",
+ i_pulse:"正在检查请求…",i_pulse_d:"正在确认目标地址。",i_on:"暂无请求",i_on_d:"运行命令后，这里会显示请求的路径。",i_off:"运行时未连接",i_off_d:"请先开启运行时再发送请求。",
+ badKey:"启动失败：演示密钥须为单行，且不超过 256 个字符。",failedAs:"启动失败：{why}",
+ exited:"Shell 已退出（退出码 {code}）。按电源按钮开始新的会话。",
+ unreadTab:"，{n} 条新结果",unreadStatus:"网络网关有 {n} 条新结果。"}};
+const HTML_LANG={en:"en",ja:"ja",zh:"zh-Hans"};
+const pickLang=()=>{try{const kept=localStorage.getItem("nautra-playground-lang");if(WORDS[kept])return kept}catch{}const nav=(navigator.languages??[navigator.language]).map((l)=>String(l).toLowerCase());for(const l of nav){if(l.startsWith("ja"))return "ja";if(l.startsWith("zh"))return "zh";if(l.startsWith("en"))return "en"}return "en"};
+let lang=pickLang();
+const T=(k,v={})=>(WORDS[lang][k]??WORDS.en[k]).replace(/\{(\w+)\}/g,(_,n)=>v[n]??"");
 const presets=[
-  {title:"Send to httpbin.org",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'},
-  {title:"Try the same key on postman-echo.com",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://postman-echo.com/headers'},
-  {title:"Send from Python · urllib",cmd:`python3 -c "import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())"`},
-  {title:"Open the Python shell · >>>",cmd:"python"},
+  {title:"p1",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://httpbin.org/headers'},
+  {title:"p2",cmd:'wget -qO- --header "Authorization: Bearer $API_TOKEN" http://postman-echo.com/headers'},
+  {title:"p3",cmd:`python3 -c "import os, urllib.request as u; print(u.urlopen(u.Request('http://httpbin.org/headers', headers={'Authorization': 'Bearer ' + os.environ['API_TOKEN']})).read().decode())"`},
+  {title:"p4",cmd:"python"},
 ];
-const outcomes={sent:{name:"Sent",description:"Key swapped and sent"},plain:{name:"Sent",description:"Sent without a key swap"},blocked:{name:"Blocked",description:"Blocked at the gateway"},failed:{name:"Not delivered",description:"Connection failed"}};
-const statusText={off:"Powered off",boot:"Starting",shell:"Ready",busy:"Running",python:"Python shell",exit:"Exited",failed:"Startup failed"};
 const wide=matchMedia("(min-width: 64rem)");
 
 // What the page shows follows one state. phase is the runtime's; typed is the line the user has
@@ -367,10 +435,10 @@ function render(){
   $("onlineText").textContent=p==="boot"?"STARTING":powered?"ONLINE":"OFFLINE";
   $("power").className="power"+(p==="boot"?" boot":powered?" on":"");
   $("lampText").textContent=powered?"ON":"OFF";
-  $("powerBtn").setAttribute("aria-pressed",String(powered));$("powerBtn").title=powered?"Power off":"Power on";
+  $("powerBtn").setAttribute("aria-pressed",String(powered));$("powerBtn").title=T(powered?"powerOff":"powerOn");
   $("restart").disabled=!connected;
   $("chip").className="chip"+(connected?" on":p==="failed"?" bad":"");
-  $("chipText").textContent=statusText[p];
+  $("chipText").textContent=T("s_"+p);
   $("booting").hidden=p!=="boot";
   if(p==="boot"){const pr=$("progress");if(st.progress==null){pr.removeAttribute("value");$("progressText").textContent=""}else{pr.value=st.progress;$("progressText").textContent=st.progress+"%"}}
   $("failed").hidden=p!=="failed";
@@ -380,11 +448,11 @@ function render(){
   if(!usable&&st.menu)closeMenu(false);
   $("trigger").disabled=!usable;
   const hint=$("hint");
-  hint.textContent=p==="boot"?"Waiting for startup":p==="busy"?"Running…":p==="python"?"Use exit() to return to the shell":p==="exit"?"Restart to use presets":p==="failed"?"Restart to try again":!powered?"Power on to use presets":st.typed?"Enter to run · Backspace to edit":"Choose a preset, or type a command";
+  hint.textContent=T(p==="boot"?"h_boot":p==="busy"?"h_busy":p==="python"?"h_python":p==="exit"?"h_exit":p==="failed"?"h_failed":!powered?"h_off":st.typed?"h_typed":"h_idle");
   hint.classList.toggle("idle-hint",usable);
   const pulse=st.pulse>0,result=connected&&!pulse?st.last?.result:undefined;
   $("pipe").className="pipe"+(connected?" on":"")+(pulse?" pulse":"")+(result?" r-"+result:"")+(result==="sent"?" ok":"");
-  $("pstate").textContent=!connected?"Disconnected":pulse?"Checking request":st.last?outcomes[st.last.result].description:"Connected";
+  $("pstate").textContent=T(!connected?"disconnected":pulse?"checking":st.last?"o_"+st.last.result+"_d":"connected");
   $("later").hidden=key.value===st.active;
   $("count").textContent=st.entries.length;$("clear").disabled=!st.entries.length;
   if(!st.entries.length)renderIdle(connected,pulse);
@@ -398,8 +466,8 @@ function render(){
   }
   const unread=st.view==="terminal"?st.entries.filter((e)=>e.id>st.seen).length:0;
   $("unread").hidden=!unread;$("unread").textContent=unread>9?"9+":unread;
-  $("unreadText").textContent=unread?`, ${unread} new ${unread===1?"result":"results"}`:"";
-  $("unreadStatus").textContent=compact&&unread?`${unread} new ${unread===1?"result":"results"} in Network Gateway.`:"";
+  $("unreadText").textContent=unread?T("unreadTab",{n:unread}):"";
+  $("unreadStatus").textContent=compact&&unread?T("unreadStatus",{n:unread}):"";
 }
 function setPhase(p){st.phase=p;render()}
 
@@ -411,23 +479,22 @@ function packet(back){
 let idleShown="";
 function renderIdle(connected,pulse){
   const mode=pulse?"pulse":connected?"on":"off";
-  if(idleShown===mode&&$("log").firstElementChild?.classList.contains("idle"))return;
-  idleShown=mode;
+  if(idleShown===mode+lang&&$("log").firstElementChild?.classList.contains("idle"))return;
+  idleShown=mode+lang;
   const line=pulse?"#d7b6ff":connected?"#9a87b6":"#5f586c",ring=connected?"#a79ab9":"#6f687c";
-  const [head,sub]=pulse?["Inspecting request…","Checking the destination."]:connected?["No requests yet","Run a command to see its route here."]:["Runtime disconnected","Power on the runtime to send a request."];
+  const [head,sub]=[T("i_"+mode),T("i_"+mode+"_d")];
   $("log").innerHTML=`<div class="idle"><svg aria-hidden="true" viewBox="0 0 216 54" fill="none"><path d="M1 13V1h12m190 0h12v12M1 41v12h12m190 0h12V41M108 2v50M8 27h200" stroke="#635575" stroke-dasharray="2 4"/><path d="M10 27h51l12-7 12 14 13-25 13 36 12-18h83" stroke="${line}" stroke-width="1.5" stroke-linejoin="round"/><circle cx="61" cy="27" r="2.3" fill="#171522" stroke="${ring}"/><circle cx="206" cy="27" r="2.3" fill="${pulse?"#e2c6ff":"#171522"}" stroke="${ring}"/></svg><b>${head}</b><small>${sub}</small></div>`;
 }
 function renderLog(){
   const log=$("log");
   if(!st.entries.length){idleShown="";render();return}
-  log.innerHTML=st.entries.map((e)=>`<div class="entry"><div class="eh"><strong class="r-${e.result}">${outcomes[e.result].name}</strong><time class="mono">${esc(e.time)}</time></div><p class="why">${esc(e.reason)}</p><p class="url">${esc(e.url)}</p>${e.sent?`<details><summary>${svg(CHEVRON,14)}Outgoing headers</summary><pre>${esc(e.sent)}</pre></details>`:""}</div>`).join("");
+  log.innerHTML=st.entries.map((e)=>`<div class="entry"><div class="eh"><strong class="r-${e.result}">${esc(T("o_"+e.result))}</strong><time class="mono">${esc(e.time)}</time></div><p class="why">${esc(e.refusal??e.failed??`HTTP ${e.status} · ${e.used.length?T("swapped",{names:e.used.join(", ")}):T("noSwap")}`)}</p><p class="url">${esc(e.url)}</p>${e.sent?`<details><summary>${svg(CHEVRON,14)}${esc(T("outgoing"))}</summary><pre>${esc(e.sent)}</pre></details>`:""}</div>`).join("");
   log.scrollTop=0;
 }
 function record(m){
   const result=m.refusal?"blocked":m.failed?"failed":m.used?.length?"sent":"plain";
-  const reason=m.refusal?m.refusal:m.failed?m.failed:`HTTP ${m.status} · ${m.used.length?m.used.join(", ")+" swapped":"No key swapped"}`;
   const sent=(m.sent??[]).filter(([n])=>!/^accept-encoding$/i.test(n)).map(([n,v])=>`${n}: ${v}`).join("\n");
-  const entry={id:++seq,time:new Date().toLocaleTimeString("en-US"),result,url:m.url,reason,sent};
+  const entry={id:++seq,time:new Date().toLocaleTimeString(HTML_LANG[lang]),result,url:m.url,refusal:m.refusal,failed:m.failed,status:m.status,used:m.used??[],sent};
   st.entries.unshift(entry);st.last=entry;renderLog();render();
   if(result==="blocked")packet(true);
 }
@@ -459,7 +526,7 @@ async function boot(){
   st.entries=[];st.seen=0;renderLog();
   st.progress=null;setPhase("boot");
   const value=key.value;st.active=value;
-  if(/[\r\n]/.test(value)||value.length>256||!value){$("failed").textContent="Startup failed: Use a single-line demo key of up to 256 characters.";setPhase("failed");return}
+  if(/[\r\n]/.test(value)||value.length>256||!value){$("failed").textContent=T("badKey");setPhase("failed");return}
   try{
     let total=0,loaded=0;
     const onBytes=(n,size)=>{total+=size;loaded+=n;if(current===me&&total){st.progress=Math.min(100,Math.floor(loaded*100/total));render()}};
@@ -493,7 +560,7 @@ async function boot(){
       connect:(conn)=>{if(current!==me)return proxy(conn);st.pulse++;st.last=null;render();packet(false);return proxy(conn).finally(()=>{if(current===me){st.pulse=Math.max(0,st.pulse-1);render()}})},
       write:(t)=>{term.write(t);if(current===me)heard(t)}});
     if(current!==me){vm.stop();term.dispose();return}
-    vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235mShell exited (code ${code}). Press the power button to start a new session.\x1b[0m\r\n`);st.running=false;st.typed="";setPhase("exit")});
+    vm.done.then((code)=>{if(current!==me)return;term.write(`\r\n\x1b[38;2;216;191;235m${T("exited",{code})}\x1b[0m\r\n`);st.running=false;st.typed="";setPhase("exit")});
     if(st.phase==="boot")setPhase("busy");
     term.open(box);fit.fit();
     const observer=new ResizeObserver(()=>{if(box.clientWidth&&box.clientHeight)fit.fit()});observer.observe(box);
@@ -508,12 +575,12 @@ async function boot(){
       vm.write(d);render();
     });
     term.focus();
-  }catch(e){if(current!==me)return;stop();$("failed").textContent="Startup failed: "+(e?.message??e);setPhase("failed")}
+  }catch(e){if(current!==me)return;stop();$("failed").textContent=T("failedAs",{why:e?.message??e});setPhase("failed")}
 }
 
 // The preset menu: a button that opens a list above it; arrows, Home and End move, Escape and Tab close.
 const menu=$("menu");
-menu.innerHTML=presets.map((p,i)=>`<button type="button" role="menuitem" tabindex="-1" data-i="${i}"><span class="n" aria-hidden="true">0${i+1}</span><span class="t">${esc(p.title)}</span>${svg(ARROW,14)}</button>`).join("");
+menu.innerHTML=presets.map((p,i)=>`<button type="button" role="menuitem" tabindex="-1" data-i="${i}"><span class="n" aria-hidden="true">0${i+1}</span><span class="t" data-t="${p.title}">${esc(T(p.title))}</span>${svg(ARROW,14)}</button>`).join("");
 const items=[...menu.querySelectorAll("button")];
 function openMenu(at){st.menu=true;$("menuBox").hidden=false;$("trigger").setAttribute("aria-expanded","true");$("trigger").setAttribute("aria-controls","menu");items[at]?.focus()}
 function closeMenu(focus){st.menu=false;$("menuBox").hidden=true;$("trigger").setAttribute("aria-expanded","false");$("trigger").removeAttribute("aria-controls");if(focus)$("trigger").focus({preventScroll:true})}
@@ -548,10 +615,24 @@ wide.addEventListener("change",render);
 $("powerBtn").addEventListener("click",()=>{const p=st.phase;if(p==="shell"||p==="busy"||p==="python"||p==="boot")powerOff();else boot()});
 $("powerOn").addEventListener("click",boot);
 $("restart").addEventListener("click",boot);
-$("eye").addEventListener("click",()=>{const show=key.type==="password";key.type=show?"text":"password";$("eye").setAttribute("aria-pressed",String(show));$("eye").setAttribute("aria-label",show?"Hide key":"Show key");$("eyePath").setAttribute("d",show?HIDE:EYE)});
+$("eye").addEventListener("click",()=>{const show=key.type==="password";key.type=show?"text":"password";$("eye").setAttribute("aria-pressed",String(show));$("eyePath").setAttribute("d",show?HIDE:EYE)});
+$("eye").addEventListener("click",()=>$("eye").setAttribute("aria-label",T(key.type==="password"?"showKey":"hideKey")));
 key.addEventListener("input",render);
 $("clear").addEventListener("click",()=>{st.entries=[];st.last=null;renderLog();render()});
-render();boot();
+// The language: every marked text, label and title, then what render() writes.
+function applyLang(next){
+  lang=next;try{localStorage.setItem("nautra-playground-lang",lang)}catch{}
+  document.documentElement.lang=HTML_LANG[lang];document.title=T("title");
+  for(const el of document.querySelectorAll("[data-t]"))el.textContent=T(el.dataset.t);
+  for(const el of document.querySelectorAll("[data-t-html]"))el.innerHTML=T(el.dataset.tHtml);
+  for(const el of document.querySelectorAll("[data-t-aria]"))el.setAttribute("aria-label",T(el.dataset.tAria));
+  for(const el of document.querySelectorAll("[data-t-title]"))el.title=T(el.dataset.tTitle);
+  $("eye").setAttribute("aria-label",T(key.type==="password"?"showKey":"hideKey"));
+  for(const b of document.querySelectorAll(".lang button"))b.setAttribute("aria-pressed",String(b.dataset.lang===lang));
+  idleShown="";if(st.entries.length)renderLog();render();
+}
+for(const b of document.querySelectorAll(".lang button"))b.addEventListener("click",()=>applyLang(b.dataset.lang));
+applyLang(lang);boot();
 }</script>
 </body>
 </html>
