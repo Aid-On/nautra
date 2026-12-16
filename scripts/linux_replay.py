@@ -68,6 +68,7 @@ CLASSES = {
     "shared directories, through tell and told": "fd_read fd_close fd_prestat_get fd_prestat_dir_name path_open fd_filestat_get path_filestat_get fd_readdir path_create_directory path_remove_directory path_unlink_file path_rename",
     "image": "layer_open layer_size layer_read",
     "output": "fd_write proc_exit exit",
+    "audit": "net_refused",
     "engine": "load enter clear drop vacate",
     "record": "slice_ended slice_next tell told_size told shown",
 }
