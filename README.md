@@ -86,7 +86,7 @@ run on. The same binary is in a container image for linux/amd64 and
 linux/arm64:
 
 ```bash
-docker run --rm -v "$PWD:/w:ro" ghcr.io/aid-on/nautra:0.8.0 run /w/hello.wasm
+docker run --rm -v "$PWD:/w:ro" ghcr.io/nautrahq/nautra:0.8.0 run /w/hello.wasm
 ```
 
 The image holds the binary and certificates. There is no shell in it, so a
