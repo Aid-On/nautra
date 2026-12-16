@@ -98,6 +98,7 @@ struct Queue {
     urgent: std::collections::VecDeque<Job>,
     later: std::collections::VecDeque<Job>,
     closed: bool,
+    running: usize,
 }
 
 #[derive(Default)]
@@ -127,16 +128,18 @@ impl Pool {
     }
 
     fn finish(&mut self) {
-        {
-            let (lock, ready) = &*self.shared;
-            if let Ok(mut queue) = lock.lock() {
-                queue.closed = true;
-            }
+        let (lock, ready) = &*self.shared;
+        if let Ok(mut queue) = lock.lock() {
+            queue.closed = true;
             ready.notify_all();
+            while !self.workers.is_empty() && (queue.running > 0 || !queue.urgent.is_empty() || !queue.later.is_empty()) {
+                queue = match ready.wait(queue) {
+                    Ok(queue) => queue,
+                    Err(_) => break,
+                };
+            }
         }
-        for worker in std::mem::take(&mut self.workers) {
-            let _ = worker.join();
-        }
+        self.workers.clear();
     }
 }
 
@@ -148,6 +151,7 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
             let Ok(mut queue) = lock.lock() else { return };
             loop {
                 if let Some(job) = queue.urgent.pop_back().or_else(|| queue.later.pop_front()) {
+                    queue.running += 1;
                     break job;
                 }
                 if queue.closed {
@@ -169,8 +173,23 @@ fn work(shared: &(std::sync::Mutex<Queue>, std::sync::Condvar)) {
                 };
             }
         };
+        let running = Running(shared);
         job();
+        drop(running);
         used = true;
+    }
+}
+
+struct Running<'a>(&'a (std::sync::Mutex<Queue>, std::sync::Condvar));
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let (lock, ready) = self.0;
+        let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.running -= 1;
+        if queue.closed {
+            ready.notify_all();
+        }
     }
 }
 
