@@ -7,6 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::poll_fn;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use wasmtime::{Caller, Error, Linker};
 
 use super::gate::Kept;
 use super::kernel_input::Input;
+use super::outbound::Audit;
 use super::translated::{block, memory};
 use super::ModuleCtx;
 
@@ -161,6 +163,7 @@ impl Port {
 
 pub(super) struct KernelNet {
     kept: Option<Kept>,
+    audit: Option<Arc<Audit>>,
     input: Input,
     asked: bool,
     open: HashMap<i64, Conn>,
@@ -169,7 +172,7 @@ pub(super) struct KernelNet {
 }
 
 impl KernelNet {
-    pub(super) fn of(kept: Option<Kept>, input: Input, request: &Value) -> Result<KernelNet, String> {
+    pub(super) fn of(kept: Option<Kept>, audit: Option<Arc<Audit>>, input: Input, request: &Value) -> Result<KernelNet, String> {
         let mut ports = Vec::new();
         for entry in request["net"]["published"].as_array().into_iter().flatten() {
             let host = entry["host"].as_str().unwrap_or_default();
@@ -177,7 +180,7 @@ impl KernelNet {
             let listener = std::net::TcpListener::bind(host).and_then(|listener| listener.set_nonblocking(true).map(|()| listener)).map_err(|error| format!("-p {host}:{guest}: {error}"))?;
             ports.push(Port { guest, at: Listener::Bound(listener), door: 0, waiting: VecDeque::new() });
         }
-        Ok(KernelNet { kept, input, asked: false, open: HashMap::new(), ports, next: 1 })
+        Ok(KernelNet { kept, audit, input, asked: false, open: HashMap::new(), ports, next: 1 })
     }
 
     fn fresh(&mut self) -> i64 {
@@ -212,8 +215,13 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         };
         let Ok(port) = u16::try_from(port) else { return Ok(-22) };
         let Some(net) = net(&mut caller) else { return Ok(-101) };
-        let Some(kept) = net.kept.as_mut().filter(|kept| kept.opens(&name, port)) else { return Ok(-111) };
-        let _ = kept;
+        if !net.kept.as_ref().is_some_and(|kept| kept.opens(&name, port)) {
+            let reason = if net.kept.is_some() { "the destination is not granted" } else { "the run has no network grant" };
+            if let Some(audit) = &net.audit {
+                audit.refused_name(&name, port, reason);
+            }
+            return Ok(-111);
+        }
         if net.open.len() >= MAX_OPEN {
             return Ok(-24);
         }
@@ -225,6 +233,28 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
         let id = net.fresh();
         net.open.insert(id, Conn::of(to, from, None));
         Ok(id)
+    })?;
+    // What the kernel refused without asking: a name no grant answers, or an
+    // address no granted name stands for (kernel/src/net.almd). The kernel is
+    // nautra's own, so what it reports is what its program tried.
+    linker.func_wrap("nautra_kernel", "net_refused", |mut caller: Caller<'_, ModuleCtx>, what: i64, text: i32, port: i64| -> Result<i64, Error> {
+        let memory = memory(&mut caller)?;
+        let text = {
+            let data = memory.data(&caller);
+            let Some((base, len)) = block(data, text) else { return Ok(-14) };
+            String::from_utf8_lossy(&data[base..base + len]).into_owned()
+        };
+        let Some(audit) = net(&mut caller).and_then(|net| net.audit.clone()) else { return Ok(0) };
+        let port = u16::try_from(port).unwrap_or(0);
+        let reason = "no granted name stands for this address".to_string();
+        match (what, text.parse::<IpAddr>()) {
+            (1, _) => audit.lookup(&text, false),
+            (2, Ok(ip)) => audit.socket(&SocketAddr::new(ip, port), "TcpConnect", false, Some(reason)),
+            (3, Ok(ip)) => audit.socket(&SocketAddr::new(ip, port), "UdpSend", false, Some(reason)),
+            (2 | 3, Err(_)) => audit.refused_name(&text, port, &reason),
+            _ => {}
+        }
+        Ok(0)
     })?;
     linker.func_wrap("nautra_kernel", "net_listen", |mut caller: Caller<'_, ModuleCtx>, port: i64| -> i64 {
         let Some(net) = net(&mut caller) else { return 0 };

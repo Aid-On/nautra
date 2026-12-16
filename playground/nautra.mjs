@@ -328,6 +328,8 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       return 1n;
     },
     net_trust: () => 0n,
+    // What the kernel refused without asking; the playground keeps no audit.
+    net_refused: () => 0n,
     net_listen: () => 0n,
     net_accept: () => -11n,
     net_peer: () => 0n,

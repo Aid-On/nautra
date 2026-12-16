@@ -219,6 +219,7 @@ pub(super) struct Translated {
     wants_bundles: bool,
     spans: Fast<u64, Vec<(i64, i64)>>,
     cache: Option<(Memory, usize, usize, i64)>,
+    unwritten: Fast<i64, String>,
 }
 
 const WHOLE: i64 = 1 << 40;
@@ -290,6 +291,8 @@ impl Translated {
 
 pub(super) static PROBE: [std::sync::atomic::AtomicU64; 16] = [const { std::sync::atomic::AtomicU64::new(0) }; 16];
 
+pub(super) static BUNDLE_IN_PLACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn probe(i: usize) {
     PROBE[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
@@ -300,8 +303,10 @@ impl Drop for Translated {
             let v: Vec<u64> = PROBE.iter().map(|a| a.load(std::sync::atomic::Ordering::Relaxed)).collect();
             eprintln!("probe tried {} nocand {} shamiss {} nokept {} hit {} bundle_regions {} bundle_loaded {} bundle_built {} load_heads {} load_heads_known {} enter_stuck {} enter_calls {} compiled {} wasm_bytes {} compile_ms {} load_calls {}", v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11], v[12], v[13], v[14] / 1000000, v[15]);
         }
+        seeded();
         self.pool.finish();
-        if self.wants_bundles {
+        self.write_down();
+        if self.wants_bundles && !BUNDLE_IN_PLACE.load(std::sync::atomic::Ordering::Relaxed) {
             if let (Some(dir), Ok(me)) = (&self.kept, std::env::current_exe()) {
                 let _ = std::process::Command::new(me)
                     .arg("__bundle")
@@ -324,6 +329,26 @@ impl Translated {
         made.flags = flags;
         made
     }
+
+    fn write_down(&mut self) {
+        let Some(dir) = self.kept.clone() else { return };
+        if self.unwritten.is_empty() {
+            return;
+        }
+        private_dir(&dir.join("index"));
+        for (s, text) in std::mem::take(&mut self.unwritten) {
+            let mut options = std::fs::OpenOptions::new();
+            options.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            if let Ok(mut file) = options.open(shard_file(&dir, s)) {
+                let _ = file.write_all(text.as_bytes());
+            }
+        }
+    }
 }
 
 const PAYLOAD: usize = 12;
@@ -341,6 +366,18 @@ fn private_dir(dir: &Path) {
 #[cfg(not(unix))]
 fn private_dir(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
+}
+
+#[cfg(target_os = "macos")]
+fn clone_tree(from: &Path, to: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let (Ok(a), Ok(b)) = (std::ffi::CString::new(from.as_os_str().as_bytes()), std::ffi::CString::new(to.as_os_str().as_bytes())) else { return false };
+    unsafe { libc::clonefile(a.as_ptr(), b.as_ptr(), 0) == 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn clone_tree(_: &Path, _: &Path) -> bool {
+    false
 }
 
 pub(super) fn memory(caller: &mut Caller<'_, ModuleCtx>) -> Result<Memory, Error> {
@@ -608,7 +645,6 @@ fn shard<'a>(state: &'a mut Translated, dir: &Path, shard: i64) -> &'a mut Vec<K
 }
 
 fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
-    let mut lines: HashMap<i64, String> = HashMap::new();
     for known in learned {
         let home = known.heads().next().map(shard_of).unwrap_or(0);
         let shards: HashSet<i64> = known.heads().map(shard_of).filter(|s| (s - home).abs() <= 1).collect();
@@ -621,25 +657,9 @@ fn remember(state: &mut Translated, dir: &Path, learned: &[Known]) {
                 continue;
             }
             held.push(known.clone());
-            lines.entry(s).or_default().push_str(&line(known));
+            state.unwritten.entry(s).or_default().push_str(&line(known));
         }
         state.all_heads.add(known);
-    }
-    if lines.is_empty() {
-        return;
-    }
-    private_dir(&dir.join("index"));
-    for (s, text) in lines {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        if let Ok(mut file) = options.open(shard_file(dir, s)) {
-            let _ = file.write_all(text.as_bytes());
-        }
     }
 }
 
@@ -751,6 +771,82 @@ fn bundle_job(known: &[Known], main: usize, covered: usize) -> Option<(Vec<Known
     }
 }
 
+static SEEDING: std::sync::Mutex<Option<std::thread::JoinHandle<()>>> = std::sync::Mutex::new(None);
+
+pub(super) fn seed_later(from: PathBuf, to: PathBuf, mark: PathBuf) {
+    let handle = std::thread::spawn(move || {
+        seed(&from, &to);
+        if let Some(parent) = mark.parent() {
+            private_dir(parent);
+        }
+        let _ = std::fs::write(&mark, "");
+    });
+    if let Ok(mut held) = SEEDING.lock() {
+        *held = Some(handle);
+    }
+}
+
+fn seeded() {
+    let handle = SEEDING.lock().ok().and_then(|mut held| held.take());
+    if let Some(handle) = handle {
+        let _ = handle.join();
+    }
+}
+
+fn seed(from: &Path, to: &Path) {
+    let (from, to) = (from.join("translated-5"), to.join("translated-5"));
+    if !to.exists() {
+        if let Some(parent) = to.parent() {
+            private_dir(parent);
+        }
+        if clone_tree(&from, &to) {
+            return;
+        }
+    }
+    let names =|dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| entries.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_file())).filter_map(|e| e.file_name().into_string().ok()).collect())
+            .unwrap_or_default()
+    };
+    let place = |a: &Path, b: &Path| {
+        if !b.exists() && std::fs::hard_link(a, b).is_err() {
+            let _ = std::fs::copy(a, b);
+        }
+    };
+    for sub in ["", "wasm"] {
+        private_dir(&to.join(sub));
+        for name in names(&from.join(sub)).into_iter().filter(|n| !n.starts_with('.')) {
+            place(&from.join(sub).join(&name), &to.join(sub).join(&name));
+        }
+    }
+    private_dir(&to.join("index"));
+    for name in names(&from.join("index")).into_iter().filter(|n| !n.starts_with('.')) {
+        let (a, b) = (from.join("index").join(&name), to.join("index").join(&name));
+        if name.contains('.') {
+            if !b.exists() {
+                let _ = std::fs::copy(&a, &b);
+            }
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&a) else { continue };
+        let held: HashSet<String> = std::fs::read_to_string(&b).unwrap_or_default().lines().map(str::to_string).collect();
+        let more: String = text.lines().filter(|l| !held.contains(*l)).map(|l| format!("{l}\n")).collect();
+        if more.is_empty() {
+            continue;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Ok(mut file) = options.open(&b) {
+            let _ = file.write_all(more.as_bytes());
+        }
+    }
+}
+
 pub(super) fn build_bundles(dir: &Path, engine: &wasmtime::Engine) {
     let index = dir.join("index");
     let lock = index.join(".bundling");
@@ -835,6 +931,7 @@ async fn bundled(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, dir: &Path,
 async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, guest: (usize, usize)) -> Result<bool, Error> {
     let space = caller.data().translated.space;
     let Some(dir) = caller.data().translated.kept.clone() else { return Ok(false) };
+    seeded();
     bundled(caller, memory, &dir, shard_of(pc), guest).await?;
     if caller.data().translated.slot(space, pc).is_some() {
         return Ok(true);
@@ -872,7 +969,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
                 first
             }
             None => {
-                let Some(module) = compiled::kept_small(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
+                let Some(module) = compiled::kept_sealed(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
                     probe(3);
                     continue;
                 };
@@ -955,6 +1052,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                 }
                 let first = reserve(&mut caller, table, count)?;
                 caller.data_mut().translated.units.insert(digest, first);
+                seeded();
                 let kept = caller.data().translated.kept.clone();
                 let engine = caller.engine().clone();
                 let (sent, made) = std::sync::mpsc::channel();
@@ -964,7 +1062,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         keep_wasm(dir, &compiled::written(&digest), &wasm);
                     }
                     let begun = std::time::Instant::now();
-                    let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
+                    let made = compiled::code::<compiled::Sealed>(kept.as_deref(), &engine, &wasm).map(|sealed| sealed.0).map_err(|error| error.to_string());
                     probe(12);
                     PROBE[13].fetch_add(wasm.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     PROBE[14].fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);

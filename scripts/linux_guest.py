@@ -437,6 +437,35 @@ record = audit.read_text() if audit.exists() else ""
 expect("the key is in no output and not in the audit", real not in out + err + record)
 decisions = [json.loads(line) for line in record.splitlines()]
 expect("the audit says what was sent and what was refused", any(d.get("secrets") == ["API_KEY"] and d["decision"] == "allow" for d in decisions) and any("not bound" in d.get("reason", "") for d in decisions), record)
+# Every refusal at the boundary has a line in the audit (#92): a name no grant
+# answers, an address no granted name stands for, a granted name on another
+# port, and a run with no network grant at all, where evil.test is a name no
+# grant answers.
+tries = """
+import socket
+def attempt(how):
+    try:
+        how()
+    except OSError:
+        pass
+attempt(lambda: socket.getaddrinfo("nowhere.test", 443))
+attempt(lambda: socket.create_connection(("1.1.1.1", 443), timeout=5))
+attempt(lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("9.9.9.9", 53000)))
+attempt(lambda: socket.create_connection(("evil.test", 9443), timeout=5))
+print("tried")
+"""
+for label, extra in (("with a grant", ["--allow-net", f"evil.test:{evil}"]), ("with no grant", [])):
+    trail = work / f"refusals-{len(extra)}.jsonl"
+    code, out, err, _ = run("--audit", trail, *extra, image, "python3", "-c", tries)
+    lines = [json.loads(line) for line in (trail.read_text() if trail.exists() else "").splitlines()]
+    denied = [d for d in lines if d["decision"] == "deny"]
+    has = lambda **want: any(all(d.get(k) == v for k, v in want.items()) for d in denied)
+    expect(f"each refused attempt is in the audit, {label}",
+           out == "tried\n" and has(kind="socket", address="1.1.1.1", port=443, use="TcpConnect") and has(kind="socket", address="9.9.9.9", port=53000, use="UdpSend")
+           and has(kind="lookup", name="nowhere.test")
+           and (has(kind="socket", name="evil.test", port=9443) if extra else has(kind="lookup", name="evil.test")),
+           (code, out, err, lines))
+
 index = home / "cache/compiled/translated-5/index"
 print(f"     the index of translated code: {sum(len(f.read_bytes().splitlines()) for f in index.iterdir() if f.is_file())} lines, {sum(f.stat().st_size for f in index.iterdir()) >> 20} MiB" if index.is_dir() else "     no index of translated code")
 sys.exit(f"{len(failed)} failed: {failed}" if failed else 0)
