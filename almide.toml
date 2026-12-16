@@ -1,6 +1,6 @@
 [package]
 name = "nautra"
-version = "0.7.2"
+version = "0.8.0"
 almide = "0.72.0-rc3"
 description = "Build, ship and run WebAssembly workloads"
 license = "Apache-2.0"

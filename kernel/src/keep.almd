@@ -140,7 +140,11 @@ fn take_files() -> Unit = {
 fn cannot() -> String = {
   let kinds = state.all_descs() |> list.map((d) => state.desc(d).kind)
   if list.any(kinds, (k) => list.contains([state.socket_kind(), state.master_kind(), state.slave_kind(), state.epoll_kind(), state.timer_kind(), state.notice_kind(), state.signal_kind()], k)) then "it waits for its input with a socket, a terminal, a timer or a watch open"
-  else if list.any(state.all_spaces(), (s) => state.space(s).regions != []) then "it waits for its input with shared memory mapped"
+  // A shared mapping of a file opened for reading alone, such as glibc's
+  // gconv-modules.cache, holds the same bytes after the guest is restored:
+  // its pages are kept with the rest of the memory, and nothing can write
+  // through it. Such a mapping is private from then on.
+  else if list.any(state.all_spaces(), (s) => list.any(state.space(s).regions, (r) => r.writes)) then "it waits for its input with shared memory mapped"
   else if list.any(state.alarms(), (p) => state.alarm(p).next > 0) then "it waits for its input with an alarm set"
   else if state.any_locks() then "it waits for its input with a file locked"
   else ""

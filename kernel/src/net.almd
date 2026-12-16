@@ -44,6 +44,10 @@ fn host_shut(id: Int) -> Int
 @extern(wasm, "nautra_kernel", "net_trust")
 fn host_trust(buffer: Bytes) -> Int
 
+@extern(rs, "host", "nk_net_refused")
+@extern(wasm, "nautra_kernel", "net_refused")
+fn host_refused(what: Int, text: Bytes, port: Int) -> Int
+
 @extern(rs, "host", "nk_input")
 @extern(wasm, "nautra_kernel", "input")
 fn host_input(m: Bytes, at: Int, count: Int) -> Int
@@ -94,6 +98,20 @@ fn name_at(address: Int) -> String = {
 }
 
 fn enabled() -> Bool = ANY or NAMES != []
+
+// What this kernel refuses without asking the host is told to it, so that the
+// audit record has a line for it as for any other refusal (#92): 1 a name
+// looked up, 2 a TCP connection and 3 a UDP datagram to an address that no
+// granted name stands for.
+fn refused_name() -> Int = 1
+
+fn refused_connection() -> Int = 2
+
+fn refused_datagram() -> Int = 3
+
+fn refused(what: Int, text: String, port: Int) -> Unit = {
+  let _ = host_refused(what, bytes.from_string(text), port)
+}
 
 fn trust() -> Bytes = {
   let need = host_trust(bytes.new())
@@ -173,7 +191,10 @@ fn answer(q: Bytes) -> Bytes =
       let qtype = bits.byte(q, ends) * 256 + bits.byte(q, ends + 1)
       let name = labels(q, 12, []) |> list.join(".")
       let address = lookup(name)
-      if address < 0 then id + be16(33155) + be16(1) + be16(0) + be16(0) + be16(0) + question
+      if address < 0 then {
+        if name != "" then refused(refused_name(), name, 0)
+        id + be16(33155) + be16(1) + be16(0) + be16(0) + be16(0) + question
+      }
       else if qtype != 1 then id + be16(33152) + be16(1) + be16(0) + be16(0) + be16(0) + question
       else id + be16(33152) + be16(1) + be16(1) + be16(0) + be16(0) + question + be16(49164) + be16(1) + be16(1) + be32(60) + be16(4) + be32(address)
     }
