@@ -707,11 +707,17 @@ effect fn boot(f: Fresh) -> Result[Bytes, String] = {
       var regs = cpu.fresh()
       let code = if translating()! then state.new_code() else 0
       let heat = threshold()!
-      let wrong = begun(m, regs, ex, vfs.located(f.cwd, f.path, 0), random.bytes(16), code, heat)
+      let wrong = begun(m, regs, ex, vfs.located(f.cwd, ex.binary, 0), random.bytes(16), code, heat)
       store(1, m)
       if wrong != "" then err(wrong) else ok(regs)
     },
   }
+}
+
+var IDLE_ENDS: Bool = false
+
+fn end_when_idle() -> Unit = {
+  IDLE_ENDS = true
 }
 
 effect fn run(f: Fresh, keep_to: String) -> Result[Int, String] = {
@@ -808,7 +814,8 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
     let t0 = state.thread(cur)
     let stays = t0.tid != 0 and left > 0 and t0.state == state.running() and state.proc(t0.pid).state == state.running()
     let next = if stays then cur else next_after(cur)
-    if next == 0 then {
+    if next == 0 and IDLE_ENDS then result = some(0)
+    else if next == 0 then {
       rest()!
       left = 0
     }
@@ -938,7 +945,7 @@ effect fn going(first_regs: Bytes, keep_to: String) -> Int = {
             match made {
               err(e) => settled(regs, state.errno(e), nr),
               ok(ex) => {
-                let shown = vfs.located(state.us().cwd, user.cstring(m, if nr == 221 then a0 else a1) ?? "", 0)
+                let shown = vfs.located(state.us().cwd, ex.binary, 0)
                 if state.space(held).users > 1 and not pool.can(START) then settled(regs, -12, nr)
                 else {
                   let me = state.tid()

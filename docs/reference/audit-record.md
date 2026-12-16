@@ -31,8 +31,16 @@ A socket operation on an address.
 | Field | |
 |---|---|
 | `address`, `port` | where; for `TcpAccept`, where the connection came from |
+| `name` | in place of `address`, for a connection a `--linux` program made to a name that was refused before it was opened: there, the guest's kernel connects by name |
 | `use` | what for: `TcpConnect`, `UdpSend`, `UdpReceive`, `TcpBind`, `UdpBind`, and for a workload that listens on a published port `TcpListen` and one `TcpAccept` for each connection it takes |
-| `reason` | on a refusal that a grant written out would turn around: the range the address is in, and the grant that would reach it |
+| `reason` | on a refusal that a grant written out would turn around: the range the address is in, and the grant that would reach it; under `--linux`, why the connection was refused |
+
+Under `--linux` the program's own kernel is nautra's, and it refuses some
+things before the host is asked: a name no grant answers (a `lookup` line),
+and a connection or a datagram to an address that no granted name stands for
+(a `socket` line with that address). A connection to a granted name on a port
+no grant names, and every connection of a run with no network grant, are
+refused by the host and recorded with the `name` and `port` asked for.
 
 ## `lookup`
 

@@ -24,6 +24,10 @@ pub fn nk_net_open(_name: &[u8], _port: i64) -> i64 {
     -111
 }
 
+pub fn nk_net_refused(_what: i64, _text: &[u8], _port: i64) -> i64 {
+    0
+}
+
 pub fn nk_net_send(_id: i64, _m: &[u8], _at: i64, _count: i64) -> i64 {
     -32
 }

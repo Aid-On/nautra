@@ -69,17 +69,31 @@ fn nth(all: List[Int], k: Int) -> Int = list.get(all, k) ?? 0
 fn used(m: Bytes, at: Int, end: Int) -> Bool =
   if at >= end then false else if (bytes.get_i64_le(m, at) ?? 0) != 0 then true else used(m, at + 8, end)
 
+// The pages in use, each after its address, then -1. They are counted first and
+// copied into one block of the size they need, which goes on the output once:
+// adding them one at a time copied the output each time, and a Python that has
+// imported pandas (27,000 pages, 113 MB) took two minutes to keep.
 fn put_memory(m: Bytes, s: state.Space) -> Unit = {
-  put(bytes.len(m))
+  var pages = 0
+  for (lo, hi) in maps.used(s) {
+    for k in lo / 4096..<(hi + 4095) / 4096 {
+      if used(m, k * 4096, k * 4096 + 4096) then pages = pages + 1
+    }
+  }
+  var block = bytes.zeros(8 + pages * 4104 + 8)
+  bytes.put_i64_le(block, 0, bytes.len(m))
+  var at = 8
   for (lo, hi) in maps.used(s) {
     for k in lo / 4096..<(hi + 4095) / 4096 {
       if used(m, k * 4096, k * 4096 + 4096) then {
-        put(k * 4096)
-        put_raw(bytes.slice(m, k * 4096, k * 4096 + 4096))
+        bytes.put_i64_le(block, at, k * 4096)
+        bytes.copy_from(block, m, at + 8, k * 4096, 4096)
+        at = at + 4104
       }
     }
   }
-  put(-1)
+  bytes.put_i64_le(block, at, -1)
+  put_raw(block)
 }
 
 fn take_memory() -> Bytes = {
@@ -140,7 +154,11 @@ fn take_files() -> Unit = {
 fn cannot() -> String = {
   let kinds = state.all_descs() |> list.map((d) => state.desc(d).kind)
   if list.any(kinds, (k) => list.contains([state.socket_kind(), state.master_kind(), state.slave_kind(), state.epoll_kind(), state.timer_kind(), state.notice_kind(), state.signal_kind()], k)) then "it waits for its input with a socket, a terminal, a timer or a watch open"
-  else if list.any(state.all_spaces(), (s) => state.space(s).regions != []) then "it waits for its input with shared memory mapped"
+  // A shared mapping of a file opened for reading alone, such as glibc's
+  // gconv-modules.cache, holds the same bytes after the guest is restored:
+  // its pages are kept with the rest of the memory, and nothing can write
+  // through it. Such a mapping is private from then on.
+  else if list.any(state.all_spaces(), (s) => list.any(state.space(s).regions, (r) => r.writes)) then "it waits for its input with shared memory mapped"
   else if list.any(state.alarms(), (p) => state.alarm(p).next > 0) then "it waits for its input with an alarm set"
   else if state.any_locks() then "it waits for its input with a file locked"
   else ""
