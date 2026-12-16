@@ -872,7 +872,7 @@ async fn recall(caller: &mut Caller<'_, ModuleCtx>, memory: Memory, pc: i64, gue
                 first
             }
             None => {
-                let Some(module) = compiled::kept_small(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
+                let Some(module) = compiled::kept_sealed(&dir, caller.engine(), &compiled::written(&known.wasm)) else {
                     probe(3);
                     continue;
                 };
@@ -964,7 +964,7 @@ pub(super) fn add_to_linker(linker: &mut Linker<ModuleCtx>) -> Result<(), Error>
                         keep_wasm(dir, &compiled::written(&digest), &wasm);
                     }
                     let begun = std::time::Instant::now();
-                    let made = compiled::code::<compiled::Small>(kept.as_deref(), &engine, &wasm).map(|small| small.0).map_err(|error| error.to_string());
+                    let made = compiled::code::<compiled::Sealed>(kept.as_deref(), &engine, &wasm).map(|sealed| sealed.0).map_err(|error| error.to_string());
                     probe(12);
                     PROBE[13].fetch_add(wasm.len() as u64, std::sync::atomic::Ordering::Relaxed);
                     PROBE[14].fetch_add(begun.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);

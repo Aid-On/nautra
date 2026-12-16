@@ -26,6 +26,7 @@ use wasmtime::{Engine, Module};
 /// What a guest is compiled as.
 pub(super) trait Code: Sized {
     const KIND: &'static str;
+    const SEALED: bool = false;
     fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self>;
     fn serialize(&self) -> wasmtime::Result<Vec<u8>>;
     /// # Safety
@@ -93,6 +94,38 @@ impl Code for Small {
     }
 }
 
+pub(super) struct Sealed(pub(super) Module);
+
+impl Code for Sealed {
+    const KIND: &'static str = "sealed";
+    const SEALED: bool = true;
+    fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
+        Module::from_binary(engine, bytes).map(|module| Sealed(thinned(module).0))
+    }
+    fn serialize(&self) -> wasmtime::Result<Vec<u8>> {
+        self.0.serialize()
+    }
+    unsafe fn load(engine: &Engine, file: &Path) -> wasmtime::Result<Self> {
+        let bytes = unsealed(fs::read(file)?).ok_or_else(|| wasmtime::Error::msg("kept code does not match its seal"))?;
+        unsafe { Module::deserialize(engine, bytes) }.map(|module| Sealed(thinned(module).0))
+    }
+}
+
+fn sealed(mut data: Vec<u8>) -> Vec<u8> {
+    let seal = Sha256::digest(&data);
+    data.extend_from_slice(&seal);
+    data
+}
+
+fn unsealed(mut data: Vec<u8>) -> Option<Vec<u8>> {
+    let body = data.len().checked_sub(32)?;
+    if Sha256::digest(&data[..body]).as_slice() != &data[body..] {
+        return None;
+    }
+    data.truncate(body);
+    Some(data)
+}
+
 impl Code for Component {
     const KIND: &'static str = "component";
     fn compile(engine: &Engine, bytes: &[u8]) -> wasmtime::Result<Self> {
@@ -127,15 +160,15 @@ pub(super) fn kept_mapped(dir: &Path, engine: &Engine, digest: &str) -> Option<M
     unsafe { Module::deserialize_file(engine, &file) }.ok()
 }
 
-pub(super) fn kept_small(dir: &Path, engine: &Engine, digest: &str) -> Option<Small> {
+pub(super) fn kept_sealed(dir: &Path, engine: &Engine, digest: &str) -> Option<Sealed> {
     let mut made_by = Sha256::new();
     std::hash::Hash::hash(&engine.precompile_compatibility_hash(), &mut Hasher(&mut made_by));
     let engine_id = hex(&made_by.finalize()[..8]);
-    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Small::KIND));
+    let file = dir.join(format!("{}-{digest}-{engine_id}.cwasm", Sealed::KIND));
     if !(trusted(dir) && trusted(&file)) {
         return None;
     }
-    unsafe { Small::load(engine, &file) }.ok()
+    unsafe { Sealed::load(engine, &file) }.ok()
 }
 
 pub(super) type Mark = [u8; 32];
@@ -188,11 +221,14 @@ fn keep<C: Code>(dir: &Path, file: &Path, made: &C) -> std::io::Result<()> {
         return Ok(());
     }
     let data = made.serialize().map_err(std::io::Error::other)?;
+    let data = if C::SEALED { sealed(data) } else { data };
     let scratch = dir.join(format!(".{}.{}", std::process::id(), file.file_name().and_then(|n| n.to_str()).unwrap_or("code")));
     {
         let mut out = private_file(&scratch)?;
         out.write_all(&data)?;
-        out.sync_all()?;
+        if !C::SEALED {
+            out.sync_all()?;
+        }
     }
     fs::rename(&scratch, file).or_else(|error| {
         let _ = fs::remove_file(&scratch);
