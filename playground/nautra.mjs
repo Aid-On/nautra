@@ -68,7 +68,7 @@ function pipe() {
   };
 }
 
-export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
+export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, refused = () => {}, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
   const module = await WebAssembly.compileStreaming(fetch(kernel));
   const files = new Map([...layers, ...placed].map((l) => [l.name, l.data]));
   const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), ...placed.flatMap((f) => ["--file", `${f.path}=/layers/${f.name}`]), ...given.flatMap((e) => ["--env", e]), "--", ...args];
@@ -328,6 +328,13 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       return 1n;
     },
     net_trust: () => 0n,
+    // What the kernel refused without asking: 1 a name no grant answers, 2 a
+    // connection and 3 a datagram to an address no granted name stands for.
+    net_refused: (what, textPtr, port) => {
+      const { base, len } = block(textPtr);
+      refused({ kind: ["", "name", "connection", "datagram"][Number(what)] ?? "", text: text(base, len), port: Number(port) });
+      return 0n;
+    },
     net_listen: () => 0n,
     net_accept: () => -11n,
     net_peer: () => 0n,
