@@ -68,7 +68,14 @@ function pipe() {
   };
 }
 
-export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, refused = () => {}, kernel = "kernel.wasm", memoryMiB = 64, translate = true }) {
+// WebKit up to iOS 27.2 kills the page on a tail call from one Wasm instance to another
+// (bugs.webkit.org/show_bug.cgi?id=325447), which is how one translated region goes on to the
+// next. There, find answers that it knows no next region, and enter's loop goes on instead.
+// Every browser on iOS is WebKit; only Chromium's also say Chrome.
+const agent = globalThis.navigator?.userAgent ?? "";
+const tailCalls = !(/AppleWebKit\//.test(agent) && !/Chrom(e|ium)\//.test(agent));
+
+export async function createLinux({ write, layers, args, names = [], env: given = [], files: placed = [], connect, refused = () => {}, kernel = "kernel.wasm", memoryMiB = 64, translate = true, chain = tailCalls }) {
   const module = await WebAssembly.compileStreaming(fetch(kernel));
   const files = new Map([...layers, ...placed].map((l) => [l.name, l.data]));
   const argv = ["nautra_kernel", ...layers.flatMap((l) => ["--layer", `/layers/${l.name}`]), "--memory", String(memoryMiB), ...names.flatMap((n) => ["--name", n]), ...placed.flatMap((f) => ["--file", `${f.path}=/layers/${f.name}`]), ...given.flatMap((e) => ["--env", e]), "--", ...args];
@@ -211,6 +218,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
       if (jit.cache) u8().fill(0, jit.cache, jit.cache + CACHE_SLOTS * 16);
     },
     find: (pc) => {
+      if (!chain) return -1;
       const slot = jit.entries.get(`${jit.space}:${pc}`);
       if (slot === undefined) return -1;
       if (jit.cache) {
@@ -266,7 +274,7 @@ export async function createLinux({ write, layers, args, names = [], env: given 
     enter: (space, mem, regs, cache, budget) => {
       if (!translating) return -1n;
       const area = block(cache);
-      if (area.len >= CACHE_SLOTS * 16) {
+      if (chain && area.len >= CACHE_SLOTS * 16) {
         if (jit.cache !== area.base || jit.space !== space) {
           jit.cache = area.base;
           jit.space = space;
