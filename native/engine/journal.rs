@@ -21,9 +21,11 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::future::Future;
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
+
+use super::inputs::{Heard, Inputs, OUTPUTS};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -44,6 +46,8 @@ struct State {
     seq: u64,
     replayed: u64,
     recorded_exit: Option<i64>,
+    inputs: Option<Inputs>,
+    beyond: Option<String>,
     /// Why the run can no longer be trusted to match its record.
     fault: Option<String>,
 }
@@ -61,22 +65,32 @@ impl Journal {
             "resume" => Mode::Resume,
             other => return Err(format!("unknown record mode '{other}'")),
         };
-        let mut state = State { mode, ahead: VecDeque::new(), file: None, seq: 0, replayed: 0, recorded_exit: None, fault: None };
+        let mut state = State { mode, ahead: VecDeque::new(), file: None, seq: 0, replayed: 0, recorded_exit: None, inputs: None, beyond: None, fault: None };
         if mode == Mode::Record {
             // A record is never written over: it is someone's evidence.
             let mut file = super::files::append(path, true).map_err(|error| format!("cannot start the record {path}: {error}"))?;
             let mut header = journal["header"].clone();
             header["record"] = json!(1);
+            let (inputs, begun) = Inputs::begin(request)?;
+            header["inputs"] = begun;
+            state.inputs = Some(inputs);
             writeln!(file, "{header}").map_err(|error| format!("cannot write {path}: {error}"))?;
             state.file = Some(file);
         } else {
             let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read the record {path}: {error}"))?;
-            state.load(&text, &journal["header"]["wasm"])?;
+            state.load(&text, &journal["header"]["wasm"], request)?;
             if mode == Mode::Resume {
                 if state.recorded_exit.is_some() {
                     return Err("this run already finished; `nautra replay` re-runs it from its record".into());
                 }
-                state.file = Some(super::files::append_existing(path).map_err(|error| format!("cannot continue the record {path}: {error}"))?);
+                let mut file = super::files::append_existing(path).map_err(|error| format!("cannot continue the record {path}: {error}"))?;
+                if !text.ends_with('\n') {
+                    writeln!(file).map_err(|error| format!("cannot write {path}: {error}"))?;
+                }
+                state.file = Some(file);
+            }
+            if let Some(beyond) = &state.beyond {
+                return Err(format!("the recorded run {beyond}, and a record does not hold what came of that, so the run cannot be made again from it"));
             }
         }
         Ok(Some(Arc::new(Journal(Mutex::new(state)))))
@@ -145,10 +159,16 @@ impl Journal {
             }
             return match state.recorded_exit {
                 Some(recorded) if recorded != exit_code => Err(format!("the recorded run ended with exit code {recorded}, this one with {exit_code}")),
-                _ => Ok(()),
+                _ => state.inputs.as_ref().map_or(Ok(()), Inputs::matches),
             };
         }
-        state.write(json!({ "exit": exit_code }));
+        let mut end = json!({ "exit": exit_code });
+        if let Some(inputs) = &state.inputs {
+            for (name, said) in OUTPUTS.into_iter().zip(inputs.said()) {
+                end[name] = json!(said);
+            }
+        }
+        state.write(end);
         Ok(())
     }
 
@@ -156,15 +176,86 @@ impl Journal {
     pub(super) fn replayed(&self) -> u64 {
         self.0.lock().map(|state| state.replayed).unwrap_or(0)
     }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub(super) fn replays(&self) -> bool {
+        self.state().mode == Mode::Replay
+    }
+
+    pub(super) fn inputs<T>(&self, of: impl FnOnce(&Inputs) -> T) -> Option<T> {
+        self.state().inputs.as_ref().map(of)
+    }
+
+    pub(super) fn as_it_was(&self, request: &Value) -> Value {
+        self.inputs(|inputs| inputs.as_it_was(request.clone())).unwrap_or_else(|| request.clone())
+    }
+
+    pub(super) fn clock(&self, which: usize, now: u64) -> u64 {
+        let mut state = self.state();
+        let replays = state.mode == Mode::Replay;
+        let Some(inputs) = &mut state.inputs else { return now };
+        let (time, left) = inputs.clock(which, now, replays);
+        let full = inputs.full();
+        if let Some(reason) = left {
+            state.fail(reason);
+        } else if full {
+            state.hold();
+        }
+        time
+    }
+
+    pub(super) fn heard(&self, room: usize) -> Heard {
+        let mut state = self.state();
+        let replays = state.mode == Mode::Replay;
+        state.inputs.as_mut().map_or(Heard::Live, |inputs| inputs.heard(room, replays))
+    }
+
+    pub(super) fn hears(&self, bytes: &[u8]) {
+        let mut state = self.state();
+        let heard = state.inputs.as_mut().and_then(|inputs| inputs.hears(bytes));
+        if let (Some(file), Some(line)) = (&mut state.file, heard) {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    pub(super) fn says(&self, which: usize, bytes: &[u8]) {
+        if let Some(inputs) = &mut self.state().inputs {
+            inputs.says(which, bytes);
+        }
+    }
+
+    pub(super) fn beyond(&self, what: &str) -> bool {
+        let mut state = self.state();
+        if state.mode == Mode::Replay {
+            state.fail(format!("it {what}, which no replay does"));
+            return false;
+        }
+        if state.beyond.is_none() {
+            state.beyond = Some(what.to_owned());
+            state.write(json!({ "beyond": what }));
+            eprintln!("nautra: the run {what}, and a record does not hold what comes of that: this one cannot be replayed");
+        }
+        true
+    }
 }
 
 impl State {
     fn fail(&mut self, reason: String) -> String {
-        self.fault = Some(reason.clone());
-        reason
+        self.fault.get_or_insert(reason).clone()
+    }
+
+    fn hold(&mut self) {
+        let fresh = self.inputs.as_mut().and_then(Inputs::fresh);
+        if let (Some(file), Some(line)) = (&mut self.file, fresh) {
+            let _ = writeln!(file, "{line}");
+        }
     }
 
     fn write(&mut self, line: Value) {
+        self.hold();
         if let Some(file) = &mut self.file {
             let _ = writeln!(file, "{line}");
             let _ = file.sync_data();
@@ -172,7 +263,7 @@ impl State {
     }
 
     /// Reads a record back. A last line cut short by a crash is passed over.
-    fn load(&mut self, text: &str, wasm: &Value) -> Result<(), String> {
+    fn load(&mut self, text: &str, wasm: &Value, request: &Value) -> Result<(), String> {
         let mut lines = text.lines();
         let header: Value = lines.next().and_then(|line| serde_json::from_str(line).ok()).ok_or("this file is not a nautra record")?;
         if header["record"] != json!(1) {
@@ -181,8 +272,17 @@ impl State {
         if !wasm.is_null() && header["wasm"] != *wasm {
             return Err(format!("the workload is not the one that was recorded (recorded {}, now {})", header["wasm"], wasm));
         }
+        if header["inputs"].is_object() {
+            self.inputs = Some(Inputs::recorded(&header["inputs"], request)?);
+        }
         for line in lines {
             let Ok(entry) = serde_json::from_str::<Value>(line) else { continue };
+            if let Some(inputs) = &mut self.inputs {
+                inputs.load(&entry);
+            }
+            if let Some(beyond) = entry["beyond"].as_str() {
+                self.beyond = Some(beyond.to_owned());
+            }
             if let Some(code) = entry["exit"].as_i64() {
                 self.recorded_exit = Some(code);
             } else if !entry["begin"].is_null() {

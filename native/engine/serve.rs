@@ -129,7 +129,7 @@ impl HandlerState for Serving {
 
     fn instantiate(&self) -> impl Future<Output = wasmtime::Result<Instance<ComponentCtx, Expiry, Worker>>> + Send {
         async move {
-            let wasi = wasi_builder(&self.request, self.audit.clone(), None).map_err(wasmtime::Error::msg)?;
+            let wasi = wasi_builder(&self.request, self.audit.clone(), None, None).map_err(wasmtime::Error::msg)?;
             let mut store = Store::new(&self.engine, ComponentCtx::new(wasi, &self.request, &self.limits, self.audit.clone(), self.tools.clone(), None));
             store.limiter(|ctx| &mut ctx.limits);
             if self.limits.fuel > 0 {

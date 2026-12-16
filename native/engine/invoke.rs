@@ -361,7 +361,7 @@ async fn run(prepared: &Prepared, request: &Value, stdin: Vec<u8>, env: &[(Strin
 /// `None` when every slot of the pool is in use: nothing of the guest has run.
 async fn run_module(prepared: &Prepared, pre: &InstancePre<ModuleCtx>, request: &Value, capture: &Capture, env: &[(String, String)]) -> Option<Value> {
     let limits = &prepared.limits;
-    let prepared_view = Audit::of(request).and_then(|audit| wasi_builder(request, audit, Some(capture)));
+    let prepared_view = Audit::of(request).and_then(|audit| wasi_builder(request, audit, Some(capture), None));
     let mut wasi = match prepared_view {
         Ok(wasi) => wasi,
         Err(reason) => return Some(refused(reason)),
@@ -392,7 +392,7 @@ async fn run_component(prepared: &Prepared, request: &Value, capture: &Capture, 
     let limits = &prepared.limits;
     let built = Audit::of(request).and_then(|audit| {
         let tools = Tools::of(request, audit.clone(), None)?;
-        let wasi = wasi_builder(request, audit.clone(), Some(capture))?;
+        let wasi = wasi_builder(request, audit.clone(), Some(capture), None)?;
         Ok((audit, tools, wasi))
     });
     let (audit, tools, mut wasi) = match built {

@@ -24,6 +24,8 @@ almide_guests() {
   done
   # The same program as a WASI 0.2 component, to cover that path too.
   "$almide" build examples/motd/motd.almd --target wasm --component -o target/wasm/motd.component.wasm 2>&1 | grep -E "^Built|error" || true
+  "$almide" build examples/draw/draw.almd --target wasm --component -o target/wasm/draw.component.wasm 2>&1 | grep -E "^Built|error" || true
+  ALMIDE_COMPONENT_P3=1 "$almide" build examples/draw/draw.almd --target wasm --component --allow-switch ALMIDE_COMPONENT_P3 -o target/wasm/draw.p3.wasm 2>&1 | grep -E "^Built|error" || true
   # Components for [invoke]: count as WASI 0.2 and 0.3, and the CGI guest as
   # WASI 0.3 (a direct WASI 0.2 build has no environment variables).
   "$almide" build examples/count/count.almd --target wasm --component -o target/wasm/count.component.wasm 2>&1 | grep -E "^Built|error" || true

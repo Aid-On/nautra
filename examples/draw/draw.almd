@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+import datetime
+import io
+import random
+
+effect fn main() -> Unit = {
+  let heard = string.trim(io.read_all())
+  let drawn = list.repeat(0, 8) |> list.map((_) => int.to_string(random.int(1, 1000000)))
+  var read = 0
+  var last = 0
+  while read < 10000 {
+    last = datetime.now()
+    read = read + 1
+  }
+  println("heard '${heard}' at ${datetime.to_iso(datetime.now())}, ${last}")
+  println(list.join(drawn, " "))
+  eprintln("drawn ${int.to_string(random.int(1, 1000000))}")
+}

@@ -43,6 +43,7 @@ word for it.
 | `native/engine/resolve.rs` | where a granted name leads: each address it resolves to checked against the refused ranges, and the connection made to that address; the `NAUTRA_TEST_RESOLVE` test hook |
 | `native/engine/auth.rs` | starts nautra once more to say how a request is authenticated, and asks it over a pipe |
 | `native/engine/journal.rs` | `--record`: the exchanges of a run, replayed or resumed |
+| `native/engine/inputs.rs` | what else a recorded Wasm run is told (clocks, random numbers, stdin), and the digests of what it wrote |
 | `native/engine/native.rs` | starts nautra once more for a native tool or check and collects its output |
 | `native/engine/tools.rs` | the MCP endpoint at `tools.nautra`; a tool call is a captured run |
 | `native/engine/invoke.rs` | `[invoke]` with a core module or a command component: the guest compiled and linked once at start, a fresh instance from wasmtime's pooling allocator for each request; the threads for runs with no deadline |
