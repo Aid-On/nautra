@@ -62,6 +62,19 @@ impl Audit {
         self.record(record);
     }
 
+    /// A connection to a name refused before it was made: under `--linux`
+    /// the guest's kernel connects by name, so the name is what there is.
+    pub(super) fn refused_name(&self, name: &str, port: u16, reason: &str) {
+        self.record(json!({
+            "kind": "socket",
+            "decision": "deny",
+            "use": "TcpConnect",
+            "name": name.chars().take(255).collect::<String>(),
+            "port": port,
+            "reason": reason,
+        }));
+    }
+
     /// One name the guest asked to have looked up and how it was decided.
     /// The name is the guest's text, so only so much of it is kept.
     pub(super) fn lookup(&self, name: &str, admitted: bool) {

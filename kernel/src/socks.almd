@@ -112,6 +112,16 @@ fn ip_of(a: Bytes) -> Int = match bytes.get_u16_le(a, 0) ?? 0 {
   _ => -1,
 }
 
+// An address as the audit record shows it: dotted for IPv4 and an IPv4
+// address mapped into IPv6, eight groups of hexadecimal for other IPv6.
+fn shown(a: Bytes) -> String = match bytes.get_u16_le(a, 0) ?? 0 {
+  2 => dotted(four(a, 4)),
+  10 => if ip_of(a) > 0 then dotted(ip_of(a)) else (0..<8) |> list.map((k) => int.to_hex(bits.byte(a, 8 + 2 * k) * 256 + bits.byte(a, 9 + 2 * k))) |> list.join(":"),
+  _ => "",
+}
+
+fn dotted(ip: Int) -> String = [24, 16, 8, 0] |> list.map((shift) => int.to_string(int.band(int.bshr(ip, shift), 255))) |> list.join(".")
+
 fn here(ip: Int) -> Bool = ip == 0 or int.bshr(ip, 24) == 127 or ip == own()
 
 fn own() -> Int = 167772687
@@ -320,10 +330,16 @@ fn connect(id: Int, address: Bytes, path_key: String) -> Int = {
         0
       }
     }
-    else if ip < 0 then -101
+    else if ip < 0 then {
+      net.refused(net.refused_connection(), shown(address), port_of(address))
+      -101
+    }
     else {
       let name = net.name_at(ip)
-      if name == "" then -101
+      if name == "" then {
+        net.refused(net.refused_connection(), shown(address), port_of(address))
+        -101
+      }
       else {
         let conn = net.open(name, port_of(address))
         if conn < 0 then conn
@@ -434,7 +450,10 @@ fn datagram(id: Int, s: Sock, data: Bytes, dest: Bytes, path_key: String, fds: L
       if s.stage == connected() then SOCKS[id] = { ...get(id), trouble: 111 }
       bytes.len(data)
     }
-    else -101
+    else {
+      net.refused(net.refused_datagram(), shown(to), port_of(to))
+      -101
+    }
   }
 }
 
@@ -603,4 +622,12 @@ fn option(id: Int, level: Int, name: Int) -> List[Int] = {
   else if level == 6 and name == 2 then [kept ?? 1460]
   else if level == 6 and name == 11 then [if s.stage == connected() then 1 else 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
   else [kept ?? 0]
+}
+
+test "an address is shown as the audit record writes it" {
+  assert_eq(shown(inet(16843009, 443)), "1.1.1.1")
+  let mapped = bytes.from_list([10, 0, 1, 187, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 8, 8, 4, 4, 0, 0, 0, 0])
+  assert_eq(shown(mapped), "8.8.4.4")
+  let six = bytes.from_list([10, 0, 1, 187, 0, 0, 0, 0, 32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0])
+  assert_eq(shown(six), "2001:db8:0:0:0:0:0:1")
 }
