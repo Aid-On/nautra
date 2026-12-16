@@ -31,6 +31,13 @@ fn given_back(range: &mut [u8]) -> (usize, usize) {
     if from >= to {
         return (0, 0);
     }
+    let least = std::env::var("NAUTRA_VACATE_MAP_MIN").ok().and_then(|n| n.parse::<usize>().ok()).unwrap_or(16 << 20);
+    if std::env::var_os("NAUTRA_EXIT_PROBE").is_some() {
+        eprintln!("NTV {} {}", range.len(), if to - from >= least { "map" } else { "fill" });
+    }
+    if to - from < least {
+        return (0, 0);
+    }
     let inner = &mut range[from..to];
     let wanted = inner.as_mut_ptr().cast::<libc::c_void>();
     let got = unsafe { libc::mmap(wanted, inner.len(), libc::PROT_READ | libc::PROT_WRITE, libc::MAP_FIXED | libc::MAP_PRIVATE | libc::MAP_ANON, -1, 0) };
