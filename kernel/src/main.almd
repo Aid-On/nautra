@@ -197,6 +197,10 @@ effect fn setup(args: List[String], c: Setup) -> Result[Setup, String] = {
     "--layer" => setup(rest, { ...c, layers: c.layers + [value] }),
     "--file" => setup(rest, { ...c, later: c.later + [("file", value)] }),
     "--keep" => setup(rest, { ...c, keep_to: value }),
+    "--until-idle" => {
+      sched.end_when_idle()
+      setup(list.drop(args, 1), c)
+    },
     "--resume" => setup(rest, { ...c, resume: value }),
     "--env" => setup(rest, { ...c, envs: c.envs + [value] }),
     "--user" => setup(rest, { ...c, user: value }),

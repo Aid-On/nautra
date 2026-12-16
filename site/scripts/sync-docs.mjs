@@ -136,5 +136,8 @@ for (const name of ['nautra-symbol', 'nautra-logo-horizontal']) {
 await sharp(path.join(brand, 'nautra-symbol.png')).resize(64, 64).toFile(path.join(pub, 'favicon.png'));
 await sharp(path.join(brand, 'nautra-symbol.png')).resize(180, 180).flatten({ background: '#ffffff' }).toFile(path.join(pub, 'apple-touch-icon.png'));
 fs.copyFileSync(path.join(brand, 'nautra-ogp.png'), path.join(pub, 'og.png'));
+// The playground is dark: its logo is the symbol's dark variant, at twice the 96 px it is shown at.
+fs.mkdirSync(path.join(pub, 'playground'), { recursive: true });
+await sharp(path.join(brand, 'nautra-symbol-dark.png')).resize(192, 192).toFile(path.join(pub, 'playground', 'nautra.png'));
 
 console.log(`sync-docs: ${all.length} pages from docs/`);
