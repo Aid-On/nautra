@@ -144,6 +144,7 @@ pub fn nt_run(request_json: &str) -> String {
         Ok(request) => run(&request),
         Err(error) => refused(format!("malformed run request: {error}")),
     };
+    stamp("run-returned");
     outcome.to_string()
 }
 
@@ -901,7 +902,7 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
     store.limiter(|ctx| &mut ctx.limits);
     prepare(&mut store, limits, deadline, false);
     let linker = module_linker(engine)?;
-    wasmtime_wasi::runtime::in_tokio(async {
+    let ended = wasmtime_wasi::runtime::in_tokio(async {
         let instance = linker.instantiate_async(&mut store, &module).await.map_err(|error| format!("cannot instantiate: {error}"))?;
         if module.imports().any(|import| import.module() == "nautra_kernel") {
             huge_pages(&instance, &mut store);
@@ -911,7 +912,18 @@ fn run_module(engine: &Engine, bytes: &[u8], kept: Option<&std::path::Path>, mut
             .get_typed_func::<(), ()>(&mut store, "_start")
             .map_err(|_| "the module exports no `_start`; nautra runs WASI commands".to_string())?;
         Ok(deadline.hold(start.call_async(&mut store, ())).await)
-    })
+    });
+    stamp("guest-done");
+    drop(store);
+    stamp("store-dropped");
+    ended
+}
+
+pub(crate) fn stamp(label: &str) {
+    if std::env::var_os("NAUTRA_EXIT_PROBE").is_some() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
+        eprintln!("NTS {label} {now}");
+    }
 }
 
 #[cfg(target_os = "linux")]
