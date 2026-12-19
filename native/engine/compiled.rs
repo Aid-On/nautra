@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: A — wasmtime/WASI host plumbing. Judgment still here: one error's wording (step 7).
 //! A guest's compiled code, kept on disk between runs (ADR-0009).
 //!
 //! Compiling is most of a run's start: DuckDB's 43 MB takes about six

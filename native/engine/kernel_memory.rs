@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: B — the Linux kernel guest.
 
 use wasmtime::{Caller, Error, Linker};
 

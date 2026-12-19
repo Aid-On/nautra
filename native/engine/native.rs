@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: D — OS plumbing. Removed at step 6b, when a native tool is started from Almide; its refusal wording goes with it.
 //! A tool or a check that is a native command rather than a Wasm image.
 //!
 //! Nautra confines Wasm; a native command is confined by the host kernel,

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: A — wasmtime/WASI host plumbing. Judgment still here: the run request read into network rules and ranges, the listen and UDP notices, refusal and ending wording (steps 5 to 7).
 //! The engine: one WebAssembly workload run under exactly the grants it was
 //! given. Everything that decides *what* a run may do lives in Almide; this
 //! file applies a finished request to wasmtime and reports how the run ended.
@@ -64,8 +65,6 @@ mod resolve;
 mod sealed;
 #[path = "engine/serve.rs"]
 mod serve;
-#[path = "engine/window.rs"]
-mod window;
 #[path = "engine/tools.rs"]
 mod tools;
 #[path = "engine/trees.rs"]
@@ -250,11 +249,6 @@ pub fn nt_make_program(path: &str) -> String {
     return std::fs::set_permissions(path, permissions).err().map_or_else(String::new, |error| error.to_string());
     #[cfg(not(unix))]
     format!("{path} cannot be made a program on this system")
-}
-
-/// A file's SHA-256 in hexadecimal, or nothing when it cannot be read.
-pub fn nt_file_sha256(path: &str) -> String {
-    std::fs::read(path).map_or_else(|_| String::new(), |data| ring::digest::digest(&ring::digest::SHA256, &data).as_ref().iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// A component is a core module with one more layer; the header tells them

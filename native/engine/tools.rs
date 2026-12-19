@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: J — judgment, moving to Almide at step 6b of ADR-0006.
 //! Tools: other images a guest may call, offered to it as one MCP server at a
 //! reserved name.
 //!
