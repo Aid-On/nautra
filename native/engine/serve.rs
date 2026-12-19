@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: C — network, TLS and HTTP plumbing. Judgment still here: callers from elsewhere and tokens, the answers of /mcp and /invocations, CGI's variables and reply, their wording (steps 4 and 5).
 //! Serving an HTTP component on a published address.
 //!
 //! A Wasm HTTP service has no port of its own: it exports a handler, and the

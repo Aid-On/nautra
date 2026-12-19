@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: A — wasmtime/WASI host plumbing. Removed at step 6a, measured by wasmhost instead.
 //! What one run used, measured where only wasmtime can see it: the CPU time
 //! of the thread that ran the guest, the time since the run began, the most
 //! linear memory the guest held, and whether the memory ceiling refused it.

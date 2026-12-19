@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: B — the Linux kernel guest. Judgment still here: a debugging print and two errors' wording (step 7).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

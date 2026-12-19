@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: J — judgment, moving to Almide at step 6b of ADR-0006.
 //! Asking how a request is authenticated (ADR-0004), and whether a tool
 //! call's arguments meet the tool's input schema (ADR-0006 §3).
 //!

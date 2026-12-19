@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+//! class: J — judgment, moving to Almide at step 6b of ADR-0006.
 //! What leaves a guest over `wasi:http`: which destinations it may reach,
 //! which secrets are put on which requests, which requests are authenticated
 //! as the host, and the record of all three.
