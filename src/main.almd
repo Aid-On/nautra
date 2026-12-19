@@ -10,6 +10,7 @@ import path
 import process
 import random
 import secret
+import self.audit
 import self.authenticator
 import self.compose
 import self.container
@@ -240,7 +241,7 @@ local effect fn compare_declared(line: grants.RunLine, surface: engine.Surface, 
   }
   if line.grants.audit != "" then {
     match declaration.record(image.printable(line.image), found, comparison, datetime.to_iso(datetime.now())) {
-      some(entry) => engine.append_private(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
+      some(entry) => engine.append_private(line.grants.audit, json.stringify(audit.stamped(entry)) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!,
       none => (),
     }
   }
@@ -710,6 +711,7 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
     ("token", value.string(token)),
     ("here_only", value.bool(p.here_only)),
     ("audit", value.string(p.audit)),
+    ("audit_fields", value.object(audit.stamp())),
     ("tools", value.array(tools)),
     ("checks", value.array(checks)),
   ]))!

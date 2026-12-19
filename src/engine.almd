@@ -7,6 +7,7 @@ import json
 import process
 import secret
 import wasm
+import self.audit
 import self.authenticator
 import self.grants
 
@@ -293,6 +294,7 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
       ("max", value.int(rule.max)),
     ])))),
     ("audit", value.string(g.audit)),
+    ("audit_fields", value.object(audit.stamp())),
     ("path", value.string(path)),
     ("args", value.array(argv |> list.map(value.string))),
     ("env", value.array(env |> list.map(((name, v)) => value.array([value.string(name), value.string(v)])))),

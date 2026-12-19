@@ -3038,6 +3038,43 @@ def platform_image_checks(n, registry, work):
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
 
 
+def audit_lines(scratch):
+    """Every line an audit file of the suite holds: a file of JSON Lines whose
+    every line has a kind and a time, and that is not a record (--record)."""
+    lines = []
+    for path in sorted(scratch.rglob("*.jsonl")):
+        try:
+            texts = [text for text in path.read_text().splitlines() if text.strip()]
+            parsed = [json.loads(text) for text in texts]
+        except (OSError, UnicodeDecodeError, ValueError):
+            continue
+        if parsed and all(isinstance(r, dict) and "kind" in r and "time" in r and "record" not in r for r in parsed):
+            lines.extend(texts)
+    return lines
+
+
+def audit_schema_checks(scratch):
+    """What the suite's runs wrote to their audit files meets
+    schemas/audit.v1.json, held by nautra's own validator (src/audit.almd)."""
+    lines = audit_lines(scratch)
+    expect("the runs wrote audit lines to check", len(lines) > 50, len(lines))
+    expect("every audit line says its version", all(json.loads(text).get("v") == 1 for text in lines),
+           [text for text in lines if json.loads(text).get("v") != 1][:5])
+    kinds = {json.loads(text)["kind"] for text in lines}
+    expect("the lines checked hold every kind, refusals among them", {"socket", "lookup", "http", "tool", "declaration"} <= kinds
+           and any(json.loads(text).get("decision") == "deny" for text in lines), sorted(kinds))
+    almide = os.environ.get("ALMIDE") or next((str(c) for c in (ROOT / ".tools" / "almide" / "almide",) if c.exists()), None) or shutil.which("almide")
+    if not almide:
+        expect("an Almide compiler to check the audit lines with (.tools/almide, or ALMIDE)", False)
+        return
+    seen = ROOT / "target" / "audit-seen.jsonl"
+    seen.parent.mkdir(parents=True, exist_ok=True)
+    seen.write_text("\n".join(lines) + "\n")
+    done = subprocess.run([almide, "test", "src/audit.almd", "--run", "integration suite"], cwd=ROOT, capture_output=True, text=True,
+                          env=os.environ | {"NAUTRA_AUDIT_LINES": str(seen)}, timeout=600)
+    expect(f"the {len(lines)} audit lines meet schemas/audit.v1.json", done.returncode == 0, (done.stdout + done.stderr)[-3000:])
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -3057,6 +3094,7 @@ def main():
             platform_image_checks(n, registry, work)
         else:
             print("skip  push and pull (NAUTRA_TEST_REGISTRY is not set)")
+        audit_schema_checks(scratch)
     if failures:
         sys.exit(f"\n{len(failures)} check(s) failed")
     print("\nall checks passed")

@@ -250,6 +250,14 @@ request with its destination, path, status, the names of the secrets it
 carried and the scheme it was authenticated with, each refusal with its reason, each socket connection, each name lookup. It never
 records a header value, a query string or a secret.
 
+The lines are a fixed format that a host can read into its own records.
+Each carries `v`, the version of the format, and version 1 is
+[`schemas/audit.v1.json`](schemas/audit.v1.json), a JSON Schema that CI holds
+every line of the integration suite to. Within a version fields and kinds of
+line are only added, and a reader ignores what it does not know. Taking a
+field away or changing what one means makes the next version, with a schema
+of its own ([the audit record](docs/reference/audit-record.md#a-fixed-format)).
+
 The workload's own exit code is passed through. `125` means nautra refused
 or could not start the run.
 

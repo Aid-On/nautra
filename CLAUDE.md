@@ -36,6 +36,8 @@ word for it.
 | `src/auth_sigv4.almd` | the `sigv4` scheme: its words, the host's credentials, what is signed (the signing is the `sigv4` library, a dependency). The only file that knows AWS |
 | `src/declaration.almd` | the permissions an Almide artifact declares (`almide.permissions`, ADR-0005): read, checked against the binary's imports, shown, and compared with a run's grants |
 | `src/jsonschema.almd` | JSON Schema (draft 2020-12): a tool's input schema checked, and a call's arguments, every error with its JSON Pointer. Nautra's own, not the standard library's |
+| `src/audit.almd` | the `--audit` record as a contract: the version every line carries, and the test that holds lines to `schemas/audit.v1.json` |
+| `schemas/` | the published formats: `audit.v1.json`, the JSON Schema of an `--audit` line |
 | `src/runs.almd` | background runs: the record (with the line a run is started again with), the log, signals, stop and remove |
 | `src/engine.almd` | every `@extern` into the native side |
 | `native/engine.rs` | one run applied to wasmtime; the guest's view of the host, built from the request |
@@ -188,6 +190,9 @@ about twice as slowly. CI builds the same way.
 - Policy stays in Almide. The native side applies a finished request. A
   tool's whole run request is prepared before the workload starts; the
   engine only looks it up by name when the tool is called.
+- An `--audit` line is a contract (`schemas/audit.vN.json`): within a version
+  a field or a kind is only added. Taking one away or changing what it means
+  raises `audit.VERSION` and adds a schema file.
 - Every source file carries the header `SPDX-License-Identifier: Apache-2.0`.
 
 ## Almide notes

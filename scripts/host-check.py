@@ -153,6 +153,9 @@ def main():
         seen = run(f"env, {label}", grants, "env")
         wall(f"the workload sees no environment with {label}", seen["exit"] == 0 and seen["stdout"].strip() == "(no environment)", seen)
     wall("nothing reached the port", not reached, f"{len(reached)} connection(s)")
+    # The host reads the record into its own: each line says its format.
+    unversioned = [r for each in outcome["runs"] for r in each["audit"] if r.get("v") != 1]
+    wall("every audit line says it is version 1 of the format (schemas/audit.v1.json)", not unversioned, unversioned)
 
     wrote = run("write inside /workspace", host, "files", "/workspace/in.txt", "/workspace/out.txt")
     landed = workspace / "out.txt"
