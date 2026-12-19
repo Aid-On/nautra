@@ -123,6 +123,12 @@ def main():
         records = [json.loads(text) for text in audit.read_text().splitlines()] if audit.exists() else []
         for record in records:
             record.pop("time", None)
+            # Times differ from machine to machine; what a run used of them
+            # is checked below, and left out of what is compared.
+            if record.get("kind") == "run":
+                for measured in ("cpu_us", "wall_us"):
+                    if isinstance(record.pop(measured, None), int):
+                        record[measured] = "measured"
         result = {
             "name": name,
             "run": plain(" ".join(["nautra", "run", *grants, "--audit", "AUDIT", guest, *map(str, args)])),
@@ -177,6 +183,9 @@ def main():
     wall("a write outside the mounts lands nowhere outside /workspace", not landed_outside("written-root.txt"), landed_outside("written-root.txt"))
     stopped = run("a run that never ends", ["--timeout", "500ms"], "spin")
     wall("the deadline ends a run that never finishes", stopped["exit"] == 124 and "deadline" in stopped["stderr"], stopped)
+    ended = [r for r in stopped["audit"] if r.get("kind") == "run"]
+    wall("the audit record says the deadline stopped it, and what it used", len(ended) == 1 and ended[0].get("timeout_hit") is True
+         and ended[0].get("cpu_us") == "measured" and ended[0].get("wall_us") == "measured" and ended[0].get("memory_peak_bytes", 0) > 0, ended)
 
     if options.unprivileged:
         uid = os.getuid()

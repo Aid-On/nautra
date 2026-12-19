@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use wasmtime::component::{Component, Linker as ComponentLinker, ResourceTable};
-use wasmtime::{Config, Engine, Error, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, Trap, UpdateDeadline};
+use wasmtime::{Config, Engine, Error, Linker, Module, Store, StoreLimitsBuilder, Trap, UpdateDeadline};
 use wasmtime_wasi::p1::WasiP1Ctx;
 use wasmtime_wasi::p2::pipe::{MemoryInputPipe, MemoryOutputPipe};
 use wasmtime_wasi::sockets::SocketAddrUse;
@@ -84,6 +84,8 @@ mod kernel_layers;
 mod kernel_memory;
 #[path = "engine/kernel_net.rs"]
 mod kernel_net;
+
+mod usage;
 
 pub use init::nt_init;
 pub use serve::nt_serve;
@@ -335,6 +337,7 @@ struct Limits {
     memory_bytes: usize,
     fuel: u64,
     timeout_ms: u64,
+    usage: Arc<usage::Usage>,
 }
 
 impl Limits {
@@ -343,6 +346,7 @@ impl Limits {
             memory_bytes: request["memory_bytes"].as_u64().unwrap_or(0) as usize,
             fuel: request["fuel"].as_u64().unwrap_or(0),
             timeout_ms: request["timeout_ms"].as_u64().unwrap_or(0),
+            usage: usage::Usage::new(),
         }
     }
 }
@@ -350,7 +354,7 @@ impl Limits {
 struct ComponentCtx {
     wasi: WasiCtx,
     table: ResourceTable,
-    limits: StoreLimits,
+    limits: usage::Measured,
     http: WasiHttpCtx,
     outbound: Outbound,
     lookups: Arc<Lookups>,
@@ -385,7 +389,7 @@ impl WasiHttpView for ComponentCtx {
 
 struct ModuleCtx {
     wasi: WasiP1Ctx,
-    limits: StoreLimits,
+    limits: usage::Measured,
     translated: translated::Translated,
     net: Option<kernel_net::KernelNet>,
     layers: kernel_layers::Layers,
@@ -494,13 +498,17 @@ fn run_with(request: &Value, capture: Option<&Capture>) -> Value {
         Ok(result) => exit_report(result, &limits),
         Err(reason) => return refused(reason),
     };
+    // Read here, on the thread that ran the guest, before any check runs.
+    let used = limits.usage.report(report["exit_code"] == json!(EXIT_TIMEOUT) && report.get("error").is_some());
     if let Some(journal) = &journal {
         report["replayed"] = json!(journal.replayed());
         if let Err(reason) = journal.finish(report["exit_code"].as_i64().unwrap_or(EXIT_REFUSED)) {
-            return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}") });
+            return json!({ "exit_code": EXIT_LEFT_RECORD, "error": format!("the run left its record: {reason}"), "usage": used });
         }
     }
-    accepted(report, tools)
+    let mut report = accepted(report, tools);
+    report["usage"] = used;
+    report
 }
 
 /// A guest saying it is done is a claim; the finish checks are what accept
@@ -865,9 +873,10 @@ fn range_rule(entry: &Value) -> Result<NetRule, String> {
     Ok(NetRule { to: None, port, except })
 }
 
-fn store_limits(limits: &Limits) -> StoreLimits {
+fn store_limits(limits: &Limits) -> usage::Measured {
     let builder = StoreLimitsBuilder::new().instances(1 << 20);
-    if limits.memory_bytes > 0 { builder.memory_size(limits.memory_bytes).build() } else { builder.build() }
+    let inner = if limits.memory_bytes > 0 { builder.memory_size(limits.memory_bytes).build() } else { builder.build() };
+    usage::Measured { inner, usage: limits.usage.clone(), ceiling: limits.memory_bytes }
 }
 
 /// How a run that reached its entry point ended.
@@ -878,6 +887,7 @@ type Ended = Result<Result<(), Error>, String>;
 /// stopped if its own time is up. A run that shares its thread with others
 /// (`yields`) gives the thread back to them at each advance.
 fn prepare<T: 'static>(store: &mut Store<T>, limits: &Limits, deadline: &Deadline, yields: bool) {
+    limits.usage.guest_starts();
     if limits.fuel > 0 {
         let _ = store.set_fuel(limits.fuel);
     }

@@ -614,7 +614,7 @@ def sign_checks(n, wasm, project, tools):
     check("and are missed by that name", n("run", "--auth", f"sigv4@127.0.0.1:{port},region=auto,service=s3,env=STORE", wasm("env"), env=keys), 125, err="STORE_ACCESS_KEY_ID is not set")
     text = audit.read_text()
     records = [json.loads(line) for line in text.splitlines()]
-    expect("the audit names the scheme, and holds no key or signature", [r.get("auth") for r in records if r["kind"] != "declaration"] == ["sigv4"] and secret not in text and "Signature" not in text, text)
+    expect("the audit names the scheme, and holds no key or signature", [r.get("auth") for r in records if r["kind"] not in ("declaration", "run")] == ["sigv4"] and secret not in text and "Signature" not in text, text)
 
     # An agent whose model wants signed requests: a body, a content type, and
     # nothing in the agent's hands.
@@ -2713,6 +2713,7 @@ def run_checks(n, work):
     check("deadline stops a loop", n("run", "--timeout", "300ms", wasm("spin")), 124, err="deadline")
     check("fuel stops a loop", n("run", "--fuel", "1000000", wasm("spin")), 137, err="fuel")
     check("memory ceiling stops growth", n("run", "-m", "8m", wasm("grow")), 1, err="out of memory")
+    usage_checks(n, work, data, wasm)
     # A deadline also ends a run that executes nothing because it is waiting:
     # on a peer that never speaks, on a response that never comes.
     quiet = silent()
@@ -3038,6 +3039,28 @@ def platform_image_checks(n, registry, work):
         subprocess.run(["docker", "rm", "-f", container], capture_output=True, timeout=60)
 
 
+def usage_checks(n, work, data, wasm):
+    """What a run used is in the audit record: a line of kind run, written when
+    it ends, with its CPU and wall time, its peak linear memory, and whether
+    --timeout or -m was reached."""
+    def ran(name, *line):
+        audit = work / f"usage-{name}.jsonl"
+        code = n("run", "--audit", audit, *line)[0]
+        runs = [r for r in map(json.loads, audit.read_text().splitlines()) if r["kind"] == "run"] if audit.exists() else []
+        return code, runs
+    code, runs = ran("spin", "--timeout", "500ms", wasm("spin"))
+    expect("usage: one run line, for the run the deadline stopped", code == 124 and len(runs) == 1 and runs[0]["exit_code"] == 124 and runs[0]["timeout_hit"] is True and runs[0]["memory_limit_hit"] is False, runs)
+    expect("usage: a run that computes until its deadline used about that much CPU time", runs and 200_000 <= runs[0]["cpu_us"] <= runs[0]["wall_us"] and runs[0]["wall_us"] >= 500_000, runs)
+    code, runs = ran("grow", "-m", "8m", wasm("grow"))
+    expect("usage: -m refusing memory is said, and the peak stays under it", code == 1 and len(runs) == 1 and runs[0]["memory_limit_hit"] is True and runs[0]["timeout_hit"] is False
+           and 0 < runs[0]["memory_peak_bytes"] <= 8 * 1024 * 1024, runs)
+    code, runs = ran("files", "-v", f"{data}:/data", wasm("files"))
+    expect("usage: a run that ends well hit no limit, and held some memory", code == 0 and len(runs) == 1 and runs[0]["exit_code"] == 0 and "error" not in runs[0]
+           and not runs[0]["timeout_hit"] and not runs[0]["memory_limit_hit"] and runs[0]["memory_peak_bytes"] >= 65536 and runs[0]["wall_us"] > 0, runs)
+    code, runs = ran("refused", "-m", "100k", wasm("hello"))
+    expect("usage: a guest that never started has a run line without measures", code == 125 and len(runs) == 1 and runs[0]["decision"] == "deny" and "cpu_us" not in runs[0] and "cannot instantiate" in runs[0].get("error", ""), runs)
+
+
 def audit_lines(scratch):
     """Every line an audit file of the suite holds: a file of JSON Lines whose
     every line has a kind and a time, and that is not a record (--record)."""
@@ -3061,7 +3084,7 @@ def audit_schema_checks(scratch):
     expect("every audit line says its version", all(json.loads(text).get("v") == 1 for text in lines),
            [text for text in lines if json.loads(text).get("v") != 1][:5])
     kinds = {json.loads(text)["kind"] for text in lines}
-    expect("the lines checked hold every kind, refusals among them", {"socket", "lookup", "http", "tool", "declaration"} <= kinds
+    expect("the lines checked hold every kind, refusals among them", {"socket", "lookup", "http", "tool", "declaration", "run"} <= kinds
            and any(json.loads(text).get("decision") == "deny" for text in lines), sorted(kinds))
     almide = os.environ.get("ALMIDE") or next((str(c) for c in (ROOT / ".tools" / "almide" / "almide",) if c.exists()), None) or shutil.which("almide")
     if not almide:
