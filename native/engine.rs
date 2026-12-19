@@ -662,6 +662,11 @@ fn wasi_builder(request: &Value, audit: Option<Arc<Audit>>, capture: Option<&Cap
             wasi.env(name, value);
         }
     }
+    // `-w`, decided and checked against the mounts in Almide: what a
+    // component is told by `wasi:cli/environment.initial-cwd`.
+    if let Some(dir) = request["workdir"].as_str().filter(|dir| !dir.is_empty()) {
+        wasi.initial_cwd(dir);
+    }
     match capture {
         Some(capture) => {
             wasi.stdin(MemoryInputPipe::new(capture.stdin.clone()));

@@ -32,6 +32,8 @@ check("the image's user runs the program and is held to the file modes",
 
 code, out, err = run("--linux", "-q", "mirror.gcr.io/library/redis:7-alpine", "pwd")
 check("the image's working directory is where the program starts", (code, out) == (0, "/data\n"), (code, out, err))
+code, out, err = run("-w", "/usr/local", "--linux", "-q", "mirror.gcr.io/library/redis:7-alpine", "pwd")
+check("-w is where the program starts, before the image's own", (code, out) == (0, "/usr/local\n"), (code, out, err))
 
 (work / "rw" / "sub").mkdir(parents=True)
 (work / "ro").mkdir()

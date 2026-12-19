@@ -317,6 +317,7 @@ fn request(path: String, argv: List[String], env: List[(String, String)], g: gra
     ("fuel", value.int(g.fuel)),
     ("stdin", value.bool(g.stdin)),
     ("listen", value.string(g.publish)),
+    ("workdir", value.string(g.workdir)),
   ])
 
 local effect fn with_pool_fit(req: Value) -> Value = {

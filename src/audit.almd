@@ -22,7 +22,7 @@ let SCHEMA = "schemas/audit.v1.json"
 
 // The kinds of line this version has. A reader skips one it does not know,
 // so one may be added; the suite holds nautra's own lines to these.
-let KINDS = ["socket", "lookup", "http", "tool", "declaration", "run"]
+let KINDS = ["socket", "lookup", "http", "tool", "declaration", "run", "workdir"]
 
 // What one run of a guest used, as the engine measured it.
 //
@@ -58,6 +58,17 @@ fn run_line(image_name: String, exit_code: Int, error: String, used: Usage?, tim
   }
   stamped(value.object(ended + measured + [("time", value.string(time))]))
 }
+
+// A working directory refused (`-w`, or the image's): the run does not
+// start. `path` is as it was asked for; `reason` says why and what to write.
+fn workdir_refused(path: String, reason: String, time: String) -> Value =
+  stamped(value.object([
+    ("kind", value.string("workdir")),
+    ("decision", value.string("deny")),
+    ("path", value.string(path)),
+    ("reason", value.string(reason)),
+    ("time", value.string(time)),
+  ]))
 
 // The fields every line carries beside its own: the version.
 fn stamp() -> List[(String, Value)] = [("v", value.int(VERSION))]
@@ -98,6 +109,7 @@ local fn samples() -> List[String] = [
   "{\"v\":1,\"kind\":\"declaration\",\"image\":\"declared.wasm\",\"decision\":\"unused\",\"trusted\":false,\"reason\":\"not JSON\",\"time\":\"2026-12-19T09:40:03Z\"}",
   json.stringify(run_line("spin.wasm", 124, "stopped: the run passed its 500 ms deadline", some(Usage { cpu_us: 498211, wall_us: 503460, memory_peak_bytes: 1114112, timeout_hit: true, memory_limit_hit: false }), "2026-12-19T09:40:03Z")),
   json.stringify(run_line("app.wasm", 125, "cannot read app.wasm", none, "2026-12-19T09:40:03Z")),
+  json.stringify(workdir_refused("/tmp", "-w /tmp: /tmp is not under a directory the run mounts (it mounts none)", "2026-12-19T09:40:03Z")),
 ]
 
 test "the schema is one nautra's validator uses, for this version" {
