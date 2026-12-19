@@ -33,6 +33,15 @@ Releases before this file was started are described on the
   and `[run] workdir` in a Nautrafile say the same; with `--linux`, `-w` may
   name any directory of the image. Before, `-w` was refused.
 
+### Changed
+
+- A Wasm run that ends is applied by Almide's `wasmhost` package instead of
+  nautra's own Rust engine (ADR-0006, stage 3). Its grants, its audit lines
+  and its records are the same. A workload on WASI 0.3 that listens itself
+  now has its bind to a published port placed as one on WASI 0.2 always was.
+  A service (`-p` for an HTTP component, `[mcp]`, `[invoke]`), a Linux
+  image's run, and a run with `--audit` or `-w` are applied as before.
+
 ## 0.8.0 — 2026-12-16
 
 ### Added

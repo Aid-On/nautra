@@ -77,15 +77,26 @@ it is merged only when its CI passes on that release.
 3. **Hosting wasm, a run that ends.** The wasm host module: compile, link,
    run a command under limits and a deadline, with the guest's sockets, its
    name lookups and its outgoing `wasi:http` decided by Almide functions the
-   module calls, as `http.serve` calls its handler. Nautra loses `nt_run`
-   and, with it, the engine core, `ports.rs`, `compiled.rs`, `scrub.rs`, `lookup.rs`, `resolve.rs`, `outbound.rs`,
-   `journal.rs`, `tools.rs`, `native.rs` and `auth.rs`; the policy they
-   hold becomes Almide. The answering copy of ADR-0004 §4 is no longer
-   needed.
+   module calls, as `http.serve` calls its handler. The module is the
+   `wasmhost` package (almide/wasmhost, a dependency). A Wasm run that ends
+   is applied in Almide on it (`src/host.almd`): its sockets, its lookups,
+   its outgoing requests with secrets, `--auth`, `--only` and the tools
+   endpoint, its record and its audit. The Rust that applies the same policy
+   stays for the runs that still go through the native engine: a run that
+   serves (stage 4); a Linux image's run (ADR-0010, ADR-0013), whose kernel
+   imports `nautra_kernel` functions only that engine links; and, until
+   wasmhost reports them, a run with `--audit`, whose last line says what
+   the run used as only the store can measure it, and a run with `-w`,
+   whose working directory wasmhost cannot give a guest yet. So
+   `nt_run` stays for a Linux image, and the engine core, `ports.rs`,
+   `compiled.rs`, `scrub.rs`, `lookup.rs`, `resolve.rs`, `outbound.rs`,
+   `journal.rs`, `tools.rs`, `native.rs` and `auth.rs` stay until both have
+   moved.
 4. **Serving.** Prepared guests on the pooling allocator, a `wasi:http`
    component served on an address, and `/invocations` and `/mcp` served by
    Almide's HTTP server. Nautra loses `nt_serve`, `serve.rs` and
-   `invoke.rs`.
+   `invoke.rs`, and, once a Linux image's run has moved too, the Rust stage
+   3 left: the answering copy of ADR-0004 §4 is then no longer needed.
 5. **Process 1.** The Linux modules for the first process and for setting up
    a system. Nautra loses `nt_init` and `init.rs`. `native/` is then empty,
    and `[permissions] native` names Porta's sandbox alone.
