@@ -137,6 +137,7 @@ it belongs to the workload.
 | `-m 64m` | a memory ceiling |
 | `--timeout 30s` | a deadline, for a run that is computing and one that is waiting alike (exit 124) |
 | `--fuel N` | a ceiling on executed instructions (exit 137) |
+| `-w DIR` | nothing — the directory the workload starts in, which has to be under a `-v` mount; told to the guest as `initial-cwd` and `PWD` ([run](docs/reference/cli/run.md#description)) |
 
 ```text
 $ nautra run target/wasm/dial.wasm 127.0.0.1 8080

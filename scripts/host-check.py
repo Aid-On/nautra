@@ -181,6 +181,13 @@ def main():
     wall("a write out of /workspace with .. fails", attempt["exit"] == 1 and not landed_outside("written-up.txt"), attempt)
     attempt = run("write outside the mounts", host, "files", "/workspace/in.txt", "/written-root.txt")
     wall("a write outside the mounts lands nowhere outside /workspace", not landed_outside("written-root.txt"), landed_outside("written-root.txt"))
+    # The working directory, as `docker run -w`: relative paths start there,
+    # and one outside the mounts is refused and recorded.
+    started = run("relative paths from -w /workspace", [*host, "-w", "/workspace"], "files", "in.txt", "from-workdir.txt")
+    wall("a relative path resolves from -w /workspace", started["exit"] == 0 and (workspace / "from-workdir.txt").exists() and not landed_outside("from-workdir.txt"), started)
+    outside = run("-w outside the mounts", [*host, "-w", "/etc"], "files", "in.txt", "out.txt")
+    wall("-w outside the mounts is refused, and the refusal is in the audit record", outside["exit"] == 125
+         and any(r.get("kind") == "workdir" and r.get("decision") == "deny" and r.get("path") == "/etc" for r in outside["audit"]), outside)
     stopped = run("a run that never ends", ["--timeout", "500ms"], "spin")
     wall("the deadline ends a run that never finishes", stopped["exit"] == 124 and "deadline" in stopped["stderr"], stopped)
     ended = [r for r in stopped["audit"] if r.get("kind") == "run"]

@@ -110,6 +110,7 @@ target/nautra images
 | `-m 64m` | メモリの上限 |
 | `--timeout 30s` | 制限時間。計算を続けているときも、相手の返事を待っているときも止める（終了コード 124） |
 | `--fuel N` | 実行できる命令数の上限（終了コード 137） |
+| `-w DIR` | 何も開かない。ワークロードが動き始めるディレクトリ。`-v` でマウントしたディレクトリの中でなければならない。ゲストには `initial-cwd` と `PWD` で伝える（[run](docs/reference/cli/run.md#description)） |
 
 ```text
 $ nautra run target/wasm/dial.wasm 127.0.0.1 8080

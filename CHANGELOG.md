@@ -23,6 +23,15 @@ Releases before this file was started are described on the
   reached (`timeout_hit`, `memory_limit_hit`). It is added to
   `schemas/audit.v1.json`; the version stays 1
   ([the audit record](docs/reference/audit-record.md#run)).
+- `-w DIR` (`--workdir`) has Docker's meaning: the directory the workload
+  starts in, where a relative path it opens is found. It has to be a
+  directory under a `-v` mount; one that is not, that does not exist, or that
+  leads out of its mount by a link refuses the run with the reason, and with
+  `--audit` the refusal is a `workdir` line. The guest is told it as
+  `initial-cwd` (a component) and `PWD`, which Go and Almide programs read; a
+  program built on wasi-libc reads neither yet. `workdir` in a `nautra.toml`
+  and `[run] workdir` in a Nautrafile say the same; with `--linux`, `-w` may
+  name any directory of the image. Before, `-w` was refused.
 
 ## 0.8.0 — 2026-12-16
 

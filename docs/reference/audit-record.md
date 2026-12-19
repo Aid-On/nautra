@@ -38,7 +38,7 @@ written for.
 |---|---|
 | `v` | the version of the format: `1` |
 | `time` | when, in UTC: `2026-12-09T09:40:03Z` |
-| `kind` | `socket`, `lookup`, `http`, `tool`, `declaration` or `run` |
+| `kind` | `socket`, `lookup`, `http`, `tool`, `declaration`, `run` or `workdir` |
 | `decision` | `allow` or `deny`; for a `declaration`, `match`, `differs` or `unused`. A refusal of any kind is `deny` |
 
 ## `socket`
@@ -165,6 +165,22 @@ such line; nor has a tool's run, which is a `tool` line.
 The last five are there only when the guest started. A run refused before
 that, such as a guest whose memory at the start is already over `-m`, has
 `decision` `deny`, `exit_code` 125 and `error`, and no measures.
+
+## `workdir`
+
+A working directory refused: `-w`, or the image's own, that is not under a
+mount, is not a directory there, or leads out of its mount by a link. The run
+does not start, and has no `run` line.
+
+```json
+{"decision":"deny","kind":"workdir","path":"/etc","reason":"-w /etc: /etc is not under a directory the run mounts (/workspace, /tools), and a workload sees nothing else: mount one there with -v HOST_DIR:/etc, or name a directory under a mount","time":"2026-12-19T05:43:27Z","v":1}
+```
+
+| Field | |
+|---|---|
+| `decision` | `deny` |
+| `path` | the directory, as it was asked for |
+| `reason` | why, and what to write instead |
 
 ## Reading it
 

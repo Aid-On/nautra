@@ -30,7 +30,8 @@
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "http" } } }, "then": { "$ref": "#/$defs/http" } },
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "tool" } } }, "then": { "$ref": "#/$defs/tool" } },
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "declaration" } } }, "then": { "$ref": "#/$defs/declaration" } },
-    { "if": { "required": ["kind"], "properties": { "kind": { "const": "run" } } }, "then": { "$ref": "#/$defs/run" } }
+    { "if": { "required": ["kind"], "properties": { "kind": { "const": "run" } } }, "then": { "$ref": "#/$defs/run" } },
+    { "if": { "required": ["kind"], "properties": { "kind": { "const": "workdir" } } }, "then": { "$ref": "#/$defs/workdir" } }
   ],
   "$defs": {
     "allowOrDeny": { "enum": ["allow", "deny"] },
@@ -127,6 +128,16 @@
         "memory_peak_bytes": { "description": "The most linear memory the guest's memories held at once, in bytes. Not tables, stacks or nautra's own memory.", "type": "integer", "minimum": 0 },
         "timeout_hit": { "description": "--timeout stopped the run.", "type": "boolean" },
         "memory_limit_hit": { "description": "-m refused a memory the size the guest asked for. The guest may have gone on without it.", "type": "boolean" }
+      }
+    },
+    "workdir": {
+      "description": "A working directory refused (-w, or the image's): it is not under a mount, not a directory, or leads out of its mount. The run does not start.",
+      "type": "object",
+      "required": ["decision", "path", "reason"],
+      "properties": {
+        "decision": { "const": "deny" },
+        "path": { "description": "The working directory, as it was asked for.", "type": "string" },
+        "reason": { "description": "Why, and what to write instead.", "type": "string" }
       }
     }
   }

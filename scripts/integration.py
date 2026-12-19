@@ -2628,7 +2628,6 @@ def docker_line_checks(n, wasm, work):
         (["--cpus", "2"], "unknown option '--cpus': nautra holds no share of a processor; --fuel N is a ceiling on executed instructions"),
         (["--memory-swap", "1g"], "-m SIZE is its ceiling"),
         (["--restart", "always"], "--restart always: nothing restarts a run yet"),
-        (["-w", "/data"], "unknown option '-w': a workload has no directory of its own to start in"),
         (["--entrypoint", "sh"], "which is its own entry point"),
         (["--label", "tier=web"], "a run carries no labels yet"),
         (["--tmpfs", "/tmp"], "nothing else is mounted"),
@@ -2714,6 +2713,7 @@ def run_checks(n, work):
     check("fuel stops a loop", n("run", "--fuel", "1000000", wasm("spin")), 137, err="fuel")
     check("memory ceiling stops growth", n("run", "-m", "8m", wasm("grow")), 1, err="out of memory")
     usage_checks(n, work, data, wasm)
+    workdir_checks(n, work, wasm)
     # A deadline also ends a run that executes nothing because it is waiting:
     # on a peer that never speaks, on a response that never comes.
     quiet = silent()
@@ -3061,6 +3061,54 @@ def usage_checks(n, work, data, wasm):
     expect("usage: a guest that never started has a run line without measures", code == 125 and len(runs) == 1 and runs[0]["decision"] == "deny" and "cpu_us" not in runs[0] and "cannot instantiate" in runs[0].get("error", ""), runs)
 
 
+def workdir_checks(n, work, wasm):
+    """-w, as docker run -w: the directory the workload starts in, which it
+    is told as initial-cwd (a component) and as PWD. A workload sees nothing
+    that is not mounted, so the directory is under a mount; any other is
+    refused, and the refusal is in the audit record. nautra.toml has
+    `workdir`, and a Nautrafile `[run] workdir`."""
+    ws = work / "wd"
+    (ws / "sub").mkdir(parents=True)
+    (ws / "sub" / "in.txt").write_text("tide\n")
+    mount = ["-v", f"{ws}:/workspace"]
+    check("-w: a relative path is read and written from the working directory", n("run", *mount, "-w", "/workspace/sub", wasm("files"), "in.txt", "out.txt"), 0, out="copied 5 characters from in.txt to out.txt")
+    expect("-w: the file written by a relative path is in that directory", (ws / "sub" / "out.txt").exists() and (ws / "sub" / "out.txt").read_text() == "TIDE\n", sorted(str(p) for p in ws.rglob("*")))
+    check("-w: the workload is told it as PWD, written plainly", n("run", *mount, "--workdir=/workspace/./sub/", wasm("env")), 0, out="PWD=/workspace/sub")
+    check("-w: and a run without it is told nothing", n("run", *mount, wasm("env")), 0, out="(no environment)")
+    (ws / "away").symlink_to(work)
+    audit = work / "workdir.jsonl"
+    for asked, why in [
+        ("/tmp", "-w /tmp: /tmp is not under a directory the run mounts (/workspace)"),
+        ("/workspacex", "is not under a directory the run mounts"),
+        ("workspace", "it is a path in the workload, so it starts with /"),
+        ("/workspace/../etc", "write it without .."),
+        ("/workspace/none", "which is not a directory; nautra does not make one"),
+        ("/workspace/away", "leads out of the mount at /workspace by a link"),
+    ]:
+        check(f"-w {asked} is refused, saying why", n("run", "--audit", audit, *mount, "-w", asked, wasm("hello")), 125, err=why)
+        expect(f"-w {asked}: the refusal is in the audit record", decided(audit, "workdir", "deny", path=asked), audit.read_text() if audit.exists() else "no audit file")
+    runs = [r for r in map(json.loads, audit.read_text().splitlines()) if r["kind"] == "run"] if audit.exists() else []
+    expect("-w: a refused run never started", runs == [], runs)
+    check("-w: a directory with no mount is refused too", n("run", "-w", "/", wasm("hello")), 125, err="(it mounts none)")
+    check("-w: and -e PWD is not written beside it", n("run", *mount, "-w", "/workspace", "-e", "PWD=/x", wasm("hello")), 125, err="leave one out")
+    check("-w: a read-only mount is a working directory too", n("run", "-v", f"{ws}:/workspace:ro", "-w", "/workspace/sub", wasm("files"), "in.txt", "/workspace/sub/x.txt"), 1, err="x.txt")
+    project = work / "wd-project"
+    project.mkdir()
+    (project / "nautra.toml").write_text(f'[agent]\nimage = "{wasm("files")}"\nargs = ["in.txt", "toml.txt"]\nmounts = ["{ws}:/workspace"]\nworkdir = "/workspace/sub"\n')
+    check("nautra.toml: workdir is -w", n("run", "-f", project / "nautra.toml"), 0, out="copied 5 characters from in.txt to toml.txt")
+    expect("nautra.toml: and the file landed there", (ws / "sub" / "toml.txt").exists())
+    (project / "files.wasm").write_bytes(wasm("files").read_bytes())
+    (project / "Nautrafile").write_text('wasm = "files.wasm"\n\n[run]\nargs = ["in.txt", "image.txt"]\nworkdir = "/workspace/sub"\n')
+    check("Nautrafile: [run] workdir is built into the image", n("build", "-t", "wd:v1", project), 0, out="wd:v1  sha256:")
+    check("Nautrafile: inspect shows it", n("inspect", "wd:v1"), 0, out="workdir   /workspace/sub")
+    check("Nautrafile: the image starts there", n("run", *mount, "wd:v1"), 0, out="copied 5 characters from in.txt to image.txt")
+    check("Nautrafile: -w is used before it", n("run", *mount, "-w", "/workspace", "wd:v1", "sub/in.txt", "sub/over.txt"), 0, out="copied 5 characters from sub/in.txt to sub/over.txt")
+    check("Nautrafile: the image's directory is held to the mounts as -w is", n("run", "--audit", audit, "wd:v1"), 125, err="the image's working directory /workspace/sub: /workspace/sub is not under a directory the run mounts")
+    expect("Nautrafile: and its refusal is in the audit record", decided(audit, "workdir", "deny", path="/workspace/sub"), audit.read_text())
+    (project / "Bad").write_text('wasm = "files.wasm"\n[run]\nworkdir = "sub"\n')
+    check("Nautrafile: a workdir that is not absolute is an error", n("build", "-f", project / "Bad"), 125, err="[run] workdir 'sub'")
+
+
 def audit_lines(scratch):
     """Every line an audit file of the suite holds: a file of JSON Lines whose
     every line has a kind and a time, and that is not a record (--record)."""
@@ -3084,7 +3132,7 @@ def audit_schema_checks(scratch):
     expect("every audit line says its version", all(json.loads(text).get("v") == 1 for text in lines),
            [text for text in lines if json.loads(text).get("v") != 1][:5])
     kinds = {json.loads(text)["kind"] for text in lines}
-    expect("the lines checked hold every kind, refusals among them", {"socket", "lookup", "http", "tool", "declaration", "run"} <= kinds
+    expect("the lines checked hold every kind, refusals among them", {"socket", "lookup", "http", "tool", "declaration", "run", "workdir"} <= kinds
            and any(json.loads(text).get("decision") == "deny" for text in lines), sorted(kinds))
     almide = os.environ.get("ALMIDE") or next((str(c) for c in (ROOT / ".tools" / "almide" / "almide",) if c.exists()), None) or shutil.which("almide")
     if not almide:
