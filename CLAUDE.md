@@ -9,8 +9,9 @@ ADR-0001 is the foundation; ADR-0002 is how agents run here and the order
 that work is done in; ADR-0003 is hosted agent platforms and publishing
 tools over MCP; ADR-0004 is requests the host authenticates (`--auth`) and
 what a scheme is; ADR-0005 is the permissions an Almide artifact declares,
-and how a run is compared with them; ADR-0006 is where `native/` goes: into
-Almide, stage by stage, until Nautra's own code is Almide alone; ADR-0007 is
+and how a run is compared with them; ADR-0006 is what stays Rust (execution
+only: wasmtime, the Linux kernel guest, network plumbing, the OS) and the
+steps that move every judgment out of `native/` into Almide; ADR-0007 is
 a workload that listens itself; ADR-0009 is a guest's compiled code kept
 between runs; ADR-0008 is the command line: where Docker
 has a word for a thing, that word with Docker's meaning is Nautra's only
