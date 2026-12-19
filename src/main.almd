@@ -544,13 +544,19 @@ local effect fn waiting(s: staged.Stage) -> Int = {
 
 local effect fn run_given(line: grants.RunLine, composed: compose.Composition?, mode: String, written: List[String]) -> Int = {
   let whole = whole_request(line, composed, mode, written, 0)!
-  let outcome = engine.run(match invoked(composed)! {
+  let request = match invoked(composed)! {
     some(door) => {
       guard mode == "" else err("[invoke] takes requests from outside, which a record cannot replay: --record is for a run that ends")!
       value.merge(whole, door)
     },
     none => whole,
-  })!
+  }
+  let outcome = engine.run(request)!
+  // A run that ends has a line of its own; a service is many runs.
+  if line.grants.audit != "" and (value.get_string(request, "listen") ?? "") == "" then {
+    let entry = audit.run_line(image.printable(line.image), outcome.exit_code, outcome.error, outcome.used, datetime.to_iso(datetime.now()))
+    engine.append_private(line.grants.audit, json.stringify(entry) + "\n") |> result.map_err((e) => "cannot write the audit to ${line.grants.audit}: ${e}")!
+  }
   if outcome.error != "" then {
     eprintln("nautra: ${outcome.error}")
   } else if mode == "replay" then {

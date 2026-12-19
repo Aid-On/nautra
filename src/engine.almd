@@ -125,8 +125,20 @@ effect fn tree_apply(from: String, to: String, steps: List[List[Value]]) -> Unit
 type Surface = { kind: String, imports: List[String], exports: List[String], declarations: List[String?], size: Int }
 
 // How a run ended. `error` is empty when the guest chose its own exit;
-// `replayed` counts the exchanges that were answered from a record.
-type Outcome = { exit_code: Int, error: String, replayed: Int }
+// `replayed` counts the exchanges that were answered from a record; `used`
+// is what the guest used, when it started (audit.Usage).
+type Outcome = { exit_code: Int, error: String, replayed: Int, used: audit.Usage? }
+
+local fn usage_in(doc: Value) -> audit.Usage? = match value.get(doc, "usage") {
+  none => none,
+  some(u) => some(audit.Usage {
+    cpu_us: value.get_int(u, "cpu_us") ?? 0,
+    wall_us: value.get_int(u, "wall_us") ?? 0,
+    memory_peak_bytes: value.get_int(u, "memory_peak_bytes") ?? 0,
+    timeout_hit: value.get_bool(u, "timeout_hit") ?? false,
+    memory_limit_hit: value.get_bool(u, "memory_limit_hit") ?? false,
+  }),
+}
 
 effect fn inspect(path: String) -> Surface = {
   let b = fs.read_bytes(path) |> result.map_err((e) => "cannot read ${path}: ${e}")!
@@ -324,6 +336,7 @@ effect fn run(req: Value) -> Outcome = {
     exit_code: value.get_int(doc, "exit_code") ?? 125,
     error: value.get_string(doc, "error") ?? "",
     replayed: value.get_int(doc, "replayed") ?? 0,
+    used: usage_in(doc),
   }
 }
 

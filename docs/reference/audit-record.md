@@ -4,7 +4,8 @@
 JSON to `FILE` for every decision at a run's boundary: a socket, a name
 lookup, an HTTP request, a tool call. Refusals are recorded like admissions,
 also when the run has no network grant at all. A run of an image that
-declares its permissions adds one line for how the run compares with them.
+declares its permissions adds one line for how the run compares with them,
+and a run that ends adds one last line for how it ended and what it used.
 
 The file is appended to, never rewritten, so several runs may share one.
 Each line stands alone ([JSON Lines](https://jsonlines.org)).
@@ -37,7 +38,7 @@ written for.
 |---|---|
 | `v` | the version of the format: `1` |
 | `time` | when, in UTC: `2026-12-09T09:40:03Z` |
-| `kind` | `socket`, `lookup`, `http`, `tool` or `declaration` |
+| `kind` | `socket`, `lookup`, `http`, `tool`, `declaration` or `run` |
 | `decision` | `allow` or `deny`; for a `declaration`, `match`, `differs` or `unused`. A refusal of any kind is `deny` |
 
 ## `socket`
@@ -138,6 +139,32 @@ before the run starts. An image that declares nothing has no such line.
 | `reason` | when `decision` is `unused`, why |
 
 See [Grants](../manuals/grants.md#what-an-almide-artifact-declares).
+
+## `run`
+
+How a run of `nautra run` ended, and what its guest used, written when it
+ends. A service (`-p`, `[invoke]`, `[mcp]`) answers many requests and has no
+such line; nor has a tool's run, which is a `tool` line.
+
+```json
+{"cpu_us":471945,"decision":"allow","exit_code":124,"error":"stopped: the run passed its 500 ms deadline","image":"spin.wasm","kind":"run","memory_limit_hit":false,"memory_peak_bytes":458752,"time":"2026-12-19T05:34:30Z","timeout_hit":true,"v":1,"wall_us":510511}
+```
+
+| Field | |
+|---|---|
+| `decision` | `allow` when the guest started, `deny` when the engine refused to start it |
+| `image` | the image or file, as the run line names it |
+| `exit_code` | the code `nautra run` ends with: the guest's own, or 124 (the deadline), 125 (refused, or could not start), 134 (trapped), 137 (out of fuel); see [Exit codes](exit-codes.md) |
+| `error` | why the run ended, when the guest did not choose it |
+| `cpu_us` | CPU time of the thread that ran the guest, in microseconds, from when it was instantiated to its end: the guest's own code and the host functions it called on that thread. Compiling the guest is not counted, and neither is work done for it on other threads, such as file I/O handed to a pool or an outbound request in flight |
+| `wall_us` | microseconds from when the engine took the run, before it compiled or loaded the guest, to the end. This is the time `--timeout` counts |
+| `memory_peak_bytes` | the most linear memory the guest's memories held at once. Wasm memory does not shrink while a guest runs, so this is also what it held at the end. Tables, stacks and nautra's own memory are not in it |
+| `timeout_hit` | `true` when `--timeout` stopped the run (`exit_code` 124) |
+| `memory_limit_hit` | `true` when `-m` refused the guest memory it asked for. Growing memory fails for the guest, which may then stop (most do, with an error of their own) or go on with what it has |
+
+The last five are there only when the guest started. A run refused before
+that, such as a guest whose memory at the start is already over `-m`, has
+`decision` `deny`, `exit_code` 125 and `error`, and no measures.
 
 ## Reading it
 

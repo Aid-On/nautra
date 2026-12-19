@@ -29,7 +29,8 @@
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "lookup" } } }, "then": { "$ref": "#/$defs/lookup" } },
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "http" } } }, "then": { "$ref": "#/$defs/http" } },
     { "if": { "required": ["kind"], "properties": { "kind": { "const": "tool" } } }, "then": { "$ref": "#/$defs/tool" } },
-    { "if": { "required": ["kind"], "properties": { "kind": { "const": "declaration" } } }, "then": { "$ref": "#/$defs/declaration" } }
+    { "if": { "required": ["kind"], "properties": { "kind": { "const": "declaration" } } }, "then": { "$ref": "#/$defs/declaration" } },
+    { "if": { "required": ["kind"], "properties": { "kind": { "const": "run" } } }, "then": { "$ref": "#/$defs/run" } }
   ],
   "$defs": {
     "allowOrDeny": { "enum": ["allow", "deny"] },
@@ -107,6 +108,25 @@
         "wider": { "type": "array", "items": { "type": "string" } },
         "ungranted": { "type": "array", "items": { "type": "string" } },
         "reason": { "type": "string" }
+      }
+    },
+    "run": {
+      "description": "One run of a guest by nautra run, written when it ends: how it ended and, when the guest started, what it used.",
+      "type": "object",
+      "required": ["decision", "image", "exit_code"],
+      "dependentRequired": {
+        "cpu_us": ["wall_us", "memory_peak_bytes", "timeout_hit", "memory_limit_hit"]
+      },
+      "properties": {
+        "decision": { "description": "allow when the guest started, deny when the engine refused to start it.", "$ref": "#/$defs/allowOrDeny" },
+        "image": { "description": "The image or file, as the run line names it.", "type": "string" },
+        "exit_code": { "description": "The exit code nautra run ends with: the guest's own, or 124 (deadline), 125 (refused), 134 (trapped), 137 (fuel).", "type": "integer" },
+        "error": { "description": "Why the run ended, when the guest did not choose it.", "type": "string" },
+        "cpu_us": { "description": "CPU time of the thread that ran the guest, in microseconds, from instantiation to the end: the guest's code and the host functions it called on that thread. Not compiling it, and not work done for it on other threads.", "type": "integer", "minimum": 0 },
+        "wall_us": { "description": "Microseconds from when the engine took the run, before compiling or loading the guest, to its end: what --timeout counts.", "type": "integer", "minimum": 0 },
+        "memory_peak_bytes": { "description": "The most linear memory the guest's memories held at once, in bytes. Not tables, stacks or nautra's own memory.", "type": "integer", "minimum": 0 },
+        "timeout_hit": { "description": "--timeout stopped the run.", "type": "boolean" },
+        "memory_limit_hit": { "description": "-m refused a memory the size the guest asked for. The guest may have gone on without it.", "type": "boolean" }
       }
     }
   }

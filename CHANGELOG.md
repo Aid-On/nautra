@@ -16,6 +16,13 @@ Releases before this file was started are described on the
   fields and kinds of line are only added; a field taken away or given
   another meaning is the next version
   ([the audit record](docs/reference/audit-record.md#a-fixed-format)).
+- A run with `--audit` ends its record with a line of kind `run`: its exit
+  code and, when the guest started, the CPU time of the thread that ran it
+  (`cpu_us`), the time since the run began (`wall_us`), the most linear
+  memory it held (`memory_peak_bytes`), and whether `--timeout` or `-m` was
+  reached (`timeout_hit`, `memory_limit_hit`). It is added to
+  `schemas/audit.v1.json`; the version stays 1
+  ([the audit record](docs/reference/audit-record.md#run)).
 
 ## 0.8.0 — 2026-12-16
 
