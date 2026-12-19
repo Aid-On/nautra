@@ -157,7 +157,8 @@ impl Secret {
 /// How is not known here. `scheme` and `params` are handed back, as they
 /// came, to nautra's answering copy, which knows the scheme; `body` is the
 /// one thing this side is told about it: whether each request's body is to
-/// be read whole and hashed.
+/// be read whole and hashed. `answering` is the executable the copy is
+/// started from, found in Almide when the run was prepared.
 #[derive(Clone)]
 struct AuthGrant {
     scheme: String,
@@ -165,16 +166,18 @@ struct AuthGrant {
     host: String,
     port: u16,
     body: bool,
+    answering: String,
 }
 
 impl AuthGrant {
-    fn of(entry: &Value) -> Option<AuthGrant> {
+    fn of(entry: &Value, answering: &str) -> Option<AuthGrant> {
         Some(AuthGrant {
             scheme: entry["scheme"].as_str()?.to_owned(),
             params: entry["params"].clone(),
             host: entry["host"].as_str()?.to_owned(),
             port: u16::try_from(entry["port"].as_u64()?).ok()?,
             body: entry["body"].as_bool().unwrap_or(false),
+            answering: answering.to_owned(),
         })
     }
 
@@ -221,7 +224,8 @@ async fn authenticate(request: http::Request<WasiBody>, grant: &AuthGrant) -> Re
         "headers": headers,
         "body_sha256": digest,
     });
-    let answer = tokio::task::spawn_blocking(move || auth::ask(&question)).await.map_err(|error| error.to_string())??;
+    let answering = grant.answering.clone();
+    let answer = tokio::task::spawn_blocking(move || auth::ask(&answering, &question)).await.map_err(|error| error.to_string())??;
     for name in &answer.remove {
         parts.headers.remove(name.as_str());
     }
@@ -283,7 +287,8 @@ impl Outbound {
         }
         // Naming a host to authenticate to is the same grant, for the same
         // reason.
-        let auths: Vec<AuthGrant> = request["auth"].as_array().into_iter().flatten().filter_map(AuthGrant::of).collect();
+        let answering = request["answering"].as_str().unwrap_or_default();
+        let auths: Vec<AuthGrant> = request["auth"].as_array().into_iter().flatten().filter_map(|entry| AuthGrant::of(entry, answering)).collect();
         rules.extend(auths.iter().map(|grant| (grant.host.clone(), Some(grant.port))));
         // Where those hosts may lead is held to the same ranges as any other
         // grant, whether or not `--allow-net` was given beside them.

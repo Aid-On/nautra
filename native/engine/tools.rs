@@ -61,6 +61,9 @@ pub(super) struct Tools {
     left: Mutex<Option<u64>>,
     audit: Option<Arc<Audit>>,
     journal: Option<Arc<Journal>>,
+    /// This executable, found in Almide when the run was prepared: the copy
+    /// that checks a call's arguments is started from it.
+    answering: String,
 }
 
 /// One JSON-RPC answer: an HTTP status and a body (empty for a notification).
@@ -103,7 +106,8 @@ impl Tools {
             });
         }
         let left = Mutex::new(request["max_tool_calls"].as_u64().filter(|max| *max > 0));
-        Ok(Some(Arc::new(Tools { tools, checks, left, audit, journal })))
+        let answering = request["answering"].as_str().unwrap_or_default().to_owned();
+        Ok(Some(Arc::new(Tools { tools, checks, left, audit, journal, answering })))
     }
 
     /// Answers one MCP request.
@@ -173,7 +177,8 @@ impl Tools {
         // nautra that answers for authentication (ADR-0006 §3); the input
         // schema itself was checked when the run was made.
         let question = json!({ "schema": tool.input, "arguments": arguments });
-        let violations: Vec<String> = match tokio::task::spawn_blocking(move || super::auth::ask_raw(&question)).await {
+        let answering = self.answering.clone();
+        let violations: Vec<String> = match tokio::task::spawn_blocking(move || super::auth::ask_raw(&answering, &question)).await {
             Ok(Ok(answer)) => match answer["errors"].as_array() {
                 Some(errors) => errors.iter().take(8).filter_map(|error| error.as_str().map(str::to_owned)).collect(),
                 None => vec![format!("arguments: cannot be checked: {}", answer["error"].as_str().unwrap_or("no answer"))],

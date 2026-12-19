@@ -340,7 +340,8 @@ local effect fn prepare_linux(asked: grants.RunLine) -> Value = {
   let launch = if line.grants.workdir == "" then from_image else { ...from_image, workdir: grants.guest_path(line.grants.workdir) |> result.map_err((e) => "-w ${line.grants.workdir}: ${e}")! }
   seed_ahead(store_dir, digest)!
   let env_pairs = held_env({ ...image.empty(), env: launch.env }, line.grants, secrets)!
-  value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image, false)!)!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+  let request = value.merge(with_counter(linux.on_kernel(store_dir, manifest, launch, env_pairs, line.grants, secrets, auths, line.quiet, line.image, false)!)!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+  if list.is_empty(auths) then request else answering(request)!
 }
 
 
@@ -424,7 +425,9 @@ local effect fn prepare(written_as: grants.RunLine, mode: String, written: List[
   // way to be told one read (Go's, Almide's, a shell).
   let env_pairs = (held_env(target.config, line.grants, secrets)! |> list.filter(((name, _)) => dir == "" or name != "PWD"))
     + (if dir == "" then [] else [("PWD", dir)])
-  let request = value.merge(with_counter(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths))!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+  let made = value.merge(with_counter(engine.request(target.path, argv, env_pairs, line.grants, secrets, auths))!, value.object([("compiled", value.string(store.compiled_dir()!))]))
+  // A replay sends nothing, so it authenticates nothing.
+  let request = if list.is_empty(auths) or mode == "replay" then made else answering(made)!
   if mode == "" then request else {
     // A record is tied to the exact binary it was made with.
     let header = value.object([
@@ -466,6 +469,16 @@ local fn unstaged(line: grants.RunLine) -> Unit! = match list.find(line.grants.m
 local effect fn native_request(args: List[String]) -> Value = {
   let program = process.current_exe() |> result.map_err((e) => "cannot find nautra's own binary to run a native command: ${e}")!
   value.object([("native", value.object([("program", value.string(program)), ("args", value.array(args |> list.map(value.string)))]))])
+}
+
+// A request the engine may ask nautra's answering copy about (`nautra
+// __auth`, ADR-0004 §4): how a request to a host given with --auth is
+// authenticated, and whether a tool call's arguments meet the tool's schema
+// (ADR-0006 §3). The copy is this executable, found now, when the run is
+// prepared; the engine only starts the program the request names.
+local effect fn answering(request: Value) -> Value = {
+  let program = process.current_exe() |> result.map_err((e) => "cannot find nautra's own binary to ask: ${e}")!
+  value.merge(request, value.object([("answering", value.string(program))]))
 }
 
 // One tool as the engine needs it: its name and schema for the workload to
@@ -530,11 +543,13 @@ local effect fn whole_request(line: grants.RunLine, composed: compose.Compositio
         ("args", value.array(((value.get_array(base, "args") ?? []) |> list.take(1)) + [value.string("--name"), value.string("tools.nautra")] + ((value.get_array(base, "args") ?? []) |> list.drop(1)))),
         ("kernel_net", value.bool(true)),
       ]) else value.object([])
-      value.merge(value.merge(base, reaching), value.object([
+      let whole = value.merge(value.merge(base, reaching), value.object([
         ("tools", value.array(tools)),
         ("checks", value.array(checks)),
         ("max_tool_calls", value.int(c.max_tool_calls)),
       ]))
+      // Each call's arguments are checked by the copy, a replay's too.
+      if list.is_empty(tools) then whole else answering(whole)!
     },
   }
 }
@@ -756,7 +771,7 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
   for k in p.checks {
     checks = checks + [check_entry(k, { ...grants.nothing(), audit: p.audit }, true)!]
   }
-  let outcome = engine.run(value.object([
+  let request = value.object([
     ("path", value.string("")),
     ("listen", value.string(p.listen)),
     ("token", value.string(token)),
@@ -765,7 +780,8 @@ local effect fn publish_tools(p: compose.Published) -> Int = {
     ("audit_fields", value.object(audit.stamp())),
     ("tools", value.array(tools)),
     ("checks", value.array(checks)),
-  ]))!
+  ])
+  let outcome = engine.run(if list.is_empty(tools) then request else answering(request)!)!
   if outcome.error != "" then eprintln("nautra: ${outcome.error}")
   outcome.exit_code
 }
