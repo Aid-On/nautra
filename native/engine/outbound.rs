@@ -28,18 +28,23 @@ use super::tools::{self, Tools};
 
 /// The record of what a run did at its boundary: one JSON object per line,
 /// appended. A line that cannot be written is dropped rather than failing
-/// the run it describes.
-pub(super) struct Audit(Mutex<File>);
+/// the run it describes. Each line is given the fields the request's
+/// `audit_fields` holds (the format's version, src/audit.almd).
+pub(super) struct Audit(Mutex<File>, serde_json::Map<String, Value>);
 
 impl Audit {
     /// Opens the file the request names, or `None` when it names none.
     pub(super) fn of(request: &Value) -> Result<Option<Arc<Audit>>, String> {
         let Some(path) = request["audit"].as_str().filter(|path| !path.is_empty()) else { return Ok(None) };
         let file = super::files::append(path, false).map_err(|error| format!("cannot open {path}: {error}"))?;
-        Ok(Some(Arc::new(Audit(Mutex::new(file)))))
+        let fields = request["audit_fields"].as_object().cloned().unwrap_or_default();
+        Ok(Some(Arc::new(Audit(Mutex::new(file), fields))))
     }
 
     pub(super) fn record(&self, mut record: Value) {
+        for (name, value) in &self.1 {
+            record[name] = value.clone();
+        }
         record["time"] = json!(now_utc());
         if let Ok(mut file) = self.0.lock() {
             let _ = writeln!(file, "{record}");

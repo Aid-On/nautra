@@ -5,6 +5,18 @@ a command line, a file's format or the store on disk is marked **Breaking**.
 Releases before this file was started are described on the
 [releases page](https://github.com/nautrahq/nautra/releases).
 
+## Unreleased
+
+### Added
+
+- Every line of an `--audit` file carries `v`, the version of its format,
+  now `1`. The format is published as a JSON Schema,
+  [`schemas/audit.v1.json`](schemas/audit.v1.json), and every line the
+  integration suite's runs write is checked against it. Within a version
+  fields and kinds of line are only added; a field taken away or given
+  another meaning is the next version
+  ([the audit record](docs/reference/audit-record.md#a-fixed-format)).
+
 ## 0.8.0 — 2026-12-16
 
 ### Added

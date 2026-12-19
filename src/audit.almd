@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: Apache-2.0
+// The audit record (`--audit FILE`) as a contract: the version every line
+// carries, and the schema the lines are held to (schemas/audit.vN.json).
+//
+// The engine writes most lines and nautra writes the rest; each line is
+// given the fields of `stamp()`, the engine's because the request tells it
+// to (`audit_fields`, engine.almd). Within a version fields and kinds are
+// only added. A field taken away, or one that comes to mean something else,
+// is the next version, with a schema file of its own.
+import env
+import fs
+import json
+import self.jsonschema
+
+// The version of the audit format. Raised only when a field is taken away or
+// changes its meaning; an added field or kind keeps it.
+let VERSION = 1
+
+// The schema the lines of this version are held to, relative to the
+// repository.
+let SCHEMA = "schemas/audit.v1.json"
+
+// The kinds of line this version has. A reader skips one it does not know,
+// so one may be added; the suite holds nautra's own lines to these.
+let KINDS = ["socket", "lookup", "http", "tool", "declaration"]
+
+// The fields every line carries beside its own: the version.
+fn stamp() -> List[(String, Value)] = [("v", value.int(VERSION))]
+
+// A line nautra writes itself, with the fields every line carries.
+fn stamped(record: Value) -> Value = value.merge(record, value.object(stamp()))
+
+// The schema held more closely than a reader holds it: a field the schema
+// does not name is an error. A reader of version 1 accepts fields added
+// later; nautra's own lines name nothing the schema does not.
+fn strict(schema: Value) -> Value = value.merge(schema, value.object([("unevaluatedProperties", value.bool(false))]))
+
+// What is wrong with one line, measured against `schema` held strictly; []
+// when nothing is.
+fn problems(schema: Value, line: Value) -> List[String] = {
+  let found = match jsonschema.errors(strict(schema), line) {
+    ok(errors) => errors |> list.map((e) => "${if e.path == "" then "the line" else e.path}: ${e.message}"),
+    err(why) => ["the schema cannot be used: ${why}"],
+  }
+  let kind = value.get_string(line, "kind") ?? ""
+  found + (if kind == "" or list.contains(KINDS, kind) then [] else ["kind ${kind} is not one of version ${int.to_string(VERSION)}'s"])
+}
+
+local effect fn schema_file() -> Value = json.parse(fs.read_text(SCHEMA)!)!
+
+local fn parsed(text: String) -> Value = json.parse(text) ?? value.null()
+
+// One line of each kind, as the engine and nautra write them
+// (docs/reference/audit-record.md).
+local fn samples() -> List[String] = [
+  "{\"v\":1,\"address\":\"169.254.169.254\",\"decision\":\"deny\",\"kind\":\"socket\",\"port\":80,\"use\":\"TcpConnect\",\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"decision\":\"deny\",\"kind\":\"socket\",\"use\":\"TcpConnect\",\"name\":\"example.com\",\"port\":443,\"reason\":\"no grant names example.com\",\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"address\":\"127.0.0.1\",\"decision\":\"deny\",\"kind\":\"lookup\",\"name\":\"localhost\",\"reason\":\"localhost resolves to 127.0.0.1, in 127.0.0.0/8\",\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"address\":\"127.0.0.1\",\"addresses\":[\"127.0.0.1\"],\"decision\":\"allow\",\"host\":\"127.0.0.1\",\"kind\":\"http\",\"method\":\"GET\",\"path\":\"/\",\"port\":8080,\"scheme\":\"http\",\"secrets\":[\"API_TOKEN\"],\"auth\":\"sigv4\",\"status\":200,\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"decision\":\"deny\",\"host\":\"a.example\",\"kind\":\"http\",\"method\":\"POST\",\"path\":\"/\",\"port\":443,\"reason\":\"the destination is not granted\",\"scheme\":\"https\",\"secrets\":[],\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"decision\":\"allow\",\"exit_code\":0,\"kind\":\"tool\",\"name\":\"read_file\",\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"decision\":\"deny\",\"check\":\"finish\",\"exit_code\":1,\"kind\":\"tool\",\"name\":\"tests\",\"time\":\"2026-12-19T09:40:03Z\"}",
+  "{\"v\":1,\"kind\":\"declaration\",\"image\":\"declared.wasm\",\"decision\":\"unused\",\"trusted\":false,\"reason\":\"not JSON\",\"time\":\"2026-12-19T09:40:03Z\"}",
+]
+
+test "the schema is one nautra's validator uses, for this version" {
+  let schema = schema_file()!
+  assert(jsonschema.check(schema) == ok(()))
+  assert(jsonschema.check(strict(schema)) == ok(()))
+  let v = value.get(value.get(schema, "properties") ?? value.null(), "v") ?? value.null()
+  assert_eq(value.get_int(v, "const"), some(VERSION))
+  assert(string.contains(SCHEMA, "audit.v${int.to_string(VERSION)}.json"))
+}
+
+test "a line of each kind meets the schema" {
+  let schema = schema_file()!
+  for text in samples() {
+    assert_eq(problems(schema, parsed(text)), [])
+  }
+}
+
+test "a line without the version, of another version, or with a field the schema does not name, does not" {
+  let schema = schema_file()!
+  let line = parsed("{\"address\":\"10.0.0.1\",\"decision\":\"deny\",\"kind\":\"socket\",\"port\":80,\"use\":\"TcpConnect\",\"time\":\"2026-12-19T09:40:03Z\"}")
+  assert(problems(schema, line) != [])
+  assert_eq(problems(schema, stamped(line)), [])
+  assert(problems(schema, value.merge(line, value.object([("v", value.int(2))]))) != [])
+  assert(problems(schema, value.merge(stamped(line), value.object([("extra", value.bool(true))]))) != [])
+  // Held as a reader holds it, the field added later is passed over.
+  assert_eq(jsonschema.errors(schema, value.merge(stamped(line), value.object([("extra", value.bool(true))]))), ok([]))
+  assert(problems(schema, value.merge(stamped(line), value.object([("kind", value.string("invented"))]))) != [])
+  assert(problems(schema, value.merge(stamped(line), value.object([("time", value.string("yesterday"))]))) != [])
+}
+
+test "nautra's own time stamp is the schema's" {
+  let line = parsed("{\"v\":1,\"decision\":\"allow\",\"kind\":\"tool\",\"name\":\"t\"}")
+  assert_eq(problems(schema_file()!, value.merge(line, value.object([("time", value.string(datetime.to_iso(1797654003)))]))), [])
+}
+
+// Every line of the file NAUTRA_AUDIT_LINES names, held to the schema:
+// scripts/integration.py sets it to the lines its runs wrote, so that what
+// is checked is what nautra writes and not what it is said to write.
+test "every line nautra wrote in the integration suite meets the schema" {
+  let schema = schema_file()!
+  match env.get("NAUTRA_AUDIT_LINES") {
+    none => (),
+    some(file) => {
+      let lines = string.lines(fs.read_text(file)!) |> list.filter((l) => string.trim(l) != "")
+      var wrong: List[String] = []
+      for text in lines {
+        let found = problems(schema, parsed(text))
+        if found != [] then {
+          wrong = wrong + ["${text}\n  ${list.join(found, "\n  ")}"]
+        }
+      }
+      if wrong != [] then println(list.join(wrong, "\n"))
+      assert_eq(list.len(wrong), 0)
+      assert(lines != [])
+    },
+  }
+}
