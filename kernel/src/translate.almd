@@ -38,6 +38,91 @@ fn reach() -> Int = 8192
 
 fn low32() -> Int = 4294967295
 
+fn onward(mut code: Bytes, t: Int) -> Unit = {
+  let known = t >= 0
+  let at = if known then bits.field(t, 2, 16) * 16 else 0
+  g(code, l_rb())
+  if known then k(code, t) else g(code, l_pc())
+  wasm.access(code, 55, 3, 256)
+  g(code, l_rb())
+  wasm.access(code, 40, 2, 400)
+  o(code, 173)
+  s(code, l_w())
+  if not known then {
+    g(code, l_w())
+    g(code, l_pc())
+    k(code, 2)
+    o(code, 136)
+    k(code, 65535)
+    o(code, 131)
+    k(code, 4)
+    o(code, 134)
+    o(code, 124)
+    s(code, l_t())
+  }
+  g(code, l_w())
+  o(code, 80)
+  o(code, 69)
+  g(code, if known then l_w() else l_t())
+  o(code, 167)
+  wasm.access(code, 41, 3, at)
+  if known then k(code, t) else g(code, l_pc())
+  o(code, 81)
+  o(code, 113)
+  o(code, 4)
+  o(code, 126)
+  g(code, if known then l_w() else l_t())
+  o(code, 167)
+  wasm.access(code, 41, 3, at + 8)
+  o(code, 5)
+  if known then k(code, t) else g(code, l_pc())
+  o(code, 16)
+  wasm.uleb(code, 0)
+  o(code, 172)
+  o(code, 11)
+  s(code, l_a())
+  g(code, l_a())
+  k(code, 0)
+  o(code, 83)
+  o(code, 4)
+  o(code, 64)
+  g(code, l_done())
+  o(code, 15)
+  o(code, 11)
+  g(code, l_mb())
+  g(code, l_msize())
+  g(code, l_rb())
+  g(code, l_budget())
+  g(code, l_done())
+  g(code, l_a())
+  o(code, 167)
+  o(code, 19)
+  wasm.uleb(code, 0)
+  wasm.uleb(code, 0)
+}
+
+fn onward_to(mut code: Bytes, t: Int) -> Unit = {
+  g(code, l_pc())
+  k(code, t)
+  o(code, 81)
+  o(code, 4)
+  o(code, 64)
+  onward(code, t)
+  o(code, 11)
+}
+
+fn onward_outside(mut code: Bytes, lo: Int, hi: Int) -> Unit = {
+  g(code, l_pc())
+  k(code, lo)
+  o(code, 125)
+  k(code, hi - lo)
+  o(code, 90)
+  o(code, 4)
+  o(code, 64)
+  onward(code, -1)
+  o(code, 11)
+}
+
 fn o(mut out: Bytes, c: Int) -> Unit = wasm.op(out, c)
 
 fn g(mut out: Bytes, l: Int) -> Unit = wasm.get(out, l)
@@ -70,12 +155,12 @@ fn cached(mut out: Bytes, n: Int) -> Unit =
 
 fn cache(mut out: Bytes, n: Int) -> Unit = {
   s(out, l_cache(n))
-  bytes.put_u8(out, n, 3)
+  if (bits.byte(out, n)) < 3 then bytes.put_u8(out, n, if (bits.byte(out, 41)) == 0 then 4 else 3)
 }
 
 fn flush(mut out: Bytes, st: Bytes) -> Unit =
   for n in list.range(0, 33) {
-    if (bits.byte(st, n)) == 3 then {
+    if (bits.byte(st, n)) >= 3 then {
       g(out, l_rb())
       g(out, l_cache(n))
       wasm.access(out, 55, 3, home(n))
@@ -107,6 +192,7 @@ fn wx(mut out: Bytes, n: Int) -> Unit = if n == 31 then o(out, 26) else cache(ou
 fn wxs(mut out: Bytes, n: Int) -> Unit = cache(out, n)
 
 fn mark(mut out: Bytes, pc: Int, j: Int) -> Unit = {
+  bytes.put_u8(out, 41, 1)
   k(out, pc)
   s(out, l_xp())
   k(out, j)
@@ -119,7 +205,7 @@ fn state_size() -> Int = 48
 
 fn own_flush(mut out: Bytes) -> Unit =
   for n in list.range(0, 33) {
-    if (bits.byte(out, n)) == 3 then {
+    if (bits.byte(out, n)) >= 3 then {
       g(out, l_rb())
       g(out, l_cache(n))
       wasm.access(out, 55, 3, home(n))
@@ -131,16 +217,23 @@ fn leave(mut out: Bytes, pc: Int, j: Int) -> Unit = {
   wasm.br(out, exit_depth(out))
 }
 
+fn slack() -> Int = 64
+
 fn within(mut out: Bytes, n: Int, here: Int, j: Int) -> Unit = {
-  mark(out, here, j)
   g(out, l_a())
   k(out, 4096)
   o(out, 125)
   g(out, l_lim())
-  k(out, n)
-  o(out, 125)
+  if n > slack() then {
+    k(out, n - slack())
+    o(out, 125)
+  }
   o(out, 86)
-  wasm.br_if(out, exit_depth(out))
+  o(out, 4)
+  o(out, 64)
+  mark(out, here, j)
+  wasm.br(out, exit_depth(out) + 1)
+  o(out, 11)
 }
 
 fn ea(mut out: Bytes) -> Unit = {
@@ -1542,7 +1635,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     regload(code, 256)
     s(code, l_pc())
     g(code, l_msize())
-    k(code, 4096)
+    k(code, 4096 + slack())
     o(code, 125)
     s(code, l_lim())
     for r in list.range(0, 33) {
@@ -1604,7 +1697,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
       o(code, 11)
       var written = bytes.zeros(48)
       for r in list.range(0, 33) {
-        if (bits.byte(p.used, r)) == 3 then bytes.put_u8(written, r, 3)
+        if (bits.byte(p.used, r)) >= 3 then bytes.put_u8(written, r, bits.byte(p.used, r))
       }
       o(code, 2)
       o(code, 64)
@@ -1637,6 +1730,10 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
             wasm.br_if(code, jdx - idx)
           }
         }
+        for t in list.unique(p.next) {
+          if not map.contains(index_of, t) then onward_to(code, t)
+        }
+        if p.next == [] then onward_outside(code, lo, ends)
         wasm.br(code, n - idx + 1)
       }
       o(code, 11)
@@ -1645,62 +1742,7 @@ fn region(m: Bytes, start: Int, space: Int, heat: Map[Int, Int], done: Map[Int, 
     }
     o(code, 11)
     flush(code, preset)
-    g(code, l_rb())
-    g(code, l_pc())
-    wasm.access(code, 55, 3, 256)
-    g(code, l_rb())
-    wasm.access(code, 40, 2, 400)
-    o(code, 173)
-    s(code, l_w())
-    g(code, l_w())
-    g(code, l_pc())
-    k(code, 2)
-    o(code, 136)
-    k(code, 65535)
-    o(code, 131)
-    k(code, 4)
-    o(code, 134)
-    o(code, 124)
-    s(code, l_t())
-    g(code, l_w())
-    o(code, 80)
-    o(code, 69)
-    g(code, l_t())
-    o(code, 167)
-    wasm.access(code, 41, 3, 0)
-    g(code, l_pc())
-    o(code, 81)
-    o(code, 113)
-    o(code, 4)
-    o(code, 126)
-    g(code, l_t())
-    o(code, 167)
-    wasm.access(code, 41, 3, 8)
-    o(code, 5)
-    g(code, l_pc())
-    o(code, 16)
-    wasm.uleb(code, 0)
-    o(code, 172)
-    o(code, 11)
-    s(code, l_a())
-    g(code, l_a())
-    k(code, 0)
-    o(code, 83)
-    o(code, 4)
-    o(code, 64)
-    g(code, l_done())
-    o(code, 15)
-    o(code, 11)
-    g(code, l_mb())
-    g(code, l_msize())
-    g(code, l_rb())
-    g(code, l_budget())
-    g(code, l_done())
-    g(code, l_a())
-    o(code, 167)
-    o(code, 19)
-    wasm.uleb(code, 0)
-    wasm.uleb(code, 0)
+    onward(code, -1)
     o(code, 11)
     o(code, 11)
     flush(code, preset)
