@@ -343,7 +343,7 @@ effect fn run(req: Value) -> Outcome = {
       let _ = make_private_dir(kept)
     }
     let r = host.run(req)!
-    Outcome { exit_code: r.exit_code, error: r.error, replayed: r.replayed, used: none }
+    Outcome { exit_code: r.exit_code, error: r.error, replayed: r.replayed, used: r.used }
   }
   let doc = json.parse(if serving then nt_serve(json.stringify(with_pool_fit(req)!)) else nt_run(json.stringify(req)))!
   Outcome {

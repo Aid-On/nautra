@@ -27,10 +27,11 @@
 // one thing.
 //
 // Some runs are still applied by the native engine (engine.almd): a Linux
-// image's run, a run with `--audit` or `-w`, and a run whose tools or checks
-// are one of those (`native_only`).
+// image's run, a module that imports its kernel's functions, and a run whose
+// tools or checks are one of those (`native_only`).
 
 import base64
+import datetime
 import fs
 import hash
 import json
@@ -38,6 +39,7 @@ import kv
 import net
 import process
 import wasmhost
+import self.audit
 import self.auth
 import self.authenticator
 import self.help
@@ -79,8 +81,9 @@ let MAX_BASIC = 256
 let REWRITING = ["x-http-method-override", "x-http-method", "x-method-override", "x-original-url", "x-rewrite-url"]
 
 /// How a run ended. `error` is empty when the guest chose its own exit;
-/// `replayed` counts the exchanges answered from a record.
-type Report = { exit_code: Int, error: String, replayed: Int }
+/// `replayed` counts the exchanges answered from a record; `used` is what
+/// the guest used, when it started (audit.Usage).
+type Report = { exit_code: Int, error: String, replayed: Int, used: audit.Usage? = none }
 
 /// How a captured run ended and what it wrote.
 type Captured = { exit_code: Int, error: String, stdout: String, stderr: String }
@@ -1202,9 +1205,14 @@ local effect fn ready(request: Value, given: String?) -> Ready = {
   // nothing, and the guest is compiled as it was.
   let kept = value.get_string(request, "compiled") ?? ""
   let compiled_dir = if kept == "" or not fs.is_dir(kept) then none else result.to_option(wasmhost.preopen_write(kept, "/compiled"))
+  // `-w` (main.almd, checked against the mounts there): a component is told
+  // it as its initial directory and every guest as PWD, which wasmhost adds
+  // to the environment itself, last, where main.almd put it.
+  let workdir = value.get_string(request, "workdir") ?? ""
+  let env = pairs_of(request, "env") |> list.filter(((name, _)) => workdir == "" or name != "PWD")
   let command = wasmhost.GuestCommand {
     args: strings(request, "args"),
-    env: pairs_of(request, "env"),
+    env: env,
     stdin: given |> option.map(bytes.from_string),
     inherit_stdin: given == none and (value.get_bool(request, "stdin") ?? false),
     capture: if given == none then 0 else MAX_BYTES,
@@ -1213,6 +1221,7 @@ local effect fn ready(request: Value, given: String?) -> Ready = {
     fuel: int.max(value.get_int(request, "fuel") ?? 0, 0),
     timeout_ms: int.max(value.get_int(request, "timeout_ms") ?? 0, 0),
     compiled_dir: compiled_dir,
+    workdir: workdir,
   }
   // A run that reaches nothing, records nothing and has no tools needs no
   // policy: wasmhost refuses its sockets, lookups and requests itself.
@@ -1351,36 +1360,57 @@ local effect fn guest(r: Ready) -> (wasmhost.GuestRun, State) = {
   }
 }
 
+// What a guest used, as wasmhost measured it, with the time since the run
+// was taken (`began`, from datetime.monotonic_ns) and whether its deadline
+// stopped it.
+local fn used_of(ran: wasmhost.GuestRun, wall_ns: Int) -> audit.Usage = audit.Usage {
+  cpu_us: ran.usage.cpu_us,
+  wall_us: wall_ns / 1000,
+  memory_peak_bytes: ran.usage.memory_peak_bytes,
+  timeout_hit: match ran.ended {
+    PastDeadline => true,
+    _ => false,
+  },
+  memory_limit_hit: ran.usage.memory_limit_hit,
+}
+
 // Runs a request to its end. `given`: the run is captured, with this as its
 // stdin; otherwise it has this process's stdout and stderr.
-local effect fn run_request(request: Value, given: String?) -> (Report, Bytes, Bytes) = match ready(request, given) {
-  err(reason) => (refused(reason), bytes.new(), bytes.new()),
-  ok(r) => match guest(r) {
-    err(reason) => (refused(not_started(reason)), bytes.new(), bytes.new()),
-    ok((ran, st)) => {
-      var report = report_of(ran.ended, r.command.timeout_ms, r.command.fuel)
-      match st.journal {
-        some(j) => {
-          report = { ...report, replayed: j.replayed }
-          match journal.finish(j, report.exit_code) {
-            err(why) => { report = Report { exit_code: EXIT_LEFT_RECORD, error: "the run left its record: ${why}", replayed: j.replayed } },
-            ok(_) => (),
-          }
-        },
-        none => (),
-      }
-      // A guest saying it is done is a claim; the finish checks are what
-      // accept it.
-      match r.tools {
-        some(t) if report.exit_code == 0 and has_finish_checks(t) => match finish_verdict(t, r.network.audit)! {
-          some(objection) => { report = Report { exit_code: EXIT_NOT_ACCEPTED, error: "the run ended, but its work is not accepted: ${objection}", replayed: report.replayed } },
+local effect fn run_request(request: Value, given: String?) -> (Report, Bytes, Bytes) = {
+  // The run's wall time counts from here, before the guest is read or
+  // compiled, to its end; what --timeout counts.
+  let began = datetime.monotonic_ns()
+  match ready(request, given) {
+    err(reason) => (refused(reason), bytes.new(), bytes.new()),
+    ok(r) => match guest(r) {
+      err(reason) => (refused(not_started(reason)), bytes.new(), bytes.new()),
+      ok((ran, st)) => {
+        // Read before any check runs: what the guest itself used.
+        let used = used_of(ran, datetime.monotonic_ns() - began)
+        var report = { ...report_of(ran.ended, r.command.timeout_ms, r.command.fuel), used: some(used) }
+        match st.journal {
+          some(j) => {
+            report = { ...report, replayed: j.replayed }
+            match journal.finish(j, report.exit_code) {
+              err(why) => { report = { ...report, exit_code: EXIT_LEFT_RECORD, error: "the run left its record: ${why}" } },
+              ok(_) => (),
+            }
+          },
           none => (),
-        },
-        _ => (),
-      }
-      (report, ran.stdout, ran.stderr)
+        }
+        // A guest saying it is done is a claim; the finish checks are what
+        // accept it.
+        match r.tools {
+          some(t) if report.exit_code == 0 and has_finish_checks(t) => match finish_verdict(t, r.network.audit)! {
+            some(objection) => { report = { ...report, exit_code: EXIT_NOT_ACCEPTED, error: "the run ended, but its work is not accepted: ${objection}" } },
+            none => (),
+          },
+          _ => (),
+        }
+        (report, ran.stdout, ran.stderr)
+      },
     },
-  },
+  }
 }
 
 /// Whether a request is one only the native engine applies yet, or a run
@@ -1389,16 +1419,12 @@ local effect fn run_request(request: Value, given: String?) -> (Report, Bytes, B
 /// - a Linux image's run (`kernel`): its kernel imports `nautra_kernel`
 ///   functions that only the native engine links, as does any module that
 ///   imports them (`kernel_imports`, set when the run is prepared);
-/// - a run with `--audit`: its last line says what the run used (CPU time,
-///   the most memory it held, whether `-m` refused it), measured inside the
-///   store, and wasmhost does not report those;
-/// - a run with `-w`: a component is told its working directory as WASI's
-///   initial directory, and wasmhost's command has no field for one.
+///
+/// wasmhost links WASI and wasi:http alone, and has no way to add a host
+/// function.
 fn native_only(request: Value) -> Bool =
   value.get_bool(request, "kernel") == some(true)
     or value.get_bool(request, "kernel_imports") == some(true)
-    or (value.get_string(request, "audit") ?? "") != ""
-    or (value.get_string(request, "workdir") ?? "") != ""
     or list.any((value.get_array(request, "tools") ?? []) + (value.get_array(request, "checks") ?? []), (entry) => native_only(value.get(entry, "request") ?? value.null()))
 
 /// Runs one workload to its end with this process's stdout and stderr.
